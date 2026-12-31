@@ -14,6 +14,12 @@ export interface RecordedOrder {
     readonly nth: number
     readonly after?: NodeId
   }>
+  /** Every question a gate was asked. Runtime 17 left only its decisions, without a digest. */
+  readonly questions: ReadonlyArray<{
+    readonly gate: string
+    readonly visit: number
+    readonly digest?: string
+  }>
 }
 
 type EdgeEvent = Extract<SpawnEvent, { kind: 'edge' }>
@@ -28,6 +34,11 @@ export function recordedOrder(events: ReadonlyArray<SpawnEvent>): RecordedOrder 
   const labels = new Map<NodeId, string>()
   const settledAt = new Map<NodeId, number>()
   const decisions: Array<RecordedOrder['decisions'][number]> = []
+  const questions: Array<RecordedOrder['questions'][number]> = []
+  const asked = (gate: string, question: { visit: number; digest?: string }): void => {
+    if (!questions.some((known) => known.gate === gate && known.visit === question.visit))
+      questions.push({ gate, ...question })
+  }
   // One per process that walked the flow: its edge rows count from 0.
   const walks: Array<{ readonly routed: Set<NodeId>; refused: boolean }> = []
   for (const event of events) {
@@ -41,10 +52,12 @@ export function recordedOrder(events: ReadonlyArray<SpawnEvent>): RecordedOrder 
     if (event.gate !== undefined) {
       const { traversal: visit, followed } = event
       const gate = event.edge.from
+      asked(gate, event.question ?? { visit })
       if (!decisions.some((known) => known.gate === gate && known.visit === visit))
         decisions.push({ gate, visit, ...(followed ?? { nth: decisions.length + 1 }) })
       continue
     }
+    if (event.question !== undefined) asked(event.edge.to, event.question)
     if (event.reason?.startsWith(keyConflictReason) === true) walk.refused = true
     const routed = routedWorker(event, labels)
     if (routed !== undefined) walk.routed.add(routed)
@@ -60,7 +73,7 @@ export function recordedOrder(events: ReadonlyArray<SpawnEvent>): RecordedOrder 
     const next = workers.findIndex((other) => (settledAt.get(other) as number) > seq)
     workers.splice(next === -1 ? workers.length : next, 0, id)
   }
-  return { workers, decisions: decisions.sort((a, b) => a.nth - b.nth) }
+  return { workers, decisions: decisions.sort((a, b) => a.nth - b.nth), questions }
 }
 
 /** The worker whose result produced this row. A join's row names every member and not which settled

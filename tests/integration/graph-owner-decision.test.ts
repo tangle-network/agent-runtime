@@ -55,7 +55,11 @@ it('takes the default at its first deadline, however often the run restarts, and
   const hold = { kind: 'choose', choice: 'hold', by: 'owner' } as const
   // The run ended, so nobody is told that an answer took effect. Reopening it asks again.
   const between = await answerGate(run, visit, hold)
-  expect(between).toEqual({ accepted: false, closedAt: expect.any(String) })
+  expect(between).toEqual({
+    accepted: false,
+    runId: 'owner-decision',
+    closedAt: expect.any(String),
+  })
   const askedAt = Date.parse(asked(directory)[0]?.askedAt ?? '')
   await new Promise((resolve) => setTimeout(resolve, 2_000))
 
@@ -266,7 +270,7 @@ it('never takes one run’s answer for another run’s, or an answer to a run th
   })
   expect(ended.result.kind).toBe('no-winner')
   const late = await answerGate(runDir, { runId, ...visit }, ship)
-  expect(late).toEqual({ accepted: false, closedAt: expect.any(String) })
+  expect(late).toEqual({ accepted: false, runId, closedAt: expect.any(String) })
   const asked = readGateDecisions(runDir)
   expect(asked.map(({ runId: by, answer }) => [by, answer?.decision.kind])).toEqual([
     ['monday', 'choose'],

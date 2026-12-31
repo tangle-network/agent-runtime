@@ -93,11 +93,51 @@ budget: { maxIterations: 200 }
 check: { node: tell, pointer: /task/from/node, equals: ship }
 `
 
-/** Answer one of the two gates, and wait until the flow follows it: its row may still be held. */
-async function decide(directory: string, gate: string, choice: string): Promise<void> {
-  await answerGate(join(directory, 'run'), { ...owner, gate }, { ...ship, choice })
-  await until(`the flow follows ${gate}`, () => gatesDecided(directory).includes(gate))
+/** Two branches bring their own question to one gate. */
+const oneGateTwice = `
+nodes:
+${['build', 'a', 'b', 'ship', 'tell'].map(agent).join('\n')}
+gates:
+  - { id: legal, question: 'Ship it?', choices: [ship, skip] }
+entry: [build]
+edges:
+  - { kind: routes, from: build, to: [a, b], ${directive} }
+  - { kind: routes, from: a, to: legal, ${directive} }
+  - { kind: routes, from: b, to: legal, ${directive} }
+  - { kind: routes, from: legal, to: ship, when: { pointer: /choice, equals: ship }, ${directive} }
+  - { kind: routes, from: legal, to: { finish: legal }, when: { pointer: /choice, equals: skip }, ${directive} }
+  - { kind: routes, from: ship, to: tell, ${directive} }
+budget: { maxIterations: 200 }
+check: { node: tell, pointer: /task/from/node, equals: ship }
+`
+
+/** Answer an open question, and wait until the flow follows it: its row may still be held. */
+async function decide(directory: string, gate: string, choice: string, visit = 1): Promise<void> {
+  const before = gatesDecided(directory).length
+  await answerGate(join(directory, 'run'), { ...owner, gate, visit }, { ...ship, choice })
+  await until(`the flow follows ${gate}`, () => gatesDecided(directory).length > before)
 }
+/** Resume the killed run. Every question a person now sees is listed by what they are shown, and
+ *  gets `choice`. */
+async function resumeAsking(directory: string, choice: string) {
+  const shown: string[][] = []
+  const { result } = await runOwnerFlow(directory, {
+    decideGate: async ({ evidence }) => {
+      shown.push(Object.keys(evidence))
+      return { ...ship, choice }
+    },
+  })
+  return { shown, result }
+}
+/** What each answer on record was given to. */
+const answered = (directory: string) =>
+  asked(directory)
+    .filter(({ answer }) => answer !== undefined)
+    .map(({ request, answer }) => [
+      Object.keys(request.evidence).join(),
+      answer?.decision.kind === 'choose' ? answer.decision.choice : undefined,
+    ])
+    .sort()
 const choicesJournaled = async (directory: string) =>
   (await gateRows(directory)).map((row) => ('choice' in row ? row.choice : row.stop))
 
@@ -223,6 +263,152 @@ it('lets a later decision through while the hook hangs on an earlier one', async
   expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
   expect(stepsRun(directory)).toEqual([...before, 'ship', 'tell'])
   expect(await choicesJournaled(directory)).toEqual(['ok', 'ship'])
+}, 120_000)
+
+it.each([
+  ['its row was written', false],
+  ['only its answer file was', true],
+])('never gives a person’s answer to a question that lost its number: %s', async (_, unwritten) => {
+  const directory = await place(twoGates)
+  await hold(directory, 'b')
+  await hold(directory, 'row-budget')
+  if (unwritten) await hold(directory, 'row-legal')
+  const flow = startFlow(directory)
+  await until('the first gate is asked', () => asked(directory).length === 1)
+  // This decision leads to `legal` too, but its own row hangs, so nobody sees that question.
+  await decide(directory, 'budget', 'ask-legal')
+  await release(directory, 'b')
+  await until('the other branch asks', () => asked(directory).length === 2)
+  const seen = asked(directory).find(({ request }) => request.gate === 'legal')
+  expect(Object.keys(seen?.request.evidence ?? {})).toEqual(['b'])
+  await decide(directory, 'legal', 'ship', seen?.request.visit)
+  if (!unwritten)
+    await until('the answer is journaled', async () => (await gateRows(directory)).length === 1)
+  expect(await flow.kill()).toBe('SIGKILL')
+
+  await release(directory, 'row-budget')
+  if (unwritten) await release(directory, 'row-legal')
+  // `b` is not asked about again, and the escalation is asked for the first time.
+  const { shown, result } = await resumeAsking(directory, 'hold')
+  expect(shown).toEqual([['budget']])
+  expect(result.stopped?.reason).toBe('held')
+  expect(answered(directory)).toEqual([
+    ['a', 'ask-legal'],
+    ['b', 'ship'],
+    ['budget', 'hold'],
+  ])
+}, 120_000)
+
+it('keeps two open questions of one gate apart when the later one is answered first', async () => {
+  const directory = await place(oneGateTwice)
+  await hold(directory, 'b')
+  const flow = startFlow(directory)
+  await until('the first branch asks', () => asked(directory).length === 1)
+  await release(directory, 'b')
+  await until('the second branch asks', () => asked(directory).length === 2)
+  await decide(directory, 'legal', 'skip', 2)
+  await until('the later answer is journaled', () => finished(directory, 'legal'))
+  expect(await flow.kill()).toBe('SIGKILL')
+  const { shown, result } = await resumeAsking(directory, 'ship')
+  expect(shown).toEqual([['a']])
+  expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
+  expect(answered(directory)).toEqual([
+    ['a', 'ship'],
+    ['b', 'skip'],
+  ])
+}, 120_000)
+
+it('starts nothing from a decision while an earlier one of its gate is not journaled', async () => {
+  const directory = await place(oneGateTwice)
+  await hold(directory, 'b')
+  await hold(directory, 'row-legal-1')
+  const flow = startFlow(directory)
+  await until('the first branch asks', () => asked(directory).length === 1)
+  await decide(directory, 'legal', 'skip', 1)
+  await release(directory, 'b')
+  await until('the second branch asks', () => asked(directory).length === 2)
+  await decide(directory, 'legal', 'ship', 2)
+  await until('the later decision is journaled', async () => {
+    return (await choicesJournaled(directory)).length === 1
+  })
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(await choicesJournaled(directory)).toEqual(['ship'])
+  expect(stepsRun(directory)).not.toContain('ship')
+  expect(await flow.kill()).toBe('SIGKILL')
+  await release(directory, 'row-legal-1')
+  const { shown, result } = await resumeAsking(directory, 'skip')
+  expect(shown).toEqual([])
+  expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
+  expect(stepsRun(directory).slice(-2)).toEqual(['ship', 'tell'])
+}, 120_000)
+
+it('sets a question aside, with its answer, when the run comes back to it changed', async () => {
+  const directory = await place(twoGates)
+  const run = join(directory, 'run')
+  await hold(directory, 'b')
+  const flow = startFlow(directory)
+  await until('the first gate is asked', () => asked(directory).length === 1)
+  expect(await flow.kill()).toBe('SIGKILL')
+  const budgetVisit = { ...owner, gate: 'budget' }
+  const early = await answerGate(run, budgetVisit, { ...ship, choice: 'ok' })
+  expect(early.accepted).toBe(true)
+  // The question now reads otherwise, so the answer was given to something else.
+  const changed = twoGates.replace('Within budget?', 'Within the new budget?')
+  await writeFile(join(directory, 'flow.yaml'), changed)
+  await release(directory, 'b')
+  const prompted: string[] = []
+  const { result } = await runOwnerFlow(directory, {
+    decideGate: async ({ gate, question }) => {
+      prompted.push(question)
+      return { ...ship, choice: gate === 'budget' ? 'ok' : 'hold' }
+    },
+  })
+  expect(result.stopped?.reason).toBe('held')
+  expect(prompted.sort()).toEqual(['Ship it?', 'Within the new budget?'])
+  const budget = asked(directory).filter(({ request }) => request.gate === 'budget')
+  expect(budget).toMatchObject([
+    {
+      request: { visit: 1, question: 'Within budget?' },
+      answer: { decision: { choice: 'ok' } },
+      unusedSince: expect.any(String),
+    },
+    { request: { visit: 2, question: 'Within the new budget?' } },
+  ])
+  expect(budget[1]?.unusedSince).toBeUndefined()
+  const notReached = result.ledger.filter(({ reason }) =>
+    reason?.startsWith('gate-question-not-reached'),
+  )
+  expect(notReached).toHaveLength(1)
+  // A person who answers it once more is told so.
+  const again = await answerGate(run, budgetVisit, { ...ship, choice: 'ok' })
+  expect(again).toMatchObject({
+    accepted: false,
+    runId: 'owner-decision',
+    unusedSince: expect.any(String),
+  })
+}, 120_000)
+
+it('ends the run when the hook throws on a decision, once or from then on', async () => {
+  for (const forever of [false, true]) {
+    const directory = await place(besideGate(['docs']))
+    let throwing = false
+    const ended = await runOwnerFlow(directory, {
+      decideGate: async () => ship,
+      onCoordinationEvent: async (_context, _id, { event }) => {
+        const route = event.type === 'route' ? event.route : undefined
+        const decided = route?.kind === 'traversal' && route.gate !== undefined
+        if (throwing ? !forever : !decided) return
+        throwing = true
+        throw new Error('the database is down')
+      },
+    }).then(({ result }) => JSON.stringify([result.stopped, result.result]), String)
+    expect(ended).toContain('the database is down')
+    // A hook that still throws hides the ending as well, and the wait fails with its error.
+    if (forever) expect(ended).not.toContain('route-step-failed')
+    else expect(ended).toContain('route-step-failed: the database is down')
+    expect(stepsRun(directory)).not.toContain('ship')
+    expect(await gateRows(directory)).toHaveLength(0)
+  }
 }, 120_000)
 
 it('lists an open gate when a nested graph wrote the last row of the journal', async () => {

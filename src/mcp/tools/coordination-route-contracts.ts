@@ -86,8 +86,18 @@ export interface GateRequest {
   readonly question: string
   readonly choices: ReadonlyArray<string>
   readonly evidence: Readonly<Record<string, unknown>>
+  /** Identity of this question: what led to it and everything above. An answer is followed only by
+   *  the question it was given to. */
+  readonly digest?: string
   /** The choice an unanswered gate takes, and the ISO instant it takes it. */
   readonly default?: { readonly choice: string; readonly at: string }
+}
+
+/** Which question of a gate a ledger row is about. */
+export interface RouteGateQuestion {
+  readonly visit: number
+  /** {@link GateRequest.digest}. Absent for a decision that Runtime 17 journaled. */
+  readonly digest?: string
 }
 
 /** The answer to one gate visit: route on a choice, or end the run. `by` names who decided and
@@ -239,6 +249,8 @@ export type RouteFlowEvent =
       readonly sourceWorkers?: readonly string[]
       /** A gate decision: who decided and what. `replayed` decisions are already journaled. */
       readonly gate?: GateDecisionRecord & { readonly replayed?: boolean }
+      /** On a row into a gate, what it asks; on a decision's row, what was decided. */
+      readonly question?: RouteGateQuestion
       /** Beside `gate`: the decision's number, and the worker whose result was routed last before. */
       readonly followed?: { readonly nth: number; readonly after: string }
       /** The seeded choice this traversal made: the edge's seed, the index drawn and the list's

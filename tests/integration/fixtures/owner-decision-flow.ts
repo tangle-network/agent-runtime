@@ -47,10 +47,14 @@ const whileHeld = async (directory: string, name: string): Promise<void> => {
 }
 
 /** Run `flow.yaml` of the directory. A step settles once no `hold-<step>` file is there, and the
- *  caller's hook lets the row of a gate's decision through once no `hold-row-<gate>` file is. */
+ *  caller's hook lets the row of a gate's nth decision through once neither `hold-row-<gate>` nor
+ *  `hold-row-<gate>-<n>` is. */
 export async function runOwnerFlow(
   directory: string,
-  options: Pick<SuperviseGraphPursuitOptions, 'decideGate' | 'reopen' | 'runId'> = {},
+  options: Pick<
+    SuperviseGraphPursuitOptions,
+    'decideGate' | 'onCoordinationEvent' | 'reopen' | 'runId'
+  > = {},
 ) {
   const { graph } = await loadGraphFile(join(directory, 'flow.yaml'))
   return superviseGraphPursuit(graphFromStored(graph), {
@@ -61,8 +65,11 @@ export async function runOwnerFlow(
     onCoordinationEvent: async (_context, _id, { event }) => {
       if (event.type !== 'route' || event.route.kind !== 'traversal') return
       if (event.route.gate === undefined) return
-      appendFileSync(join(directory, 'decided.log'), `${event.route.from}\n`)
-      await whileHeld(directory, `row-${event.route.from}`)
+      const gate = event.route.from
+      appendFileSync(join(directory, 'decided.log'), `${gate}\n`)
+      const nth = gatesDecided(directory).filter((decided) => decided === gate).length
+      await whileHeld(directory, `row-${gate}`)
+      await whileHeld(directory, `row-${gate}-${nth}`)
     },
     ...options,
     makeLeafAgent: echoAgents(async (name, task) => {

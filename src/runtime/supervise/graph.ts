@@ -31,6 +31,7 @@ import type {
   RouteDraw,
   RouteDrawRecord,
   RouteGate,
+  RouteGateQuestion,
   RouteWhen,
 } from '../../mcp/tools/coordination-route-contracts'
 import { composeRuntimeHooks, type RuntimeHooks } from '../../runtime-hooks'
@@ -43,7 +44,7 @@ import {
 } from './continuation-data'
 import { runtimeFlowBrain } from './flow-brain'
 import { graphExecutionOptions } from './graph-backend'
-import { closeGates, gateAsker } from './graph-decisions'
+import { closeGates, gateAsker, shelveGate } from './graph-decisions'
 import { bindGraphDeriveNodes, type GraphNodeDerive } from './graph-derive'
 import {
   createFlowRun,
@@ -349,6 +350,8 @@ export interface EdgeTraversal {
   readonly map?: { readonly phase: 'expand' | 'item' | 'join'; readonly index?: number }
   /** Present on a gate's decision row (`gate:<id>`, `traversal` = visit): who decided, and what. */
   readonly gate?: GateDecisionRecord
+  /** On a row into a gate, what it asks; on a `gate:<id>` row, what was decided or is not used. */
+  readonly question?: RouteGateQuestion
   /** Beside `gate`: the decision's number, and the worker whose result was routed last before. */
   readonly followed?: { readonly nth: number; readonly after: string }
   /** Present on a routes row whose edge draws: the seed, which firing of the edge drew, the index
@@ -1001,9 +1004,15 @@ export function superviseAgentGraph(
     overlay.onCoordinationEvent(record.event)
     flow?.observe(record.event)
     if (record.event.type !== 'route') return
+    const { route } = record.event
+    // The run did not come back to a question an earlier process asked: nobody is waiting for it.
+    if (route.kind === 'traversal' && route.question !== undefined) {
+      const { visit } = route.question
+      if (route.outcome !== 'delivered' && opts.runDir !== undefined)
+        await shelveGate(opts.runDir, { runId, gate: route.from, visit })
+    }
     // A stopped flow follows no answer, however long its agents take to wind down.
-    if (record.event.route.kind === 'stopped' || record.event.route.kind === 'unrouted')
-      await closeOpenGates()
+    if (route.kind === 'stopped' || route.kind === 'unrouted') await closeOpenGates()
   }
 
   const start = async (): Promise<GraphResult> => {

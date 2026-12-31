@@ -764,6 +764,10 @@ export type SpawnEvent =
         | { choice: string }
         | { stop: string }
       )
+      /** On a row into a gate, the visit it asks for and the digest of the question; on a decision's
+       *  row, the same of what was decided. A row out of a gate without `gate` names a question that
+       *  a resume did not come back to. Absent on Runtime 17's rows. */
+      question?: { visit: number; digest?: string }
       /** Beside `gate`: where the flow followed this decision, which a replay repeats. It was the
        *  run's `nth`, and `after` is the worker whose result was routed last before it. The rows of
        *  two decisions may be written in the other order. Absent on Runtime 17's rows, which followed

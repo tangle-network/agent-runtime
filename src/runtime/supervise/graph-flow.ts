@@ -870,6 +870,7 @@ export function routeLedgerEntry(
     ...(step.sourceWorkers && step.workerId ? { sourceWorkers: step.sourceWorkers } : {}),
     ...(step.draw === undefined ? {} : { draw: step.draw }),
     ...(step.gate === undefined ? {} : { gate: gate as GateDecisionRecord }),
+    ...(step.question === undefined ? {} : { question: step.question }),
     ...(step.followed === undefined ? {} : { followed: step.followed }),
   }
 }
@@ -912,16 +913,13 @@ export function journaledGateDecider(
   }
 }
 
-/** When the run first reached this gate visit: its nth arrival is the nth delivered routes row into
- *  the gate. A resumed run journals its rows again from `seq` 0, so the count starts over there. */
+/** When the run first reached this gate visit: the row into the gate names the question. Runtime 17
+ *  wrote no such name, and had no default to extend. */
 function reachedAt(events: ReadonlyArray<SpawnEvent>, request: GateRequest): number | undefined {
-  let arrivals = 0
   for (const event of events) {
     if (event.kind !== 'edge' || event.graph !== undefined) continue
-    if (event.seq === 0) arrivals = 0
     if (event.edge.to !== request.gate || event.outcome !== 'delivered') continue
-    arrivals += 1
-    if (arrivals === request.visit) return Date.parse(event.at)
+    if (event.question?.visit === request.visit) return Date.parse(event.at)
   }
   return undefined
 }

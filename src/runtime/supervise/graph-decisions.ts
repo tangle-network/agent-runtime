@@ -43,6 +43,9 @@ export interface GateOutcome {
   readonly answer?: GateAnswer
   /** When the run ended with nobody having answered. Resuming that run opens the question again. */
   readonly closedAt?: string
+  /** When a resumed run did not come back to this question as it was asked, because the graph or an
+   *  input changed. Nothing follows an answer to it; one given before stays in `answer`. */
+  readonly unusedSince?: string
 }
 
 /** One gate visit a run has asked, open while it has neither an `answer` nor `closedAt`. */
@@ -61,6 +64,7 @@ const visitName = ({ runId, gate, visit }: GateVisit): string =>
   `${encodeURIComponent(runId)}@${encodeURIComponent(gate)}@${visit}`
 const requestFile = (visit: GateVisit): string => `${visitName(visit)}${REQUEST_SUFFIX}`
 const outcomeFile = (visit: GateVisit): string => `${visitName(visit)}.outcome.json`
+const unusedFile = (visit: GateVisit): string => `${visitName(visit)}.unused.json`
 
 function readRecord<T>(runDir: string, file: string): T | undefined {
   const path = join(decisionsDir(runDir), file)
@@ -75,6 +79,8 @@ function readRecord<T>(runDir: string, file: string): T | undefined {
 
 const readOutcome = (runDir: string, visit: GateVisit): GateOutcome | undefined =>
   readRecord<GateOutcome>(runDir, outcomeFile(visit))
+const readUnused = (runDir: string, visit: GateVisit): GateOutcome | undefined =>
+  readRecord<GateOutcome>(runDir, unusedFile(visit))
 
 /** Publish `record` unless one is already there, and return the one that stands. */
 async function publishFirst<T>(runDir: string, file: string, record: T): Promise<T> {
@@ -99,7 +105,8 @@ export function readGateDecisions(runDir: string): AskedGate[] {
     .filter((file) => file.endsWith(REQUEST_SUFFIX))
     .map((file) => {
       const asked = readRecord<AskedGate>(runDir, file) as AskedGate
-      return { ...asked, ...readOutcome(runDir, { runId: asked.runId, ...asked.request }) }
+      const visit = { runId: asked.runId, ...asked.request }
+      return { ...asked, ...readOutcome(runDir, visit), ...readUnused(runDir, visit) }
     })
     .sort((a, b) => (a.askedAt < b.askedAt ? -1 : a.askedAt > b.askedAt ? 1 : 0))
 }
@@ -110,6 +117,7 @@ export const openGates = (runDir: string, runId?: string): AskedGate[] =>
     (asked) =>
       asked.answer === undefined &&
       asked.closedAt === undefined &&
+      asked.unusedSince === undefined &&
       (runId === undefined || asked.runId === runId),
   )
 
@@ -121,10 +129,20 @@ export async function closeGates(runDir: string, runId: string): Promise<void> {
   }
 }
 
+/** Set a question aside that its run did not come back to. An answer to it stays on record. */
+export async function shelveGate(runDir: string, visit: GateVisit): Promise<void> {
+  if (readRecord(runDir, requestFile(visit)) === undefined) return
+  await publishFirst<GateOutcome>(runDir, unusedFile(visit), {
+    unusedSince: new Date().toISOString(),
+  })
+}
+
 /**
  * Answer one gate visit from any process that can write the run directory. The first outcome stands:
  * `accepted` is false when a different answer, the default included, was recorded before this one,
- * or when the run had ended (`closedAt`); the outcome returned is always the one the run follows.
+ * when the run had ended (`closedAt`) or when it no longer asks this (`unusedSince`); the outcome
+ * returned is always the one on record. `runId` is the run it is filed under, which may not be the
+ * one now in the directory (`readRunState(runDir).runId`).
  * Repeating the same answer is accepted again. A visit the run never asked, or an answer outside its
  * choices, throws `ValidationError`. An accepted answer is recorded, not yet acted on: a run that no
  * process holds follows it when it resumes.
@@ -133,7 +151,7 @@ export async function answerGate(
   runDir: string,
   visit: GateVisit,
   decision: GateDecision,
-): Promise<{ readonly accepted: boolean } & GateOutcome> {
+): Promise<{ readonly accepted: boolean; readonly runId: string } & GateOutcome> {
   const asked = readRecord<AskedGate>(runDir, requestFile(visit))
   if (asked === undefined)
     throw new ValidationError(
@@ -143,12 +161,16 @@ export async function answerGate(
   if (typeof checked === 'string') throw new ValidationError(`answerGate: ${checked}`)
   if ('defaulted' in checked)
     throw new ValidationError('answerGate: only Runtime records a default as unanswered')
+  const { runId } = asked
+  const unused = readUnused(runDir, visit)
+  if (unused !== undefined)
+    return { accepted: false, runId, ...readOutcome(runDir, visit), ...unused }
   const standing = await publishFirst<GateOutcome>(runDir, outcomeFile(visit), {
     answer: { decision: checked, at: new Date().toISOString() },
   })
   // Both sides are `checkedGateDecision` output, so equal decisions are equal text.
   const accepted = JSON.stringify(standing.answer?.decision) === JSON.stringify(checked)
-  return { accepted, ...standing }
+  return { accepted, runId, ...standing }
 }
 
 /**
@@ -191,6 +213,14 @@ export function gateAsker({
         ? bare
         : { ...bare, default: { choice: fallback.choice, at: new Date(dueAt).toISOString() } }
     if (runDir !== undefined) {
+      if (prior !== undefined && prior.request.digest !== bare.digest)
+        throw new ValidationError(
+          `gate '${bare.gate}' visit ${bare.visit} of run '${runId}' was asked another question in ` +
+            'this directory, so its answer cannot be used; start the graph under a new run id',
+        )
+      // The run came back to a question it had set aside.
+      if (readUnused(runDir, visit) !== undefined)
+        await removeRunFileAsync(join(decisionsDir(runDir), unusedFile(visit)))
       if (prior === undefined)
         await publishFirst<AskedGate>(runDir, requestFile(visit), { runId, request, askedAt })
       const standing = readOutcome(runDir, visit)

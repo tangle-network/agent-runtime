@@ -1,4 +1,5 @@
 import type { AgentProfile } from '@tangle-network/agent-interface'
+import { contentAddress } from '../../durable/content-address'
 import type { Settled } from '../../runtime'
 import { armDeadlineTimer } from '../../runtime/supervise/deadline'
 import { errMessage } from '../../runtime/supervise/error-message'
@@ -13,6 +14,7 @@ import type {
 } from './coordination-contracts'
 import type { CoordinationEvent } from './coordination-events'
 import { createFlowAnalysis } from './coordination-flow-analysis'
+import { createGateVisits, type GateVisits } from './coordination-gate-visits'
 import { resolveJsonPointer, textBytes, workerSettlement } from './coordination-map-routing'
 import type { ContinuityMode } from './coordination-messages'
 import type { JournalReplay } from './coordination-replay'
@@ -21,6 +23,7 @@ import type {
   RouteFlow,
   RouteFlowEvent,
   RouteGate,
+  RouteGateQuestion,
   RouteMatch,
   RouteNodeBudget,
   RouteOnSettleEdge,
@@ -62,8 +65,8 @@ export function createRouteRouting(deps: RouteDeps) {
     flowNodes: new Set(flow?.nodes ?? []),
     terminals: new Set(flow?.terminals ?? []),
     gates: new Map((flow?.gates ?? []).map((gate) => [gate.id, gate])),
-    // How many times the run reached each gate: the `visit` a decision is asked and journaled under.
-    visits: new Map(),
+    // The `visit` a gate's question is asked, answered and journaled under.
+    visits: createGateVisits(deps.opts.scope.resume?.order),
     routesFrom,
     // The latest usable result of every flow node: what a match and a task's evidence read.
     latest: new Map(),
@@ -121,7 +124,7 @@ type FlowState = RouteDeps & {
   readonly flowNodes: Set<string>
   readonly terminals: Set<string>
   readonly gates: Map<string, RouteGate>
-  readonly visits: Map<string, number>
+  readonly visits: GateVisits
   readonly routesFrom: Map<string, RouteOnSettleEdge[]>
   readonly latest: Map<string, unknown>
   readonly settles: Map<string, number>
@@ -135,7 +138,7 @@ type FlowState = RouteDeps & {
   lastRouted: string | undefined
   /** How many gate decisions the run has followed: the number each one's row carries. */
   decided: number
-  /** The row of each gate's latest decision, settled once it is written. */
+  /** The rows of each gate's decisions so far, settled once all are written. */
   readonly writing: Map<string, Promise<void>>
   /** Aborted by the first thing that ends the flow, which releases every open gate. */
   readonly over: AbortController
@@ -154,12 +157,16 @@ type RouteStep = {
     readonly traversal: number
     readonly evidence: Record<string, unknown>
     readonly drawn: ReturnType<typeof drawFor> | undefined
-    /** The visit this traversal is to the gate it reaches. */
-    readonly visit: number
+    /** What it asks the gate it reaches. */
+    readonly asks?: {
+      readonly question: RouteGateQuestion
+      readonly evidence: Record<string, unknown>
+    }
   }
   /** Nothing fires and nothing is wrong: a join still waits, or only maps leave the node. */
   readonly waits: boolean
-  /** Rows of the decisions this step read. A crash must not keep what it starts and lose those. */
+  /** Rows of the decisions this step read, or counted: an earlier decision of the same gate. A crash
+   *  must not keep what it starts and lose those. */
   readonly read: ReadonlyArray<Promise<void>>
 }
 
@@ -293,6 +300,7 @@ function start(state: FlowState): Promise<void> {
       if (hasEnded(state)) return
     }
     await state.replay.run()
+    await reportUnused(state)
   })()
   return state.started
 }
@@ -330,10 +338,12 @@ const firedRow = (edge: RouteOnSettleEdge, sourceWorker: string) => ({
 
 /** Choose the first edge leaving `node` whose `when` holds over its latest result, and take
  *  everything the choice and its target's task read. Nothing here waits. */
-function planStep(state: FlowState, node: string): RouteStep {
-  const { fired, joined, latest, visits, writing } = state
+function planStep(state: FlowState, node: string, source: string): RouteStep {
+  const { fired, joined, latest, writing } = state
   const edges = state.routesFrom.get(node) ?? []
-  const read = edges.flatMap((edge) => edge.evidence.flatMap((id) => writing.get(id) ?? []))
+  const read = edges.flatMap((edge) =>
+    [...edge.from, ...edge.evidence].flatMap((id) => writing.get(id) ?? []),
+  )
   const capped: RouteOnSettleEdge[] = []
   for (const edge of edges) {
     if (!holds(state, edge.when, node)) continue
@@ -357,12 +367,48 @@ function planStep(state: FlowState, node: string): RouteStep {
       if (latest.has(id)) evidence[id] = latest.get(id)
     }
     const drawn = edge.draw === undefined ? undefined : drawFor(state, edge, node, traversal)
-    const visit = 'gate' in edge.to ? (visits.get(edge.to.gate) ?? 0) + 1 : 0
-    if ('gate' in edge.to) visits.set(edge.to.gate, visit)
-    return { capped, waits: false, read, fired: { edge, traversal, evidence, drawn, visit } }
+    const asks = 'gate' in edge.to ? askGate(state, edge, edge.to.gate, node, source, evidence) : {}
+    return { capped, waits: false, read, fired: { edge, traversal, evidence, drawn, ...asks } }
   }
   // A node left only by maps edges is routed by its maps; one with routes edges must match one.
   return { capped, waits: edges.length === 0, read }
+}
+
+/** The question an edge puts to a gate, and the number it is asked under. Its digest covers what led
+ *  to it and everything the person is shown, so no two questions of a run share one. */
+function askGate(
+  { gates, latest, visits }: FlowState,
+  { edge }: RouteOnSettleEdge,
+  gate: string,
+  node: string,
+  source: string,
+  listed: Record<string, unknown>,
+): Pick<NonNullable<RouteStep['fired']>, 'asks'> {
+  const evidence = { [node]: latest.get(node), ...listed }
+  const { question, choices } = gates.get(gate) ?? {}
+  const digest = contentAddress({ gate, edge, source, question, choices, evidence })
+  return { asks: { question: { visit: visits.claim(gate, digest), digest }, evidence } }
+}
+
+/** Name every question of an earlier process that the replay did not reach as it was asked: the
+ *  graph or an input changed since. Its answer stays on record, and nothing follows it. */
+async function reportUnused(state: FlowState): Promise<void> {
+  for (const { gate, visit, digest } of state.visits.unclaimed()) {
+    if (hasEnded(state)) return
+    await publish(state, {
+      kind: 'traversal',
+      edge: `gate:${gate}`,
+      from: gate,
+      to: gate,
+      outcome: 'unpropagated',
+      continuity: 'fresh',
+      bytes: 0,
+      reason:
+        `gate-question-not-reached: the run did not come back to visit ${visit} of gate '${gate}' ` +
+        'as it was asked, so an answer to it is not used',
+      question: { visit, ...(digest === undefined ? {} : { digest }) },
+    })
+  }
 }
 
 // A node's settle names its worker; a gate's decision names `gate:<id>#<visit>`.
@@ -374,7 +420,7 @@ async function fire(
   result: unknown,
   worker: SettledWorker | undefined,
 ): Promise<void> {
-  const { edge, evidence } = fired
+  const { edge } = fired
   const row = firedRow(edge, source)
   if ('stop' in edge.to) {
     await publish(state, {
@@ -403,19 +449,21 @@ async function fire(
     await publish(state, { kind: 'output', node, workerId: source, result, edge: edge.edge })
     return
   }
-  if ('gate' in edge.to) {
-    const reached = { [node]: result, ...evidence }
+  if ('gate' in edge.to && fired.asks !== undefined) {
+    const { question, evidence } = fired.asks
     await publish(state, {
       ...row,
       to: edge.to.gate,
       outcome: 'delivered',
       continuity: 'fresh',
-      bytes: textBytes(reached),
+      bytes: textBytes(evidence),
+      question,
     })
-    if (!hasEnded(state)) openGate(state, edge.to.gate, fired.visit, reached)
+    if (!hasEnded(state)) openGate(state, edge.to.gate, question, evidence)
     return
   }
-  await fireNodes(state, fired, { node, source, result }, edge.to.nodes, worker)
+  if ('nodes' in edge.to)
+    await fireNodes(state, fired, { node, source, result }, edge.to.nodes, worker)
 }
 
 /** Spawn the nodes a fired edge targets: one, or every branch of a fork. */
@@ -610,7 +658,7 @@ async function routeSettle(
     await publish(state, { kind: 'output', node, workerId: worker.id, result })
     return
   }
-  await takeStep(state, planStep(state, node), node, worker.id, result, worker)
+  await takeStep(state, planStep(state, node, worker.id), node, worker.id, result, worker)
 }
 
 // Carry out what `planStep` chose, with its rows and spawns.
@@ -658,12 +706,14 @@ async function takeStep(
 function openGate(
   state: FlowState,
   id: string,
-  visit: number,
+  question: RouteGateQuestion,
   evidence: Record<string, unknown>,
 ): void {
   const run = (replayed: boolean): Promise<void> =>
-    guarded(state, id, `gate:${id}#${visit}`, () => decide(state, id, visit, evidence, replayed))
-  if (state.replay.decision(id, visit, () => run(true))) return
+    guarded(state, id, `gate:${id}#${question.visit}`, () =>
+      decide(state, id, question, evidence, replayed),
+    )
+  if (state.replay.decision(id, question.visit, () => run(true))) return
   const step = run(false).then(() => state.replay.run())
   state.deciding.add(step)
   // A step whose journal write failed stays, so the manager's next wait fails with it.
@@ -679,11 +729,12 @@ function openGate(
 async function decide(
   state: FlowState,
   id: string,
-  visit: number,
+  question: RouteGateQuestion,
   evidence: Record<string, unknown>,
   replayed: boolean,
 ): Promise<void> {
   const { opts } = state
+  const { visit, digest } = question
   const gate = state.gates.get(id)
   if (gate === undefined || opts.decideGate === undefined) {
     throw new Error(`gate '${id}' has no decideGate to ask`)
@@ -697,7 +748,7 @@ async function decide(
       : undefined
   const answer = await opts
     .decideGate(
-      { gate: id, visit, question: gate.question, choices: gate.choices, evidence },
+      { gate: id, visit, question: gate.question, choices: gate.choices, evidence, digest },
       AbortSignal.any([signal, state.over.signal, late.signal]),
     )
     .finally(clearDeadline)
@@ -720,7 +771,7 @@ async function decide(
   if (!replayed) state.decided += 1
   const { decided: nth } = state
   if (decision.kind === 'choose') recordResult(state, id, said)
-  const step = decision.kind === 'choose' ? planStep(state, id) : undefined
+  const step = decision.kind === 'choose' ? planStep(state, id, source) : undefined
   const row = publish(state, {
     kind: 'traversal',
     edge: `gate:${id}`,
@@ -737,9 +788,13 @@ async function decide(
         : { stop: decision.reason }),
       ...(answer?.replayed === true ? { replayed: true } : {}),
     },
+    question,
     ...(replayed || after === undefined ? {} : { followed: { nth, after } }),
   })
-  state.writing.set(id, row)
+  const written = Promise.all([state.writing.get(id), row]).then(() => undefined)
+  // Whoever reads this decision hears of a failed write; with no reader, the wait below does.
+  written.catch(() => undefined)
+  state.writing.set(id, written)
   await row
   if (decision.kind === 'stop') {
     await end(
