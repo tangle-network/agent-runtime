@@ -1,5 +1,4 @@
-import { promptHandle, type runGraph } from '@tangle-network/agent-runtime/kernel'
-import { runGraphWithTestBrain } from '@tangle-network/agent-runtime/testing'
+import { promptHandle, runGraph } from '@tangle-network/agent-runtime/kernel'
 import { expect, it } from 'vitest'
 import { driverNode, scriptedBrain, seen } from '../../examples/graphs/shared'
 
@@ -18,7 +17,7 @@ it("an analyst node is not graded by the worker's deliverable check", async () =
     },
   })
   const settled: unknown[] = []
-  const res = await runGraphWithTestBrain(
+  const res = await runGraph(
     {
       nodes: [
         driverNode('lead', 'Run the worker, then finish.'),

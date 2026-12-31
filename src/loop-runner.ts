@@ -146,10 +146,8 @@ interface WorktreeLoopRunnerOptions {
  *
  * `code` mode on the GENERIC recursive path: author one `AgentProfile` per harness, run them as a
  * `worktreeFanout` (N `createWorktreeCliExecutor` leaves, each `gateOnDeliverable`) through
- * `runPersonified` on the keystone Supervisor. The sandbox-session counterpart that drives the in-box
- * harness over a `SandboxClient` is `detachedSessionDelegate` (`./mcp/delegates`); here there is no
- * `runAgentRounds` driver, no role-coupled delegate — the harness list is the fanout, the gate is
- * `patchDelivered`,
+ * `runPersonified` on the keystone Supervisor. There is no `runAgentRounds` driver and no
+ * role-coupled delegate — the harness list is the fanout, the gate is `patchDelivered`,
  * the winner is the shared valid-only selector (NOT `defaultSelectWinner`, whose non-valid fallback
  * would surface an ungated patch). Equal-k holds by the conserved budget pool. Returns the winning
  * patch artifact, or throws when no candidate is delivered (fail loud, never a vacuous done).

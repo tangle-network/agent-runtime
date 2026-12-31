@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeTrace } from '../../src/runtime'
 import {
   type SessionTraceBox,
   sandboxSessionTraceSource,
@@ -24,15 +23,12 @@ describe('sandboxSessionTraceSource — the production (box) path, real opencode
     ],
   }
 
-  it('collects ONE span per callID (de-duped) and the batch analyzer sees the 3-call loop', async () => {
+  it('collects ONE span per callID (de-duped)', async () => {
     const source = sandboxSessionTraceSource(box, 'sess-1')
     const spans = await source.collect()
     // c1's pending + completed + raw-dup collapse to one; c2, c3 each one → 3 total.
     expect(spans.map((s) => s.toolName)).toEqual(['grep', 'grep', 'grep'])
     expect(spans.every((s) => s.toolName === 'grep')).toBe(true)
-    const analysis = await analyzeTrace(source)
-    expect(analysis.trajectory.toolCalls).toBe(3)
-    expect(analysis.stuckLoop.findings.find((f) => f.toolName === 'grep')?.occurrences).toBe(3)
   })
 })
 

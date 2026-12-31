@@ -25,6 +25,7 @@ import type { WorkerActions } from './coordination-worker-actions'
 import type { createWorkerObservation } from './coordination-worker-observation'
 import { admissionWaitReport, environmentWaitReport } from './coordination-worker-observation'
 import {
+  hostDirectoryReader,
   type ResolveSpawnResourcePathsResult,
   resolveSpawnResourcePaths,
   type SpawnResourcePathIssue,
@@ -222,7 +223,10 @@ async function resolveSpawnedProfile({ opts, profileTable }: WorkerToolsCtx, raw
     tableEntry === undefined
       ? await resolveSpawnResourcePaths(
           rawProfile,
-          opts.spawnResourceReader ?? opts.spawnResourceRoot,
+          opts.spawnResourceReader ??
+            (opts.spawnResourceRoot === undefined
+              ? undefined
+              : hostDirectoryReader(opts.spawnResourceRoot)),
         )
       : { ok: true as const, profile: tableEntry.profile, resolved: [] }
   if (!resourcePaths.ok) {
@@ -319,12 +323,8 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
   const continuity = spawn.resolveContinuity(parseContinuity(a.continuity), profile.name, key)
   if ('error' in continuity) {
     return {
-      // `reason` is the contract every refusal carries; `hint` is retained under its old name
-      // for readers that already key on it, and both are the same sentence by construction so
-      // they cannot drift.
       error: continuity.error,
       reason: continuity.hint,
-      hint: continuity.hint,
       live: workers.liveWorkerCount(),
       freeSlots: workers.freeWorkerSlots(),
     }

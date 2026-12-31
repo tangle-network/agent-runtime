@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   readWorkerSteerRequests,
   safeWorkerFile,
@@ -10,6 +10,7 @@ import {
   workerInboxFile,
   writeWorkerSteer,
 } from '../../src/runtime/supervise/run-layout'
+import { runTopApp } from '../../src/tui/top-app'
 import { renderTopFrame } from '../../src/tui/top-frame'
 import { loadTopSnapshot } from '../../src/tui/top-snapshot'
 
@@ -19,6 +20,20 @@ describe('supervisor top model', () => {
   afterEach(() => {
     for (const root of roots) rmSync(root, { recursive: true, force: true })
     roots.length = 0
+  })
+
+  it('says where runs from before 0.111 are and what to do with them', () => {
+    const root = fixtureRoot()
+    mkdirSync(join(root, '.loops', 'supervisor', 'old-run'), { recursive: true })
+    const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+    try {
+      runTopApp({ argv: [root, '--once', '--no-color'] })
+      expect(write.mock.calls.join('')).toContain(
+        'Runs from before 0.111 are in .loops/supervisor. Move them',
+      )
+    } finally {
+      write.mockRestore()
+    }
   })
 
   it('does not manufacture a worker when the journal root id differs from state.json', () => {

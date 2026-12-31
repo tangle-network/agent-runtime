@@ -143,6 +143,26 @@ describe('DelegationTaskQueue durable mode', () => {
     expect(third.status(taskId)?.status).toBe('completed')
   })
 
+  it('persists a session ref that changed while the run was in flight', async () => {
+    const store = new FileDelegationStore({ filePath })
+    const queue = await DelegationTaskQueue.restore({ store })
+    const { taskId } = queue.submit({
+      profile: 'coder',
+      args: codeArgs,
+      detachedSessionRef: 'session=sess-bind',
+      run: async (ctx) => {
+        ctx.updateDetachedSessionRef('sandbox=box-9;session=sess-bind')
+        return neverResolves()
+      },
+    })
+    await until(() => queue.status(taskId)?.status === 'running')
+    await queue.flush()
+    const persisted = await new FileDelegationStore({ filePath }).loadAll()
+    expect(persisted.find((record) => record.taskId === taskId)?.detachedSessionRef).toBe(
+      'sandbox=box-9;session=sess-bind',
+    )
+  })
+
   it('fails the record without a resumeDelegate even when a detachedSessionRef exists', async () => {
     const first = await DelegationTaskQueue.restore({
       store: new FileDelegationStore({ filePath }),

@@ -1,9 +1,8 @@
 /**
  * Same-host stdio MCP: the ONE persistent newline-delimited JSON-RPC 2.0
- * connection to a spawned MCP server child process. This is the handshake
- * `mcpServeVerifier` boots for its probe (`initialize` →
- * `notifications/initialized` → `tools/list`), extracted so a trusted
- * same-host consumer can keep the server running and route `tools/call` to it.
+ * connection to a spawned MCP server child process: the handshake (`initialize`
+ * → `notifications/initialized` → `tools/list`), then `tools/call` to a server
+ * that a trusted same-host consumer keeps running.
  * This module does not isolate the child: callers must use a real sandbox for
  * user- or model-authored code.
  *
@@ -17,7 +16,7 @@
  *     server that cannot boot throws — silently scoring the profile as if it
  *     had no MCP surface would fake the with/without ablation.
  *
- * Failure taxonomy (mirrors `commandVerifier`/`mcpServeVerifier`): a missing
+ * Failure taxonomy (mirrors `commandVerifier`): a missing
  * start binary or spawn fault is a SETUP bug (`McpSpawnFault` — candidate
  * graders must rethrow it, never score it); a server that crashes, errors the
  * handshake, or times out is an ordinary `Error` carrying the stderr tail; a
@@ -315,9 +314,8 @@ export interface MaterializeLocalMcpOptions {
   /** Cap on a tool result's text fed back to the worker. Default 2000 chars. */
   maxResultChars?: number
   /** Resolves a server's DECLARED secrets at spawn time — env entries of kind
-   *  `secret-ref` (interface ≥0.40) and the legacy `metadata.secretEnv` map
-   *  (env var name → provider key name). The resolved values reach ONLY the
-   *  child process env — never the profile, the logs, or an error message.
+   *  `secret-ref`. The resolved values reach ONLY the child process env —
+   *  never the profile, the logs, or an error message.
    *  Fail-closed: a server declaring secrets without a provider (or with a
    *  missing key) throws instead of booting keyless. */
   keys?: KeyProvider
@@ -474,8 +472,8 @@ export async function materializeLocalMcp(
           `materializeLocalMcp: profile.mcp['${key}'] declares a stdio server with no command`,
         )
       }
-      // Resolve profile config values (public args/env, env secret-refs, and
-      // the legacy metadata.secretEnv channel) into spawn strings NOW. The
+      // Resolve profile config values (public args/env, env secret-refs)
+      // into spawn strings NOW. The
       // resolved secret values live in this local and the child env — nowhere
       // else — and every resolution failure aborts the whole materialization.
       const launch = await resolveMcpServerLaunch(

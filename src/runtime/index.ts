@@ -172,7 +172,6 @@ export {
 // is evidence a caller may need OUTSIDE a live run — reconciling a finished run, or auditing a seat
 // whose transport forwarded no usage at all.
 export * from './codex-rollout-store'
-export * from './completion'
 // A record's declared check: the frozen evaluator program Runtime runs in a fresh box on the
 // check account, as a manager's completion check and as a version chain's judge.
 export * from './declared-check'
@@ -419,7 +418,6 @@ export {
   type SandboxUsageLedger,
   sumSandboxUsage,
 } from './sandbox-events'
-export type { SandboxEvidenceReceipt } from './sandbox-evidence-retention'
 export {
   createSandboxToolPartState,
   mapSandboxEvent,
@@ -795,7 +793,6 @@ export * from './supervise/run-context'
 export {
   cancelWorker,
   fileEscalateQuestion,
-  legacySupervisorRunDir,
   readWorkerCancellation,
   readWorkerSteerAcknowledgement,
   readWorkerSteerRequests,
@@ -907,13 +904,6 @@ export {
   type ToolStepInput,
   type TraceSource,
 } from './supervise/trace-source'
-// The SETTLE-time analyzer: collect a TraceSource's spans and run agent-eval's published batch
-// analyzers (buildTrajectory / stuckLoopView / toolWasteView) — the post-hoc half.
-export { analyzeTrace, type TrajectoryAnalysis } from './supervise/trajectory-recorder'
-// Untracked-artifact fidelity for cloned worker workspaces: `git clone` carries history only, and
-// real workspaces hold compiled build outputs as untracked files a worker's verify gate needs.
-// Promoted from the loops repo (#4519).
-export * from './supervise/untracked-clone'
 export type { UnavailablePausePolicy } from './supervise/upstream-unavailable'
 export { spendFromUsageEvents } from './supervise/usage-metering'
 export type {
@@ -921,10 +911,6 @@ export type {
   WorkerEventEntry,
   WorkerEventPage,
 } from './supervise/worker-events'
-// The bounded settle-evidence block a worker exposes so the brain's next decision is not authored
-// blind. Complementary to `CompletionEvidence` (a pointer), which this block is the target of.
-// Promoted from the loops repo (#4519).
-export * from './supervise/worker-evidence'
 // Exact cross-process attachment to a provider-retained worker process. The durable binding is
 // Runtime-owned and keyed by the supervised worker id; callers never inspect provider state.
 export {
@@ -944,7 +930,6 @@ export * from './supervise/worktree-cli-executor'
 // `selectValidWinner`.
 export * from './supervise/worktree-fanout'
 export * from './supervise-analysts'
-export * from './surface-diff'
 export * from './task-queue'
 // Profile-owned supervisor configuration. The raw driver constructor lives only under `/testing`;
 // production model execution enters through `supervise(AgentProfile)` — except the graph's root,

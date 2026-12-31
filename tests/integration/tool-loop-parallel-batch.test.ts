@@ -107,7 +107,7 @@ async function bothLoops(
       if (loop === 'runToolLoop') {
         const run = await runToolLoop(options)
         stopReason = run.stopReason
-        cappedCount = Number(run.cappedOut)
+        cappedCount = Number(run.stopReason !== 'completed')
         text = run.finalText
         results.push(...run.toolResults.map((item) => item.outcome))
       } else {

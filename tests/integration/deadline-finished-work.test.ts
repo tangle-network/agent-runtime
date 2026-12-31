@@ -10,11 +10,11 @@ import type {
   SuperviseOptions,
   UsageEvent,
 } from '../../src/runtime'
-import { FileSpawnJournal } from '../../src/runtime'
+import { FileSpawnJournal, runGraph } from '../../src/runtime'
 import { createRootHandle } from '../../src/runtime/supervise/supervisor'
 import { testContinuation } from '../helpers/continuation'
 import { jsonRpc } from '../helpers/coordination-http'
-import { runGraphForTest, superviseForTest } from '../helpers/runtime-with-test-brain'
+import { superviseForTest } from '../helpers/runtime-with-test-brain'
 import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
 
 /*
@@ -268,7 +268,7 @@ it.concurrent("keeps the root's accepted answer over a worker's draft", async ()
 
 it.concurrent('a flow stopped before all its parts are done has no answer', async () => {
   const node = (id: string) => ({ id, profile: testAgentProfile(id, { harness: 'cli-base' }) })
-  const { result } = await runGraphForTest(
+  const { result } = await runGraph(
     {
       nodes: [node('fast'), node('slow')],
       entry: [

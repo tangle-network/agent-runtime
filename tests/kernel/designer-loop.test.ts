@@ -13,12 +13,12 @@ import { join } from 'node:path'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { graphDesignerExtraTools } from '../../src/runtime/supervise/designer-tools'
-import type { AgentGraph } from '../../src/runtime/supervise/graph'
+import { type AgentGraph, runGraph } from '../../src/runtime/supervise/graph'
 import { graphRegistry, listGraphRuns } from '../../src/runtime/supervise/graph-registry'
 import { kernelPromptRegistry } from '../../src/runtime/supervise/prompt-registry'
 import type { Agent, AgentSpec, Executor, ExecutorResult } from '../../src/runtime/supervise/types'
 import type { ToolLoopChat } from '../../src/runtime/tool-loop'
-import { runGraphForTest, superviseForTest } from '../helpers/runtime-with-test-brain'
+import { superviseForTest } from '../helpers/runtime-with-test-brain'
 import { scriptedDriverBrain } from './scripted-brain'
 import { runtimeToolDeclarations, testAgentProfile } from './test-agent-profile'
 
@@ -144,7 +144,7 @@ async function designerSession(brain: ToolLoopChat) {
     }),
     runGraph: (graph) => {
       innerRuns += 1
-      return runGraphForTest(graph, {
+      return runGraph(graph, {
         runId: `inner-${innerRuns}`,
         brain: innerBrain(),
         registry: kernelPromptRegistry(),

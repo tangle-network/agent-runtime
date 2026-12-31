@@ -16,7 +16,6 @@ import canonicalAgentProfileImprovementStateFixture from './fixtures/agent-profi
 
 export type { DriverAgentOptions } from '../runtime/supervise/driver-agent-options'
 export { driverAgent } from '../runtime/supervise/driver-brain-agent'
-export { type RunGraphTestOptions, runGraphWithTestBrain } from '../runtime/supervise/graph'
 export { superviseWithTestBrain } from '../runtime/supervise/supervise'
 export { supervisorAgentWithTestBrain } from '../runtime/supervise/supervisor-agent'
 export type { ToolLoopCallContext, ToolLoopChat } from '../runtime/tool-loop'

@@ -7,7 +7,7 @@
  * append) and worker cancellation via `cancelWorker` (the acknowledged operation the runtime's
  * turn loop applies). Run-level cancellation targets the ROOT, which has no acknowledged runtime
  * path yet for a non-retained tree — it stays a `cancel.request.json` write inside the run
- * directory for a host process to honor. Nothing here joins a path from the workspace root.
+ * directory for a host process to honor. No control joins a path from the workspace root.
  *
  * Extracted from the `loops` repo (`src/top.ts`). The module-level singletons are the origin's
  * shape and are kept: this drives one terminal, and `runTopApp` is its one entry point.
@@ -16,8 +16,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { hostname, userInfo } from 'node:os'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { emitKeypressEvents } from 'node:readline'
 import { cancelRun } from '../runtime/supervise/run-cancellation'
 import { cancelWorker, writeWorkerSteer } from '../runtime/supervise/run-layout'
@@ -71,6 +72,7 @@ function renderTopOnce(options: TopAppOptions = {}): string {
     width: process.stdout.columns ?? 128,
     focus: state.focus,
     mode: state.mode,
+    ...(state.notice ? { notice: state.notice } : {}),
     ...(state.selectedSupervisorId ? { selectedSupervisorId: state.selectedSupervisorId } : {}),
     ...(state.selectedWorkerId ? { selectedWorkerId: state.selectedWorkerId } : {}),
     steerInput: renderSteerInputState(),
@@ -94,14 +96,17 @@ export function runTopApp(options: TopAppOptions = {}): void {
 
 function initialState(args: readonly string[], cwd: string): UiState {
   const rootArg = args.find((arg) => !arg.startsWith('-'))
+  const root = resolve(rootArg ?? cwd)
   return {
-    root: resolve(rootArg ?? cwd),
+    root,
     color: Boolean(process.stdout.isTTY) && !args.includes('--no-color'),
     focus: args.includes('--detail') ? 'workers' : 'supervisors',
     mode: args.includes('--log') ? 'log' : args.includes('--detail') ? 'detail' : 'overview',
     selectedSupervisorId: undefined,
     selectedWorkerId: undefined,
-    notice: undefined,
+    notice: existsSync(join(root, '.loops', 'supervisor'))
+      ? 'Runs from before 0.111 are in .loops/supervisor. Move them to .agent/supervisor to see them.'
+      : undefined,
     steerInput: { active: false, value: '' },
   }
 }
