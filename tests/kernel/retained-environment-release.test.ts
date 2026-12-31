@@ -1566,7 +1566,10 @@ describe('retained environments at root settlement', () => {
     const queued = budget.recovery !== 'funded'
     const fleet = retainedProvider(directory)
     const context = createInMemoryRunContext({ withDriver: true })
-    let restarted = false
+    // The first process loses the connection to both managers. The second one takes them back, and
+    // an operator cancels one there: that manager stays pending. The third one releases it. A
+    // manager that is cancelled in the process that started it settles and gives up its machines.
+    let start = 1
     const signal = () => {
       let open!: () => void
       const opened = new Promise<void>((resolve) => {
@@ -1574,7 +1577,7 @@ describe('retained environments at root settlement', () => {
       })
       return { open, opened }
     }
-    const atWork = signal()
+    const recovered = signal()
     const holderMayEnd = signal()
     const manager = (name: string): Agent<unknown, unknown> =>
       driverChild(
@@ -1583,12 +1586,12 @@ describe('retained environments at root settlement', () => {
           name,
           async act(_task, scope) {
             if (name === 'holder') {
-              if (!restarted) throw new RetainedExecutionPendingError(new Error('connection lost'))
+              if (start < 3) throw new RetainedExecutionPendingError(new Error('connection lost'))
               // It holds the budget that the cancelled manager waits for.
               await holderMayEnd.opened
               return 'held'
             }
-            if (!restarted) {
+            if (start === 1) {
               const worker = retainedWorker(providerAsExecutor(fleet.provider()))
               // This one finishes. Its journal says only that its teardown was confirmed.
               fleet.state.resultLost = false
@@ -1599,8 +1602,11 @@ describe('retained environments at root settlement', () => {
               const budget = { maxIterations: 1, maxTokens: 1 }
               expect(scope.spawn(worker, 'child task', { key: 'child', budget }).ok).toBe(true)
               expect((await scope.next())?.kind).toBe('down')
-              atWork.open()
+              throw new RetainedExecutionPendingError(new Error('connection lost'))
             }
+            let next = await scope.next()
+            while (next !== null) next = await scope.next()
+            recovered.open()
             return await new Promise<never>(() => {})
           },
         },
@@ -1618,32 +1624,6 @@ describe('retained environments at root settlement', () => {
         taskDigest: canonicalCandidateDigest('task'),
       },
     }
-    await createSupervisor<unknown, unknown>().run(
-      {
-        name: 'root',
-        async act(_task, scope) {
-          for (const name of ['holder', 'cancelled']) {
-            const spawned = scope.spawn(manager(name), 'manage', {
-              key: name,
-              budget: { maxIterations: 4, maxTokens: 12 },
-            })
-            if (!spawned.ok) throw new Error(spawned.reason)
-            if (name === 'cancelled') {
-              await atWork.opened
-              spawned.handle.abort('cancelled by an operator')
-            }
-            expect(await scope.next()).toMatchObject({ kind: 'down', retainedExecution: 'pending' })
-          }
-        },
-      },
-      'task',
-      { ...options, retainedAtSettlement: 'keep' },
-    )
-    expect(fleet.environments()).toHaveLength(1)
-    const [machine] = fleet.environments()
-
-    restarted = true
-    let ended: () => ReturnType<typeof cancelOutcome> = () => undefined
     const recoverExecutor = registerRetainedExecutorPreparation(
       () => {
         throw new Error('the root has no workers of its own')
@@ -1654,6 +1634,49 @@ describe('retained environments at root settlement', () => {
         factory: driverExecutorFactory,
       }),
     )
+    const ends: Array<Settled<unknown> | null> = []
+    await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          for (const name of ['holder', 'cancelled']) {
+            const spawned = scope.spawn(manager(name), 'manage', {
+              key: name,
+              budget: { maxIterations: 4, maxTokens: 12 },
+            })
+            if (!spawned.ok) throw new Error(spawned.reason)
+            ends.push(await scope.next())
+          }
+        },
+      },
+      'task',
+      { ...options, retainedAtSettlement: 'keep' },
+    )
+    start = 2
+    await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          await recovered.opened
+          scopeNodeReaders.get(scope)?.abort('root:s1', 'cancelled by an operator')
+          ends.push(await scope.next(), await scope.next())
+        },
+      },
+      'task',
+      { ...options, resume: true, recoverExecutor, retainedAtSettlement: 'keep' },
+    )
+    const pending = ['root:s0', 'root:s1', 'root:s0', 'root:s1'].map((id) => ({
+      kind: 'down',
+      handle: { id },
+      retainedExecution: 'pending',
+    }))
+    expect(ends, JSON.stringify(ends)).toMatchObject(pending)
+    expect(fleet.environments()).toHaveLength(1)
+    const [machine] = fleet.environments()
+
+    start = 3
+    const earlier = ((await context.journal.loadTree('root')) ?? []).length
+    let ended: () => ReturnType<typeof cancelOutcome> = () => undefined
     const result = await createSupervisor<unknown, unknown>().run(
       {
         name: 'root',
@@ -1670,10 +1693,12 @@ describe('retained environments at root settlement', () => {
     )
     expect(result.kind, JSON.stringify(result)).toBe('winner')
     const events = (await context.journal.loadTree('root')) ?? []
-    const waited = events.some(
-      (event) =>
-        event.id === 'root:s1' && event.kind === 'admission-queued' && event.gate === 'budget',
-    )
+    const waited = events
+      .slice(earlier)
+      .some(
+        (event) =>
+          event.id === 'root:s1' && event.kind === 'admission-queued' && event.gate === 'budget',
+      )
     // A manager that never took its workers back knows of no machine. That is no release: the
     // operator's receipt must stay open, and the machine must be named for whoever removes it.
     expect({
@@ -1780,7 +1805,8 @@ describe('retained environments at root settlement', () => {
       }).toEqual({
         status: cancelled ? 'cancelled' : 'done',
         machines: [],
-        record: [cancelled ? 'released' : undefined],
+        // Cancelled in the process that started it, it leaves nothing open for a later one.
+        record: [undefined],
         unconfirmed: undefined,
       })
     },

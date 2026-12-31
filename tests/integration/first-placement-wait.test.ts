@@ -91,9 +91,7 @@ async function service(roomAfter: number, now: () => number) {
         ...session,
         result: async () => {
           await ask('result', { name })
-          const cost = name === 'priced' ? { cost: 2 } : {}
-          const usage = { inputTokens: 3, outputTokens: 2, ...cost }
-          return { ...(await session.result()), usage }
+          return { ...(await session.result()), usage: { inputTokens: 3, outputTokens: 2 } }
         },
       }
     },
@@ -246,9 +244,7 @@ it.each([
     const crowded: AgentEnvironmentProvider = {
       ...provider,
       create: async (input) => {
-        const name = typeof input.profile === 'string' ? input.profile : input.profile.name
-        if (name !== 'queued') await vi.waitUntil(() => refused, { timeout: 5_000 * SPEED })
-        else if (!paid) {
+        if (!paid) {
           refused = true
           throw Object.assign(new Error('CAPACITY_EXHAUSTED'), {
             code: 'CAPACITY_EXHAUSTED',
@@ -258,20 +254,39 @@ it.each([
         return provider.create(input)
       },
     }
+    // Its bill is a receipt. A bare `cost` in a provider's usage is not one, and closes any limit.
+    const priced: Agent<unknown, unknown> = Object.assign(
+      { name: 'priced', act: async () => 'unused' },
+      {
+        executorSpec: {
+          profile: testAgentProfile('priced'),
+          harness: null,
+          executor: {
+            runtime: 'priced-test-worker',
+            async *execute() {
+              await vi.waitUntil(() => refused, { timeout: 5_000 * SPEED })
+              yield { kind: 'iteration' as const }
+              yield {
+                kind: 'cost' as const,
+                usd: 2,
+                usdKnown: true as const,
+                provenance: 'provider-receipt' as const,
+              }
+            },
+            resultArtifact: () => ({ outRef: 'priced', out: 'paid', spent: zeroSpend() }),
+            teardown: async () => ({ destroyed: true }),
+          },
+        },
+      },
+    )
     let settled: Settled<unknown> | undefined
     const result = await createSupervisor<unknown, unknown>().run(
       {
         name: 'root',
         async act(_task, scope) {
-          const each = { maxIterations: 1, maxTokens: 10 }
-          for (const name of ['queued', 'priced'])
-            expect(
-              scope.spawn(worker(name, crowded, 'until-placed'), 'task', {
-                key: name,
-                label: name,
-                budget: each,
-              }).ok,
-            ).toBe(true)
+          const workers = { queued: worker('queued', crowded, 'until-placed'), priced }
+          for (const [name, agent] of Object.entries(workers))
+            expect(scope.spawn(agent, 'task', { key: name, label: name, budget }).ok).toBe(true)
           for (let next = await scope.next(); next !== null; next = await scope.next()) {
             if (next.handle.label === 'priced') paid = true
             else settled = next
