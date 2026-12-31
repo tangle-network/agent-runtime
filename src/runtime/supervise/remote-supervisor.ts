@@ -128,6 +128,7 @@ const receiptSchema = z.object({
   workerId: z.string(),
   state: z.enum(['applied', 'held', 'requested', 'refused', 'unknown']),
   outcome: z.custom<OperatorOutcome>((value) => typeof value === 'string' && value.length <= 64),
+  machineMayRemain: z.literal(true).optional(),
   at: z.number(),
 })
 
@@ -145,7 +146,8 @@ export type RemoteSupervisorOperation = {
 /** Operations that survive a lost answer and the loss of the client that sent them. */
 export interface RemoteSupervisorOperations {
   /** Applied at most once per `operationId`; a repeat returns its receipt. A cancel is answered
-   * `requested` while the worker stops: read `receipt` until it says `applied`. */
+   * `requested` until the worker's stop is confirmed: read `receipt` until its state changes, or
+   * the run ends. */
   apply(operation: RemoteSupervisorOperation): Promise<OperatorReceipt>
   /** The receipt of an earlier operation as it is now, or undefined when this Runtime never
    * admitted it. */

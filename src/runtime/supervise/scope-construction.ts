@@ -30,9 +30,11 @@ import {
 import type { LiveChild, ScopeArgs } from './scope-contract'
 import { assertRecursiveReservationPolicy } from './scope-identity'
 import {
+  endedChild,
   makeTreeView,
   nodeSnapshot,
   readLiveTeam,
+  recordedEnd,
   reenteredWorkers,
   scopeNodeReaders,
   summarizeTeam,
@@ -163,8 +165,13 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     },
     abort(id, reason) {
       const child = children.get(id)
-      child?.abortChild(new RunCancellationReason('worker-handle', reason ?? 'worker cancelled'))
-      return child !== undefined
+      if (child === undefined || isTerminalNodeStatus(child.status)) return false
+      child.abortChild(new RunCancellationReason('worker-handle', reason ?? 'worker cancelled'))
+      return true
+    },
+    ended(id) {
+      const child = children.get(id)
+      return child === undefined ? recordedEnd(args.resumeFrom, id) : endedChild(child)
     },
   })
   childDrains.set(scope, async () => {

@@ -101,12 +101,16 @@ A receipt names the outcome and never repeats the instruction. Its `state` tells
 
 | `state` | Meaning |
 | --- | --- |
-| `applied` | Done. The message was handed to the worker, or the cancelled worker has ended. |
+| `applied` | Done. The message was handed to the worker, or the cancelled worker is confirmed to have stopped. |
 | `held` | Waiting. The message is sent when the worker starts, and is lost if Runtime restarts first. |
-| `requested` | Stopping. The worker was told to stop and may still run and cost money. |
-| `refused` | Nothing happened. `outcome` says why: `not-live` means the worker had already ended or finished its work, `revision-changed` that it is not what you saw. |
+| `requested` | Stopping. The worker was told to stop, nothing has confirmed that it did, and it may still run and cost money. |
+| `refused` | Nothing happened. `outcome` says why: `not-live` means Runtime no longer ran the worker, because it had already ended or finished its work; `revision-changed` that it is not what you saw. |
 | `unknown` | Runtime cannot tell whether it happened, and does not send it again. Look at the worker, then steer or cancel under a new `operationId`. |
 
-A cancel starts as `requested`. Read `operations.receipt` until it says `applied`, or `refused` when the worker finished first. A cloud worker can stay `requested` after it leaves the running workers, until Runtime has released its machine. If Runtime restarts while a cancel is `requested` and the worker still runs, Runtime tells it to stop again.
+A cancelled worker and its machine end at different times, and the receipt keeps them apart. `applied` says that the agent has stopped. `machineMayRemain: true` beside it says that nothing has confirmed the release of its machine, which can still cost money. Runtime normally keeps the machine of a cancelled cloud worker until the run ends. Beside `not-live` it means that a worker which failed was not confirmed to have stopped either.
+
+A cancel starts as `requested`. Read `operations.receipt` until the state changes: `applied` once the stop is confirmed, `refused` when the worker ended by itself first. Runtime waits up to 30 seconds (the `native-stop-seconds` limit) for a cloud provider to confirm the stop. If the receipt still says `requested` after that, stop polling: only the release of the machine at the end of the run can confirm it, and the control endpoint closes with the run. Tell the person that the worker may still be running, and check its machine at the provider.
+
+If Runtime restarts while a cancel is `requested`, it tells a recovered worker to stop again. A worker that was no longer running, and left no proof that it stopped, reads `unknown`. The cancel files in a run directory follow the same rules: they say `cancel_requested` until the stop is confirmed, and `unknown` when the run ends first.
 
 `graphDesignerProfile({ profile })` from `/profiles` preserves the caller's complete execution profile and composes the bundled graph-designer, agent-graphs and be-ambitious skill resources. It requires the caller's actual execution identity and capabilities. Skills stay separate resources through the standard materializer.

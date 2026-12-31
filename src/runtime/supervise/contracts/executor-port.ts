@@ -150,6 +150,12 @@ export interface Executor<Out> {
    */
   heldEnvironments?(): ReadonlyArray<HeldEnvironment>
   /**
+   * True once the provider confirmed that the execution has ended, though its environment may
+   * still be held. An executor that can stop its work without releasing its environment
+   * implements it; for any other, only a confirmed teardown says that the work stopped.
+   */
+  executionStopped?(): boolean
+  /**
    * The environment a settled turn kept because it ended over its budget, so a keyed re-spawn can
    * run the next turn in the same environment and harness session. `undefined` once nothing is
    * held. `release` destroys it; `handOver` gives it to the successor node, after which this

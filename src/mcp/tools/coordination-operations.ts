@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type { EventBus } from '../../runtime/supervise/event-bus'
-import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
+import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import type { NodeSnapshot } from '../../runtime/supervise/types'
 import type { McpToolDescriptor } from '../server'
 import type { CoordinationToolsOptions } from './coordination-contracts'
@@ -10,7 +10,6 @@ import type { CoordinationEvent } from './coordination-events'
 import { obj, steerExpectationOf, str } from './coordination-input'
 import type { DownMessageDeliveryOutcome, DownMessageEvent } from './coordination-messages'
 import type { createQuestionLedger } from './coordination-question-ledger'
-import type { createSpawnAdmission } from './coordination-spawn-admission'
 import type { WorkerActions } from './coordination-worker-actions'
 import type { CancelledWorker } from './coordination-worker-tools'
 
@@ -18,13 +17,14 @@ import type { CancelledWorker } from './coordination-worker-tools'
  * What became of one operator operation. It names the request by digest and never repeats the
  * instruction or the reason, so a client may keep it as recovery evidence.
  *
- * `applied`: the effect happened; a cancelled worker has ended. `held`: Runtime keeps the message in
- * memory and delivers it when the worker starts; the receipt then becomes `applied`, or `unknown` if
- * Runtime restarts first. `requested`: the worker was told to stop and may still run and spend. It
- * becomes `applied` once the worker is known to have ended, or `refused` when the worker finished its
- * work first. After a restart Runtime tells a worker that still runs to stop again. `refused`:
- * nothing happened. `unknown`: the effect may have happened, so the same request is never sent again;
- * a cancel may be sent again under a new id.
+ * `applied`: the effect happened; a cancelled worker is confirmed to have stopped. `held`: Runtime
+ * keeps the message in memory and delivers it when the worker starts; the receipt then becomes
+ * `applied`, or `unknown` if Runtime restarts first. `requested`: the worker was told to stop and
+ * may still run and spend. It becomes `applied` once its stop is confirmed, or `refused` when the
+ * worker ended by itself first. After a restart Runtime tells a recovered worker to stop again, and
+ * answers `unknown` for one that left no proof of its end. `refused`: nothing happened. `unknown`:
+ * the effect may have happened, so the same request is never sent again; a cancel may be sent again
+ * under a new id.
  */
 export interface OperatorReceipt {
   readonly operationId: string
@@ -32,6 +32,9 @@ export interface OperatorReceipt {
   readonly workerId: string
   readonly state: 'applied' | 'held' | 'requested' | 'refused' | 'unknown'
   readonly outcome: OperatorOutcome
+  /** Nothing has confirmed that the ended worker's machine was released. A cloud machine is
+   *  normally kept until the run ends, and can cost money until then. */
+  readonly machineMayRemain?: true
   /** Epoch ms of the last change to this receipt. */
   readonly at: number
 }
@@ -49,8 +52,8 @@ export type OperatorOutcome =
   | 'not-recorded'
 
 /** The journal row of one operator operation: written when it is admitted, and again with what came
- *  of it. A steer that was sent has its outcome in its own `steer` row instead, and the end of a
- *  requested cancel is the worker's own settlement. */
+ *  of it. A steer that was sent has its outcome in its own `steer` row instead. The end of a
+ *  requested cancel is written before it is first shown. */
 export interface OperatorOperationRecord extends OperatorReceipt {
   /** Tells a repeat of the request from another request under the same id. */
   readonly requestDigest: string
@@ -100,8 +103,6 @@ export function createOperatorOperations(deps: {
     reason: string | undefined,
     operation: { readonly id: string; readonly current: () => boolean },
   ) => Promise<CancelledWorker>
-  readonly abortWorker: ReturnType<typeof createSpawnAdmission>['abortWorker']
-  readonly nodeForWorker: ReturnType<typeof createSpawnAdmission>['nodeForWorker']
   /** Records how long a call took, as every coordination tool does. */
   readonly timed: (tool: McpToolDescriptor) => McpToolDescriptor
 }) {
@@ -117,45 +118,30 @@ export function createOperatorOperations(deps: {
     if (event.type === 'operation') operations.set(event.operation.operationId, event.operation)
     else if (event.type === 'steer') noteSteer(at, event.down)
   }
-  /** The worker ended, or this process has told it to stop again. */
-  const cancelStands = ({ workerId, operationId }: OperatorOperationRecord): boolean => {
-    const node = deps.nodeForWorker(workerId)
-    if (node !== undefined && !isLiveNodeStatus(node.status)) return true
-    const reason = 'cancelled by an operator before Runtime restarted'
-    return deps.abortWorker(workerId, reason, operationId) !== undefined
+  const workers = scopeNodeReaders.get(opts.scope)
+  /** How a requested cancel ended, once the worker's stop is confirmed. */
+  const cancelEnd = (workerId: string): Pick<OperatorReceipt, 'state' | 'outcome'> | undefined => {
+    const ended = workers?.ended(workerId)
+    if (ended === undefined || (ended.status !== 'done' && !ended.stopped)) return undefined
+    return ended.status === 'cancelled'
+      ? { state: 'applied', outcome: 'cancelled' }
+      : { state: 'refused', outcome: 'not-live' }
   }
   for (const operation of operations.values()) {
+    const { state, workerId } = operation
+    if (state === 'requested') {
+      workers?.abort(workerId, 'cancelled by an operator before Runtime restarted')
+      // This process holds the worker and will learn its end, or the journal already proves it.
+      if (workers?.read(workerId) !== undefined || cancelEnd(workerId) !== undefined) continue
+    } else if (state !== 'held') continue
     // A message held for a worker that had not started was lost with the process that held it, or
     // was sent just before that process ended.
-    if (operation.state === 'held' || (operation.state === 'requested' && !cancelStands(operation)))
-      operations.set(operation.operationId, { ...operation, ...notRecorded })
+    operations.set(operation.operationId, { ...operation, ...notRecorded })
   }
 
-  /** What the worker's own record says about a requested cancel, once it says anything. */
-  const cancelReceipt = ({
-    workerId,
-    at,
-  }: OperatorReceipt): Pick<OperatorReceipt, 'state' | 'outcome' | 'at'> | undefined => {
-    const node = deps.nodeForWorker(workerId)
-    if (node === undefined || isLiveNodeStatus(node.status)) return undefined
-    const settled = { at: node.settledAt ?? at }
-    if (node.status !== 'cancelled') return { state: 'refused', outcome: 'not-live', ...settled }
-    // Runtime stopped waiting for this worker, but nothing has confirmed that it stopped.
-    const mayStillRun =
-      (node.retainedExecution ?? 'released') !== 'released' ||
-      opts.scope.workerCapacity.unconfirmed.some(({ id }) => id === workerId)
-    return mayStillRun ? undefined : { state: 'applied', outcome: 'cancelled', ...settled }
-  }
-  const receiptOf = (operationId: string): OperatorReceipt | undefined => {
-    const known = operations.get(operationId)
-    if (known === undefined) return undefined
-    const { requestDigest: _digest, ...receipt } = known
-    const ended = receipt.state === 'requested' ? cancelReceipt(receipt) : undefined
-    return { ...receipt, ...ended }
-  }
   const publish = (operation: OperatorOperationRecord) =>
     bus.publish({ type: 'operation', operation }, { queue: false })
-  /** Settle a receipt once it is stored. If the journal cannot take it, it stays `unknown`. */
+  /** Settle a receipt once it is stored. If the journal cannot take it, it stays as it was. */
   const settle = async (
     operationId: string,
     outcome: Pick<OperatorReceipt, 'state' | 'outcome'>,
@@ -165,6 +151,27 @@ export function createOperatorOperations(deps: {
       () => operations.set(operationId, record),
       () => undefined,
     )
+  }
+  /** The receipt as it is now. The end of a cancel is stored before anyone is told of it. */
+  const receiptOf = async (operationId: string): Promise<OperatorReceipt | undefined> => {
+    const known = operations.get(operationId)
+    if (known === undefined) return undefined
+    const end = known.state === 'requested' ? cancelEnd(known.workerId) : undefined
+    if (end !== undefined) {
+      if (!running.has(operationId))
+        running.set(
+          operationId,
+          settle(operationId, end).finally(() => running.delete(operationId)),
+        )
+      await running.get(operationId)
+    }
+    const { requestDigest: _digest, ...receipt } = operations.get(operationId)!
+    const ended = workers?.ended(receipt.workerId)
+    const machineMayRemain =
+      receipt.outcome === 'cancelled'
+        ? ended?.released !== true
+        : receipt.outcome === 'not-live' && ended?.released === false
+    return { ...receipt, ...(machineMayRemain ? { machineMayRemain } : {}) }
   }
   // A held message is delivered, or dropped, at any time after its first steer event.
   bus.subscribe(({ at, event }) => {
@@ -235,7 +242,13 @@ export function createOperatorOperations(deps: {
         return 'released' in ended
           ? { state: 'applied', outcome: 'released' }
           : { state: 'requested', outcome: 'cancel-requested' }
-      return decided === false ? changed : { state: 'refused', outcome: 'not-live' }
+      if (decided === false) return changed
+      const earlier = workers?.read(workerId) && workers.ended(workerId)
+      if (earlier?.status !== 'cancelled' || earlier.stopped)
+        return { state: 'refused', outcome: 'not-live' }
+      // It was told to stop before, and its stop is not confirmed yet.
+      actions.record(workerId, operationId)
+      return { state: 'requested', outcome: 'cancel-requested' }
     } catch (error) {
       // An authorizer or a journal that refuses throws before the last comparison.
       if (decided !== true) throw error
@@ -264,7 +277,7 @@ export function createOperatorOperations(deps: {
           `coordination tools: operation ${JSON.stringify(operationId)} already names a different request`,
         )
       await running.get(operationId)
-      return receiptOf(operationId)!
+      return (await receiptOf(operationId))!
     }
     const record: OperatorOperationRecord = {
       operationId,
@@ -298,7 +311,7 @@ export function createOperatorOperations(deps: {
     })()
     running.set(operationId, effect)
     await effect
-    return receiptOf(operationId)!
+    return (await receiptOf(operationId))!
   }
 
   /** The operator and reader face of the worker tools: revisions, receipts and safe repeats. */
@@ -339,7 +352,7 @@ export function createOperatorOperations(deps: {
       async (raw) => {
         const args = obj(raw)
         if (args.operationId !== undefined)
-          return { operation: receiptOf(str(args.operationId, 'operationId')) ?? null }
+          return { operation: (await receiptOf(str(args.operationId, 'operationId'))) ?? null }
         // Read before the observation: a change during it leaves an outdated revision, never a
         // current revision beside outdated evidence.
         const all = nodes()

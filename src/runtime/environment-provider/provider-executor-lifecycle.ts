@@ -259,6 +259,7 @@ export function createProviderExecutor(
     cancel: (request) => cancelExecution(scope, request),
     teardown: (_grace) => teardownExecution(scope),
     heldEnvironments: () => heldEnvironments(scope),
+    executionStopped: () => state.harnessStopped,
     heldForContinuation: () => heldForContinuation(scope),
     releaseRetained: scope.nativeControl.withoutRunningHarness((signal) =>
       releaseRetainedExecution(scope, signal),

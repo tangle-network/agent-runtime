@@ -283,6 +283,10 @@ export interface LiveChild {
    *  still running, another ask awaits it instead of sending a second (see
    *  `singleFlightTeardown`). Unbounded itself; each caller bounds its wait. */
   readonly askTeardown?: (grace: number | 'brutalKill' | 'infinity') => Promise<TeardownAnswer>
+  /** A teardown was acknowledged, perhaps after the settlement had stopped waiting for it. */
+  teardownAcknowledged?: boolean
+  /** The executor's optional answer to whether its execution ended, captured at spawn. */
+  readonly readStopped?: () => boolean
   /** The executor's `heldEnvironments` read, captured at spawn: what a sweeper must delete when
    *  this child's teardown stays unconfirmed. */
   readonly readHeldEnvironments?: () => ReadonlyArray<HeldEnvironment>

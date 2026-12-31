@@ -236,9 +236,14 @@ export function liveChildRecord<C>(
 ): LiveChild {
   const { id, identity, modelSubstitution, opts, recovery, startedAt } = child
   const { ownedTreeRoot, recoveryReady, controller, now } = start
-  const askTeardown = singleFlightTeardown(executor, () => {
+  const sendTeardown = singleFlightTeardown(executor, () => {
     live.teardownAttempts += 1
   })
+  const askTeardown: typeof sendTeardown = async (grace) => {
+    const answer = await sendTeardown(grace)
+    if (answer.destroyed) live.teardownAcknowledged = true
+    return answer
+  }
   const { counts } = start
   let status: LiveChild['status'] = start.granted ? 'acquiring' : 'queued'
   const live: LiveChild = {
@@ -348,6 +353,7 @@ export function liveChildRecord<C>(
     ...(executor.heldEnvironments
       ? { readHeldEnvironments: executor.heldEnvironments.bind(executor) }
       : {}),
+    ...(executor.executionStopped ? { readStopped: executor.executionStopped.bind(executor) } : {}),
     ...(nestedTeardownScopes.has(executor)
       ? { readNestedScope: nestedTeardownScopes.get(executor)! }
       : {}),

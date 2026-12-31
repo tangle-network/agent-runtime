@@ -31,6 +31,7 @@ import {
   writeWorkerCancellation,
   writeWorkerSteerAcknowledgement,
 } from './run-layout'
+import { scopeNodeReaders } from './scope-observation'
 import type { Scope } from './types'
 
 const SPAWN_JOURNAL_FILE = 'spawn-journal.jsonl'
@@ -653,6 +654,8 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
     const terminal = deliveredTerminal(workerId)
     if (terminal === undefined) return
     if (terminal === 'down') {
+      // Runtime stopped waiting for the worker, but nothing has confirmed yet that it stopped.
+      if (scopeNodeReaders.get(deps.scope)?.ended(workerId)?.stopped === false) return
       write({
         ...record,
         effect: 'cancelled',
@@ -703,6 +706,9 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
       else {
         tracked.set(record.operationId, record)
         watch(record)
+        // An earlier process told this worker to stop. If it was recovered, it is told again.
+        if (record.effect === 'cancel_requested' && record.workerId !== undefined)
+          scopeNodeReaders.get(deps.scope)?.abort(record.workerId, record.reason)
       }
     }
   }
