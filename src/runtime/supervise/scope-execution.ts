@@ -5,9 +5,10 @@ import { retainedSessionReplaced } from '../retained-run-binding'
 import { cloneTokenUsage, isAsyncIterable } from '../util'
 import { runAbortable, signalAbortError } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
-import { successfulShutdownGrace, unprovenStopOf } from './deadline'
+import { isDeadlineAbortReason, successfulShutdownGrace, unprovenStopOf } from './deadline'
 import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
+import { describeUnreadTurns } from './finished-read-back'
 import { notJudgedBeforeSettlement, type WorkJudgement } from './judgement'
 import { runtimeOwnedExecutorProviderEvidence } from './materialization'
 import { addResourceSpend, resourceTelemetry, withBudgetResources } from './resources'
@@ -64,6 +65,16 @@ export async function runChild<C>(
   startedAt?: number,
 ): Promise<PreSeqSettled> {
   if (priorSpent !== undefined) live.spent = detachedSnapshot(priorSpent, 'prior committed usage')
+  const resumedAtMs = now()
+  const describeUnread = async (error: unknown): Promise<string | undefined> => {
+    const { reason } = childAbort.signal
+    if (!recovering || live.ownedTreeRoot === undefined)
+      return live.admission.readBack?.describe(error)
+    // A manager that started again went on with its open turns: a deadline is then a plain timeout.
+    return !attempt.started && isDeadlineAbortReason(reason)
+      ? describeUnreadTurns(journal, live.ownedTreeRoot, resumedAtMs, reason, error)
+      : undefined
+  }
   const attempt = new ChildExecutionAttempt(
     live,
     executor,
@@ -122,7 +133,13 @@ export async function runChild<C>(
     attempt.commitTerminalSpend(terminalSpend)
     return await settleExecuted(attempt, artifact)
   } catch (cause) {
-    return await settleThrown(attempt, cause, executionEvidence, closeRetainedWrites)
+    return await settleThrown(
+      attempt,
+      cause,
+      executionEvidence,
+      closeRetainedWrites,
+      describeUnread,
+    )
   } finally {
     live.readPendingSpend = undefined
     await live.events.settle().catch(() => undefined)
@@ -252,6 +269,7 @@ async function settleThrown<C>(
   cause: unknown,
   executionEvidence: ExecutionEvidence,
   closeRetainedWrites: () => Promise<void>,
+  describeUnread: (error: unknown) => Promise<string | undefined>,
 ): Promise<PreSeqSettled> {
   const { live, executor, childAbort } = attempt
   let err = cause
@@ -285,7 +303,7 @@ async function settleThrown<C>(
   if (live.ownedTreeRoot !== undefined && !(err instanceof RetainedExecutionPendingError))
     live.recoveryPending &&= !refusedBeforeItRan(err)
   if (err instanceof RetainedExecutionPendingError || live.recoveryPending) {
-    return await settleRetainedPending(attempt, err)
+    return await settleRetainedPending(attempt, err, describeUnread)
   }
   return await settleCrashed(attempt, err, executionEvidence)
 }
@@ -328,6 +346,7 @@ async function settleAccepted<C>(
 async function settleRetainedPending<C>(
   attempt: ChildExecutionAttempt<C>,
   err: unknown,
+  describeUnread: (error: unknown) => Promise<string | undefined>,
 ): Promise<PreSeqSettled> {
   const { live, executor, opts, now } = attempt
   live.recoveryPending = true
@@ -371,7 +390,7 @@ async function settleRetainedPending<C>(
   live.budgetViolation = undefined
   return {
     ...downRecord(
-      live.admission.readBack?.describe(err) ?? errMessage(err),
+      (await describeUnread(err)) ?? errMessage(err),
       true,
       trace,
       executor.metered?.(),

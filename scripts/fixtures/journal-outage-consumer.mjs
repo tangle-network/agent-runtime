@@ -24,11 +24,14 @@ const runId = 'journal-outage'
 // after it, only the worker's own time box passed, the worker still runs, its provider reports the
 // end but cannot return the result, or an operator cancels while that result is being read. In
 // `check-in` the run resumes before the time box: the worker is told at its time box, stays silent
-// on connections that hang, and is stopped for that.
+// on connections that hang, and is stopped for that. In `root-turn` the finished turn is the root's
+// own: nobody asks about it, and the run's result says so. In `watched` the run resumes before its
+// deadline and goes on with that turn, which never answers: a plain timeout.
 const late = process.env.RUNTIME_OUTAGE_LATE
 const runDeadlineMs = 30000
 // The root is stopped by its deadline in these cases, so its own check decides about the result.
-const checked = late !== undefined && late !== 'time-box' && late !== 'check-in'
+const checked =
+  late !== undefined && !['time-box', 'check-in', 'root-turn', 'watched'].includes(late)
 const operator = new AbortController()
 let cancelledAt
 const rootProfile = { ...profile, name: 'local-controller' }
@@ -80,7 +83,8 @@ if (mode === 'controller') {
   const phase = fault.split(':')[0]
   const faultPoint = fault.split(':')[1]
   const rootOwner = fault.split(':')[2] === 'root'
-  const hangs = late === 'check-in' && phase === 'resume'
+  const hangs = (late === 'check-in' || late === 'watched') && phase === 'resume'
+  let watched = false
   // A process-scoped kernel capacity limit is armed by the parent over the provider boundary.
   // Keep the controller alive to report EFBIG and release its claim after the failed write.
   process.on('SIGXFSZ', () => {})
@@ -105,7 +109,10 @@ if (mode === 'controller') {
       controlRef: options?.controlRef,
       status: () => rpc('status'),
       async *events() {
-        if (hangs) await new Promise(() => {})
+        if (hangs) {
+          watched = true
+          await new Promise(() => {})
+        }
         for (const event of await rpc('events')) yield event
       },
       result: () => {
@@ -250,6 +257,9 @@ if (mode === 'controller') {
     outcome = {
       status: 'settled',
       kind: result.result.kind,
+      reason: result.result.reason,
+      unread: result.result.finalCheckError?.message,
+      watched,
       ...(cancelledAt === undefined ? {} : { settledAfterCancelMs: Date.now() - cancelledAt }),
     }
   } catch (error) {
@@ -521,6 +531,9 @@ if (mode === 'controller') {
     if (late === 'check-in') {
       const granted = before.find((event) => event.kind === 'admission-granted')
       assert.ok(Date.now() < Date.parse(granted.deadlineAt), 'the run resumes before the time box')
+    } else if (late === 'watched') {
+      const { at } = before.find((event) => event.kind === 'spawned' && !event.parent)
+      assert.ok(Date.now() < Date.parse(at) + runDeadlineMs, 'the run resumes before its deadline')
     } else if (late) {
       const startedAt = Date.parse(before.find((event) => event.kind === 'spawned' && !event.parent).at)
       const granted = before.find((event) => event.kind === 'admission-granted')
@@ -543,10 +556,19 @@ if (mode === 'controller') {
     receipt.finalStarts = starts
     receipt.finalNativeAlive = alive
     receipt.finalDestroys = destroys
-    if (['running', 'unreadable', 'cancelled', 'check-in'].includes(late)) {
+    if (late === 'watched') {
+      assert.equal(receipt.second.watched, true, 'the resumed run went on with the turn')
+      assert.equal(receipt.second.reason, 'deadline')
+      assert.equal(receipt.second.unread, undefined, 'a plain timeout claims no finished result')
+      assert.equal(creates, 1)
+      assert.equal(dispatchCalls, dispatchesBeforeResume)
+    } else if (['running', 'unreadable', 'cancelled', 'check-in', 'root-turn'].includes(late)) {
       const deadline =
         late === 'check-in' ? 'child deadline exceeded' : 'root budget deadline exceeded'
-      const reasons = after.flatMap((event) => (event.reason === undefined ? [] : [event.reason]))
+      const reasons =
+        late === 'root-turn'
+          ? [receipt.second.unread ?? '']
+          : after.flatMap((event) => (event.reason === undefined ? [] : [event.reason]))
       const said = reasons.filter((reason) =>
         reason.startsWith(
           `${deadline}; the provider may hold a finished result that was not read back`,
@@ -561,7 +583,7 @@ if (mode === 'controller') {
       assert.equal(receipt.second.status, 'settled')
       assert.equal(creates, 1)
       assert.equal(starts, 1)
-      if (late === 'running' || faultPoint === 'result')
+      if (late === 'running' || late === 'root-turn' || faultPoint === 'result')
         assert.equal(dispatchCalls, dispatchesBeforeResume)
       assert.equal(after.filter((event) => event.kind === 'execution-result').length, 0)
     } else {
