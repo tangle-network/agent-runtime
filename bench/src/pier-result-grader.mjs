@@ -22,6 +22,10 @@ for (const name of Object.keys(rewards).sort()) {
     if (!Number.isSafeInteger(value) || value < 0) {
       throw new Error(`official Pier count ${name} is not a whole number`)
     }
+    if (name.endsWith('_total')) {
+      const passed = name.replace(/_total$/, '_passed')
+      if (rewards[passed] > value) throw new Error(`official Pier count ${passed} exceeds ${name}`)
+    }
     raw[name] = value
     continue
   }
