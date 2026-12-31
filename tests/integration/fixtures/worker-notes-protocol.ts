@@ -10,6 +10,8 @@ export type NoteScenario =
   | 'parked'
   | 'silent-worker'
   | 'silent-lead'
+  | 'two-workers'
+  | 'long-turn'
 
 export interface CloudState {
   /** The input of each turn the lead was given. */
@@ -43,6 +45,17 @@ export interface CloudState {
   /** Each execution's box and session, in dispatch order. */
   readonly runs: Array<{ readonly name: string; readonly box: string; readonly session: string }>
   readonly failures: string[]
+  /** What each coordinator process asked of a box. `fresh` is false where the service had already
+   *  done it: the same create key, the same execution, a run that had ended, a deleted box. */
+  readonly requests: Array<{
+    readonly host: string
+    readonly kind: 'create' | 'dispatch' | 'read' | 'steer' | 'cancel' | 'delete'
+    readonly name: string
+    readonly box: string
+    readonly fresh: boolean
+  }>
+  /** The lead's turn waits for `/fixture/release`. */
+  waiting: boolean
 }
 
 /** The coordinator process's input. */
