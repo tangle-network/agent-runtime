@@ -8,7 +8,7 @@ import type { BudgetPool, ReservationTicket } from './budget'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { DeadlineCheckIn, TeardownAnswer } from './deadline'
 import type { EnvironmentPlace, RunEnvironmentPlaces } from './environment-places'
-import type { FinishedReadBack, ReadWindow } from './finished-read-back'
+import type { FinishedReadBack } from './finished-read-back'
 import type { JudgeWorker, WorkJudgement } from './judgement'
 import type { LiveMachineWait } from './machine-wait'
 import type { ExecutorProgress } from './progress'
@@ -61,7 +61,12 @@ export interface ScopeArgs {
   readonly root: NodeId
   readonly rootDeadlineAtMs?: number
   /** Open while a run that was resumed after its deadline reads finished turns back. */
-  readonly readWindow?: ReadWindow
+  readonly readWindow?: {
+    /** The recorded deadline. It has passed, so nothing new starts. */
+    readonly passedAtMs: number
+    /** When the root, its managers and their open turns are stopped: one instant for the tree. */
+    readonly untilMs: number
+  }
   /** The reservation pool for this scope: the root total or one nested allocated partition. */
   readonly pool: BudgetPool
   /** Append-only spawn journal; this scope writes `spawned` + `settled` records. */

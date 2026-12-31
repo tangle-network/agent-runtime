@@ -34,14 +34,8 @@ export const WORKER_TRACE_PROPAGATION = {
   provider: false,
 } as const satisfies Record<ExecutorConfig['backend'], boolean>
 
-/** The trace and span a worker's own spans hang under. */
-export interface TraceContext {
-  traceId: string
-  parentSpanId: string
-}
-
 /**
- * Seam key the `Scope` seeds a {@link TraceContext} under on each child's `ExecutorContext.seams`.
+ * Seam key the `Scope` seeds a worker's trace context under on each child's `ExecutorContext.seams`.
  * Single-sourced here so the scope and every backend agree on it without a circular import — the
  * same arrangement `nestedScopeSeamKey` uses.
  */
@@ -52,7 +46,12 @@ export const workerTraceSeamKey = 'worker-trace'
  * this run records no spans, so nothing is stamped. Supplied by
  * `SupervisorSpanRecorder.workerTrace` and threaded to the scope as `SupervisorOpts.workerTrace`.
  */
-export type WorkerTraceResolver = (spawningNodeId: string) => TraceContext | undefined
+export type WorkerTraceResolver = (
+  spawningNodeId: string,
+) => { traceId: string; parentSpanId: string } | undefined
+
+/** The trace and span a worker's own spans hang under. */
+export type TraceContext = NonNullable<ReturnType<WorkerTraceResolver>>
 
 /**
  * What the two readers below need off an `ExecutorContext` — its seam bag, and nothing else.

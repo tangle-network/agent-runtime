@@ -105,6 +105,15 @@ function abortStop(signal: AbortSignal): 'deadline' | 'aborted' {
   return isDeadlineAbortReason(signal.reason) ? 'deadline' : 'aborted'
 }
 
+/** Whether the run or its manager was stopped. A call, because the compiler would carry the
+ *  answer of a direct read over an await. */
+function wasStopped({
+  signal,
+  stopSignal,
+}: Pick<DriverRetryRun, 'signal' | 'stopSignal'>): boolean {
+  return signal.aborted || stopSignal?.aborted === true
+}
+
 /** A reservation can return at most its face value. When even a full refund
  *  leaves no room, waiting for settlement cannot buy another drive. */
 function budgetCannotRefill(budget: DriverBudgetReadout): boolean {
@@ -412,8 +421,7 @@ export class DriverRetryLoop {
       run.stopPause !== undefined &&
       PAUSED_STOPS.has(stop) &&
       !(stop === 'budget-exhausted' && budgetCannotRefill(run.budget())) &&
-      !run.signal.aborted &&
-      run.stopSignal?.aborted !== true
+      !wasStopped(run)
     )
   }
 
@@ -1244,8 +1252,7 @@ export class DriverRetryLoop {
       overflow === undefined ||
       run.contextTransition === undefined ||
       !limits.retryEnabled ||
-      run.signal.aborted ||
-      run.stopSignal?.aborted === true ||
+      wasStopped(run) ||
       budgetStop(run.budget(), limits.now()) !== undefined
     )
       return false
@@ -1299,7 +1306,7 @@ export class DriverRetryLoop {
       verdict = { refused: `the handoff could not be verified: ${errMessage(verification)}` }
     }
     // A cancel or a stop during verification ends the run as such, and starts no conversation.
-    if (run.signal.aborted || run.stopSignal?.aborted === true) return false
+    if (wasStopped(run)) return false
     if ('refused' in verdict)
       return stop({ outcome: 'refused', transition, overflow, reason: verdict.refused })
     charge()

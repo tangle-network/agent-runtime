@@ -2,6 +2,7 @@ import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { runtimeLimitMs, setLimitTimeout } from '../runtime-limits'
 import { runAbortable } from './abortable'
 import { errMessage } from './error-message'
+import type { ScopeArgs } from './scope-contract'
 import type { Executor, NodeId, SpawnJournal } from './types'
 
 /**
@@ -95,12 +96,7 @@ function unreadResult(reason: unknown, unread: string, error: unknown): string {
 }
 
 /** The time in which a run that was resumed after its deadline still reads finished turns back. */
-export interface ReadWindow {
-  /** The recorded deadline. It has passed, so nothing new starts. */
-  readonly passedAtMs: number
-  /** When the root, its managers and their open turns are stopped: one instant for the tree. */
-  readonly untilMs: number
-}
+export type ReadWindow = NonNullable<ScopeArgs['readWindow']>
 
 const MAX_READ_WINDOW_MS = 24 * 3_600_000
 
