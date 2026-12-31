@@ -209,7 +209,7 @@ async function settleManagerOutput(
     }
     if (exhaustedBudgetChannels(scope.budget, Date.now()) === undefined) throw unacceptedEnd(scope)
   } else {
-    const finalized = await finalize()
+    const finalized = candidate === undefined ? await finalize() : candidate
     if (finalized !== undefined) {
       await mcp.finishAnalysis({ status: 'done', output: finalized })
       return finalized

@@ -305,9 +305,9 @@ async function finishReadWindow(loop: ManagerTurnLoop, turns: Promise<void>): Pr
   await mcp.drainResolved()
   if (mcp.submittedResult() || loop.candidate !== undefined) return
   if (!loop.contractDeclared && ended === undefined) return
-  const candidate = await loop.finalize()
-  if (candidate === undefined && ended !== undefined) throw ended.error
-  if (loop.contractDeclared) loop.candidate = candidate
+  // Kept without a contract too: the manager's settlement does not finalize a second time.
+  loop.candidate = await loop.finalize()
+  if (loop.candidate === undefined && ended !== undefined) throw ended.error
 }
 
 /** Root-only. A nested manager keeps its stops. One steer ends one pause and stays queued. */

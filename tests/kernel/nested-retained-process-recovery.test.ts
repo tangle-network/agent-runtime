@@ -735,6 +735,7 @@ it.each([
     const creates: string[] = []
     let turns = 0
     let lenses = 0
+    let finals = 0
     const leaf = () =>
       providerAsExecutor(
         {
@@ -769,6 +770,10 @@ it.each([
             },
           },
           analyzeOnSettle: ['critique'],
+          finalizer: ({ delivered }) => {
+            finals += 1
+            return delivered[0]?.out
+          },
           makeWorkerAgent: () =>
             Object.assign(
               { name: 'worker', act: async () => 'unused' },
@@ -882,6 +887,7 @@ it.each([
         },
       }
       let refusal: unknown
+      finals = 0
       const result = await createSupervisor<string, unknown>().run(
         {
           name: 'root',
@@ -940,6 +946,7 @@ it.each([
         expect(refusal, 'no new worker').toMatchObject({ ok: false, reason: 'scope-aborted' })
       expect(turns, 'no new manager turn').toBe(1)
       expect(lenses, 'no analyst lens is called').toBe(0)
+      if (read) expect(finals, 'the finalizer runs once').toBe(1)
       expect(creates, 'no new environment').toHaveLength(1)
       expect(below.filter((event) => event.kind === 'execution-input')).toHaveLength(1)
       expect(below.filter((event) => event.kind === 'execution-result')).toHaveLength(read ? 1 : 0)
