@@ -401,7 +401,7 @@ export class ConductorPlanner {
     if (this.turns === 1) {
       for (const message of messages) {
         const section = String(message.content ?? '').match(
-          /Recovered keys are attached[^\n]*\n((?:- [^\n]+(?:\n|$))+)/,
+          /Recovered workers are attached[^\n]*\n((?:- [^\n]+(?:\n|$))+)/,
         )?.[1]
         for (const line of section?.split('\n') ?? []) {
           const match = /^- (.+) → (\S+) \(/.exec(line)

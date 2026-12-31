@@ -157,7 +157,7 @@ export type DriverReentry =
       readonly reason: 'run-reentered'
       /** This manager's workers that were open when the previous process stopped. */
       readonly live: ReadonlyArray<string>
-      /** Of `live`, the workers this process re-placed; the others are gone and their work is lost. */
+      /** Of `live`, the workers this process re-placed. The others do not report. */
       readonly replaced: ReadonlyArray<string>
     }
 

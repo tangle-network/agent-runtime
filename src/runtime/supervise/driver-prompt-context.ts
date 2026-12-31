@@ -48,17 +48,61 @@ function budgetStopClause(violation: BudgetViolation): string {
 }
 
 /**
+ * Every worker the prior process hired and left unsettled, named once by id and label, with its key
+ * when it has one. A lead that is not told of a worker hires it again, and the work is paid for
+ * twice. Runtime starts analysts itself, so they are no lead's to hire or replace.
+ */
+function unsettledWorkers(resume: ResumedWork<unknown>) {
+  const keys = new Map([...resume.keys].map(([key, prior]) => [prior.id, { key, ...prior }]))
+  const open = new Set(resume.reentered.live)
+  const replaced = new Set(resume.reentered.replaced)
+  const attached: string[] = []
+  const inDoubt: string[] = []
+  const ended: string[] = []
+  for (const node of resume.view.nodes) {
+    if (!open.has(node.id)) continue
+    const keyed = keys.get(node.id)
+    // An unlisted key now belongs to a later worker, which is named in this one's place.
+    if (keyed === undefined && /^(?:analyst|key):/.test(node.assignmentId ?? '')) continue
+    // Inline work dies with its process, and a worker still in the queue never started. A manager
+    // queues again after a seat pause, while its own workers run.
+    const gone = keyed
+      ? keyed.state === 'down'
+      : node.runtime === 'inline' || (node.status === 'queued' && node.ownedTreeRoot === undefined)
+    const list = replaced.has(node.id) ? attached : gone ? ended : inDoubt
+    list.push(`- ${keyed === undefined ? '' : `${keyed.key} → `}${node.id} (${node.label})`)
+  }
+  return { attached, inDoubt, ended }
+}
+
+const workerSection = (heading: string, workers: ReadonlyArray<string>): string[] =>
+  workers.length === 0 ? [] : ['', heading, ...workers]
+
+/** The unsettled workers that may still run elsewhere. Their lead needs them for as long as it runs. */
+export function doubtfulWorkerLines(resume: ResumedWork<unknown>): string[] {
+  return workerSection(
+    'Workers IN DOUBT — a prior process recorded them as started but never recorded a terminal receipt, and this process cannot reach them. They may still run. Do NOT spawn a replacement while one may still run; the same key is refused in any case. Look first for what the worker left, because its work may be done and paid for. Only with evidence that it stopped, and for work you still need, spawn_worker again without that key:',
+    unsettledWorkers(resume).inDoubt,
+  )
+}
+
+/** The unsettled workers that ended. Only a lead's first input names them: later, it may have hired
+ *  for their work. */
+export function endedWorkerLines(resume: ResumedWork<unknown>): string[] {
+  return workerSection(
+    'Workers that ended with the prior process, without a result. For work you still need, and that no later worker took over, spawn_worker again, with the same key if one is named:',
+    unsettledWorkers(resume).ended,
+  )
+}
+
+/**
  * The factual context a resumed driver starts from — everything the durable stores prove about
  * the prior process(es): committed settlements, per-key states (completed / in-doubt / failed),
  * re-armed waits, carried-over questions/findings/continuation receipts, and spend already paid.
  * Injected as the brain's first user-context on a resumed run so it continues from unresolved work;
  * old continuation receipts are evidence and are never auto-delivered.
  */
-export function resumeBrief(
-  resume: ResumedWork<unknown>,
-  current: TreeView,
-  prior?: PriorCoordination,
-): string {
+export function resumeBrief(resume: ResumedWork<unknown>, prior?: PriorCoordination): string {
   const lines: string[] = [
     'RESUME: this run continues a prior coordinator process. Its committed work is restored',
     'below and already counts toward the deliverable — do NOT redo it. Continue from the',
@@ -80,13 +124,11 @@ export function resumeBrief(
           }`,
     )
   }
-  const byState = (state: 'completed' | 'in-doubt' | 'down') =>
+  const byState = (state: 'completed' | 'down') =>
     [...resume.keys].filter(([, v]) => v.state === state)
   const completed = byState('completed')
-  const currentIds = new Set(current.nodes.map((node) => node.id))
-  const recovered = byState('in-doubt').filter(([, value]) => currentIds.has(value.id))
-  const inDoubt = byState('in-doubt').filter(([, value]) => !currentIds.has(value.id))
-  const failed = byState('down')
+  // A key whose worker left no settlement is named with the workers that ended.
+  const failed = byState('down').filter(([, v]) => v.settled !== undefined)
   if (completed.length > 0) {
     lines.push(
       '',
@@ -94,20 +136,13 @@ export function resumeBrief(
       ...completed.map(([k, v]) => `- ${k} → ${v.id} (${v.label})`),
     )
   }
-  if (recovered.length > 0) {
-    lines.push(
-      '',
-      'Recovered keys are attached to this scope. Their results arrive when you are woken; coordinate with their original workers:',
-      ...recovered.map(([key, value]) => `- ${key} → ${value.id} (${value.label})`),
-    )
-  }
-  if (inDoubt.length > 0) {
-    lines.push(
-      '',
-      'Keys IN DOUBT — a prior process recorded them as started but never recorded a terminal receipt. Do NOT spawn a replacement under these keys; inspect or recover each exact prior execution first:',
-      ...inDoubt.map(([k, v]) => `- ${k} (prior attempt ${v.id}, ${v.label})`),
-    )
-  }
+  lines.push(
+    ...workerSection(
+      'Recovered workers are attached to this scope. Their results arrive when you are woken; until then message or inspect the original workers, and do NOT spawn replacements:',
+      unsettledWorkers(resume).attached,
+    ),
+    ...endedWorkerLines(resume),
+  )
   if (failed.length > 0) {
     lines.push(
       '',

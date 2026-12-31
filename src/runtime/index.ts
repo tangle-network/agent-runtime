@@ -769,7 +769,12 @@ export * from './supervise/prompt-registry'
 export * from './supervise/provision-supervisor'
 // What a re-entered external driver is told, composed from the coordinator's own records and the
 // drive harness's statement of what the next drive continues.
-export * from './supervise/reentry'
+export {
+  composeReentryTask,
+  type ReentryContinuity,
+  type ReentryTaskInput,
+  UNPROVEN_CONTINUITY,
+} from './supervise/reentry'
 export * from './supervise/remote-supervisor'
 export type { EvidencePendingEvent } from './supervise/retained-executor'
 export { bindScopeRetainedOwnerProvider } from './supervise/retained-scope-owner'

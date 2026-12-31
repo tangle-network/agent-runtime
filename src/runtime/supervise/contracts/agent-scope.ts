@@ -315,9 +315,9 @@ export interface ResumedWork<Out> {
   readonly priorSpend: { readonly childWork: Spend; readonly driverInference: Spend }
   /**
    * This scope's direct workers the journal held open when the prior process stopped, and those
-   * this process re-places (`replaced`, a subset of `live`). The rest are gone: they will not
-   * report. The root's `root-reentered` journal record and its first re-entered drive both read
-   * this one value.
+   * this process re-places (`replaced`, a subset of `live`). The rest will not report here, and one
+   * that ran outside that process may still run. The root's `root-reentered` journal record and its
+   * first re-entered drive both read this one value.
    */
   readonly reentered: ReenteredWorkers
 }
