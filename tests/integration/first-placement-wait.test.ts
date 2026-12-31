@@ -45,8 +45,15 @@ function fastClock(): () => number {
 }
 afterEach(() => vi.unstubAllGlobals())
 
-/** A provider service that has no room for `queued` until `roomAfter`, and rate limits one read. */
-async function service(roomAfter: number, now: () => number) {
+/**
+ * A provider service that has no room for `queued` until `roomAfter`, and rate limits one read. Its
+ * `first` answers to `queued` go before that: a refusal for room, or none at all.
+ */
+async function service(
+  roomAfter: number,
+  now: () => number,
+  first: ReadonlyArray<'no room' | 'silence'> = [],
+) {
   const directory = await mkdtemp(join(tmpdir(), 'first-placement-'))
   const asked: Array<{ at: number; key: string }> = []
   const opened = now()
@@ -59,7 +66,10 @@ async function service(roomAfter: number, now: () => number) {
         .end(JSON.stringify({ code }))
     if (url.pathname === '/create' && name === 'queued') {
       asked.push({ at: now(), key: url.searchParams.get('key')! })
-      if (now() - opened < roomAfter) return void answer(503, 'CAPACITY_EXHAUSTED')
+      const planned = first[asked.length - 1]
+      if (planned === 'silence') return
+      if (planned === 'no room' || now() - opened < roomAfter)
+        return void answer(503, 'CAPACITY_EXHAUSTED')
     }
     if (url.pathname === '/result' && name === 'limited') return void answer(429, 'RATE_LIMITED')
     answer(200, 'OK')
@@ -186,6 +196,40 @@ it.each([
     expect(ended.get('limited')?.settled.kind, story).toBe('down')
     expect(ended.get('limited')!.at, story).toBeGreaterThanOrEqual(WINDOW)
     expect(ended.get('limited')!.at, story).toBeLessThan(11 * MINUTE)
+  },
+  60_000,
+)
+
+it.each([
+  { first: ['no room', 'silence', 'silence'], ends: 'done', asks: 4 },
+  { first: ['silence', 'silence'], ends: 'down', asks: 2 },
+] as const)(
+  'a first placement that waits without limit ends $ends after $first',
+  async ({ first, ends, asks }) => {
+    const { provider, asked } = await service(0, fastClock(), first)
+    let settled: Settled<unknown> | null = null
+    await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          expect(
+            scope.spawn(worker('queued', provider, 'until-placed'), 'task', { budget }).ok,
+          ).toBe(true)
+          settled = await scope.next()
+          return 'finished'
+        },
+      },
+      'task',
+      {
+        ...createInMemoryRunContext(),
+        runId: `first-placement-silence-${ends}`,
+        budget: { maxIterations: 4, maxTokens: 100 },
+      },
+    )
+    // Runtime's own limit ends each silent create. Only a refusal for room says what it waits for.
+    expect(settled, JSON.stringify(asked)).toMatchObject({ kind: ends })
+    expect(asked).toHaveLength(asks)
+    expect(new Set(asked.map(({ key }) => key)).size).toBe(1)
   },
   60_000,
 )
