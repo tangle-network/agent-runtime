@@ -224,6 +224,12 @@ export interface LiveChild {
   status: NodeStatus
   /** Present while the child has no machine to run on (`machine-wait.ts`). */
   machineWait?: LiveMachineWait
+  /** Set while the provider refuses this worker for money: what it had spent then. It holds no
+   *  money until it spends more. */
+  refusedForMoneyAt?: number
+  /** It waits for money between two turns. It is not stalled, and a run that stops leaves it to its
+   *  resume. */
+  waitsForMoney?: boolean
   failure?: RuntimeFailureCause
   runtime: NodeSnapshot['runtime']
   readonly ownedTreeRoot?: NodeId

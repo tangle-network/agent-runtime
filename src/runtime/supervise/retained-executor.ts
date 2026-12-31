@@ -15,6 +15,7 @@ import { isCredentialRefusal } from './credential-refusal'
 import { firstOf } from './cut-text'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
+import type { MoneyRefusal } from './run-money'
 import { evidenceSnapshot } from './snapshot'
 import type { BinaryTextStore } from './stored-binary-text'
 import { type TraceRootWriter, traceRootWriter } from './trace-root'
@@ -25,6 +26,7 @@ import type {
   ExecutorContext,
   ExecutorFactory,
   ExecutorResult,
+  HeldEnvironment,
   NodeId,
   ProfileMaterializationReceipt,
   ResultBlobStore,
@@ -113,6 +115,11 @@ export interface RetainedExecutorContext extends Partial<CarriedModelSelection> 
     task: unknown,
     selection?: CarriedModelSelection,
   ) => Promise<RetainedExecutorContext>
+  /** Count a turn that ended because the payer could not afford it, by the rule a lead follows.
+   *  Absent, a node never waits for money. */
+  readonly refusedForMoney?: (madeProgress: boolean) => MoneyRefusal
+  /** Set on an invocation that a restart started for a worker that waited for money. */
+  readonly moneyWait?: RetainedMoneyWait
   /** Journal a pause of this node on an unavailable upstream: infrastructure time. */
   readonly onPause?: (pause: RetainedExecutorPause) => Promise<void>
   /** Take over a stopped manager's end-of-turn workspace capture, run after the turn's result
@@ -675,6 +682,16 @@ export interface RetainedLeafContinuation extends Partial<CarriedModelSelection>
   readonly executionId: string
   readonly priorSession: RetainedRunEnvironmentAdmission
   readonly priorSpent: Spend
+  /** Set when the leaf waited for money as its process stopped. */
+  readonly moneyWait?: RetainedMoneyWait
+}
+
+/** @internal A worker's wait for its payer's money, as its journal left it. */
+export interface RetainedMoneyWait {
+  /** ISO 8601, when it began. */
+  readonly since: string
+  /** The environment it goes on in, while its computer is stopped. */
+  readonly keptEnvironment?: Pick<HeldEnvironment, 'provider' | 'environmentId'>
 }
 
 /** The instruction a keyed continuation runs in the held session: the node's task is unchanged,

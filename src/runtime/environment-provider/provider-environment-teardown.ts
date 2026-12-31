@@ -26,7 +26,7 @@ export function admittedEnvironmentId(
     if (admission.phase === 'dispatched') return admission.controlRef.environmentId
     if (admission.phase === 'environment') return admission.environmentId
   }
-  return undefined
+  return retention?.moneyWait?.keptEnvironment?.environmentId
 }
 
 const destroyFailed = (scope: ProviderExecutorScope, error: unknown): string =>
@@ -70,6 +70,12 @@ async function attemptDestroy(
   cleanupSignal: AbortSignal | undefined,
 ): Promise<TeardownAnswer> {
   const { state, provider } = scope
+  if (state.keptForItsFiles)
+    return {
+      destroyed: false,
+      detail: 'kept with its files: its worker ended because the payer had no money',
+      permanent: true,
+    }
   const target = state.environment
   if (target === undefined) return { destroyed: true }
   await state.fileOutput?.settled()

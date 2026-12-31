@@ -14,7 +14,9 @@ import {
   leafContinuationExecutionId,
   type RetainedChildRecovery,
   type RetainedExecutorContext,
+  type RetainedMoneyWait,
 } from './retained-executor'
+import { MoneyRefusals, type RunMoney } from './run-money'
 import { DEFAULT_BUDGET_STOP_HOLD_MS } from './scope-capabilities'
 import { childNode } from './scope-child-start'
 import type { ChildAdmission, LiveChild, ScopeArgs } from './scope-contract'
@@ -23,6 +25,7 @@ import { assertValidSpend } from './spend-validation'
 import { binaryTextStore } from './stored-binary-text'
 import type { TraceRootWriter } from './trace-root'
 import type { Budget, NodeExecutionIdentity, NodeId, SpawnOpts, Spend } from './types'
+import { sameCauseLimit } from './upstream-unavailable'
 
 /** Own the retained child invocation and its durable writes. */
 export function createChildRetention({
@@ -41,6 +44,7 @@ export function createChildRetention({
   admission,
   readLive,
   completeEvidence,
+  money,
 }: {
   args: ScopeArgs
   ticket: ReservationTicket
@@ -57,6 +61,7 @@ export function createChildRetention({
   admission: ChildAdmission
   readLive: () => LiveChild
   completeEvidence: () => Promise<void>
+  money: RunMoney
 }) {
   const retainedWrites = new Set<Promise<void>>()
   let retainedWritesClosed = false
@@ -84,6 +89,11 @@ export function createChildRetention({
   let inputSeq = recovery?.continuation?.inputSeq ?? ordinal
   let modelChanges: AcceptedModelChange[] = []
   let pauseSeq = 0
+  // When the wait for money began that the running invocation follows, and the one its own refusal
+  // is part of.
+  const moneyWait = recovery?.continuation?.moneyWait
+  let waitingSince = moneyWait === undefined ? undefined : Date.parse(moneyWait.since)
+  let refusedSince: number | undefined
   const onAdmission: RetainedExecutorContext['onAdmission'] = (admission) => {
     const write = async () => {
       const existing = admissions.find((record) => record.phase === admission.phase)
@@ -106,6 +116,7 @@ export function createChildRetention({
       admissions.push(detachedSnapshot(admission, 'retained admission'))
       notifyExecutionAdmitted(args.hooks, args.root, id, admission, now, attemptId)
       readLive().recoveryPending = true
+      readLive().waitsForMoney = false
       controller.signal.throwIfAborted()
     }
     // A run that the provider accepted exists, also when Runtime no longer wants it. Its reference
@@ -158,6 +169,8 @@ export function createChildRetention({
         seq: pauseSeq++,
         at: new Date(now()).toISOString(),
       })
+      readLive().waitsForMoney = pause.moneySince !== undefined
+      if (pause.moneySince === undefined) waitingSince = refusedSince = undefined
     })
   // Only a keyed leaf can be continued (by re-spawning its key), so only one keeps its
   // environment after a turn that ended over its budget or past its time box.
@@ -168,12 +181,35 @@ export function createChildRetention({
           overBudget(opts.budget, spent) ||
           (admission.deadlineAtMs !== undefined && now() > admission.deadlineAtMs)
       : undefined
+  const moneyRefusals = new MoneyRefusals()
+  const refusedForMoney: NonNullable<RetainedExecutorContext['refusedForMoney']> = (
+    madeProgress,
+  ) => {
+    const live = readLive()
+    // Read before the count, so money that comes back meanwhile ends the wait at once.
+    let { ends } = money
+    live.refusedForMoneyAt = chargedTokens(live.spent.tokens)
+    const before = madeProgress ? undefined : waitingSince
+    const since = before ?? now()
+    refusedSince = since
+    return {
+      answer: moneyRefusals.count(before === undefined, money, sameCauseLimit()),
+      inARow: moneyRefusals.inARow,
+      streak: moneyRefusals.streak,
+      since,
+      returned: async (signal) => {
+        await money.returned(signal, ends)
+        ends = money.ends
+      },
+    }
+  }
   const retainedContext = (
     continuing:
       | ({
           executionId: string
           priorSession: RetainedRunEnvironmentAdmission
           priorSpent?: Spend
+          moneyWait?: RetainedMoneyWait
         } & Partial<CarriedModelSelection>)
       | undefined,
   ): RetainedExecutorContext => ({
@@ -196,6 +232,7 @@ export function createChildRetention({
           ...(continuing.priorSpent === undefined ? {} : { priorSpent: continuing.priorSpent }),
           ...(continuing.modelSelection && { modelSelection: continuing.modelSelection }),
           ...(continuing.previousRun && { previousRun: continuing.previousRun }),
+          ...(continuing.moneyWait && { moneyWait: continuing.moneyWait }),
         }),
     modelChanges,
     admissions,
@@ -243,6 +280,7 @@ export function createChildRetention({
       readLive().transcriptEvidenceRecorded = true
     },
     onPause,
+    refusedForMoney,
     continueInvocation: async (nextTask, selection) => {
       admission.readBack?.refuseNewTurn()
       controller.signal.throwIfAborted()
@@ -276,6 +314,9 @@ export function createChildRetention({
         })
       })
       inputSeq = nextSeq
+      waitingSince = refusedSince
+      refusedSince = undefined
+      live.waitsForMoney = false
       live.executionTask = snapshot
       live.transcriptEvidenceRecorded = false
       admissions = []

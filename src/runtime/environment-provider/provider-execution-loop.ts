@@ -23,6 +23,7 @@ import {
   type StreamProviderExecutorArgs,
   streamProviderExecutor,
 } from './provider-invocation'
+import { MoneyWait } from './provider-money-wait'
 import { profileOnModel } from './provider-turn-input'
 import { ValidationError } from './provider-validation-error'
 
@@ -220,6 +221,8 @@ export async function* runProviderExecution(
     let invocation: Invocation = { task, retention, executionId: scope.executionId, recovering }
     let carried: Spend | undefined = retention?.priorSpent
     let idle: IdleTurns = { refused: 0, silent: 0 }
+    const money = new MoneyWait(scope, linked.signal)
+    if (retention !== undefined) await money.afterRestart(retention)
     for (let attempt = 1; ; attempt += 1) {
       const continued = attempt > 1
       state.transcriptTask = invocation.task
@@ -284,6 +287,7 @@ export async function* runProviderExecution(
         ended,
         attempt,
         idle,
+        money,
         linked.signal,
       )
       if (next === undefined) return
@@ -335,6 +339,7 @@ async function pauseForContinuation(
   ended: ProviderInvocationEnd,
   attempt: number,
   before: IdleTurns,
+  money: MoneyWait,
   signal: AbortSignal,
 ): Promise<{ invocation: Invocation; idle: IdleTurns } | undefined> {
   const { state, options, provider } = scope
@@ -358,26 +363,33 @@ async function pauseForContinuation(
   }
   if (refusal.silent && idle.silent >= runtimeLimitCount('same-cause-attempts')) return undefined
   const now = Date.now()
-  const reset = unavailableResumeAt(reportedResetAt(refusal, now), now)
-  const pauseMs =
-    reset === undefined
-      ? unavailablePauseMs(idle.refused, options.unavailablePause || {})
-      : Math.max(1_000, reset - now)
-  await invocation.retention?.onPause?.({
+  const turn = {
     attempt,
     signal: refusal.signal,
     cause: refusal.cause,
     attemptMs: ended.durationMs,
-    pauseMs,
     madeProgress,
-  })
-  await sleep(pauseMs, signal)
+  }
+  const { retention } = invocation
+  if (refusal.money) {
+    if (retention?.refusedForMoney === undefined) return undefined
+    const counted = retention.refusedForMoney(madeProgress)
+    if (!(await money.after(turn, retention, counted))) return undefined
+  } else {
+    const reset = unavailableResumeAt(reportedResetAt(refusal, now), now)
+    const pauseMs =
+      reset === undefined
+        ? unavailablePauseMs(idle.refused, options.unavailablePause || {})
+        : Math.max(1_000, reset - now)
+    await retention?.onPause?.({ ...turn, pauseMs })
+    await sleep(pauseMs, signal)
+  }
   // Cancelled or past its deadline during the pause: the refused turn's committed result is
   // the execution's outcome, and the kept environment is released by teardown.
   signal.throwIfAborted()
   const next = await continueInvocation(
     scope.continuationTask,
-    await nextInvocationModel(scope, invocation.retention, signal),
+    await nextInvocationModel(scope, retention, signal),
   )
   if (next.executionId === undefined) {
     throw new ValidationError(

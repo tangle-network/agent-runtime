@@ -220,6 +220,19 @@ export const RUNTIME_LIMITS = Object.freeze([
       'Reached: the acquire fails with the 402. A 402 that names no retry time fails at once.',
   ),
   spec(
+    'money-wait-seconds',
+    'seconds',
+    'total',
+    86_400,
+    'How long a worker waits for money when its payer could not afford its turn, from the ' +
+      'first refusal, also over a restart. Its computer sleeps from the third refusal on, and it ' +
+      'tries again after 5 minutes, then at growing pauses up to an hour. Reached: it tries once ' +
+      'more, then settles down with its computer kept asleep and its files in it. A worker whose ' +
+      'provider cannot let a computer sleep waits like a manager: while another agent of the run ' +
+      'is at work, else for `same-cause-attempts` refusals, and for an hour at most, because its ' +
+      'computer costs money meanwhile. Its computer and its files are then deleted.',
+  ),
+  spec(
     'same-cause-attempts',
     'attempts',
     'count',

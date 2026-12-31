@@ -28,6 +28,8 @@ export class ProviderModelSilence {
   private readonly open = new OpenWork()
   /** Whether this turn's model said something or called a tool. */
   worked = false
+  /** Whether anything at all came from this turn's model: also reasoning or a question. */
+  ran = false
   private asked = false
   private ended = false
   private heardAt = Date.now()
@@ -60,6 +62,7 @@ export class ProviderModelSilence {
   }
 
   observe(progress: ReadonlyArray<ExecutorProgressEvent>): void {
+    this.ran ||= progress.length > 0
     const ends = new Set(
       progress.flatMap((event) => (event.kind === 'tool_result' ? [callKey(event)] : [])),
     )

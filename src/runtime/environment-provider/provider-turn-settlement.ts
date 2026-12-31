@@ -7,7 +7,7 @@ import { contentRef, turnFailureOf } from '../supervise/executor-outcome'
 import { RetainedExecutionPendingError } from '../supervise/retained-executor'
 import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
-import { unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
+import { unaffordableSignal, unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
 import { budgetUsd, usdLimitHolds } from '../util'
 import { destroyExecutorEnvironment } from './provider-environment-teardown'
 import {
@@ -134,6 +134,14 @@ export class ProviderTurnSettlement {
         : {}),
       ...(outcome ? { outcome } : {}),
     }
+    const nativeFailure = failedTurnOutcome(outcome)
+    // What the payer cannot afford, by the codes a lead reads.
+    const money =
+      nativeFailure && unaffordableSignal({ ...nativeFailure, message: nativeFailure.error })
+    // A model that sent something was billed before the refusal, also when no receipt came. What a
+    // recovered turn sent to an earlier process is not known here.
+    if (money !== undefined && !this.observer.silence.ran && !args.recovering)
+      usage.refusedForMoney()
     const executionSpent = usage.spend(this.started)
     // Scored HERE, before teardown: a validator that reads a file or runs a command needs the
     // environment alive. Every other supervised hook fires after teardown.
@@ -169,7 +177,6 @@ export class ProviderTurnSettlement {
             isFormatCorrection(args.task),
           )
         : { out: settledResult }
-    const nativeFailure = failedTurnOutcome(outcome)
     const settled: ExecutorResult<unknown> = {
       ...(jsonOutput ? { outputFormat: 'json' } : {}),
       ...(nativeFailure ? { outcome: nativeFailure } : {}),
@@ -187,6 +194,7 @@ export class ProviderTurnSettlement {
             : undefined
       // A seat's usage limit reads as the driver reads it (Codex's typographic text included).
       const signal =
+        money ??
         subscriptionUsageLimitSignal({
           error: nativeFailure.error ?? '',
           ...((nativeFailure.failure?.code ?? nativeFailure.errorCode)
@@ -215,6 +223,7 @@ export class ProviderTurnSettlement {
         this.unavailable = {
           signal,
           cause: errorText(nativeFailure.error ?? ''),
+          ...(money === undefined ? {} : { money: true }),
           ...(failure ? { failure } : {}),
           ...(resetAt === undefined ? {} : { resetAt }),
           ...(cut === undefined ? {} : { silent: { worked: this.observer.silence.worked } }),

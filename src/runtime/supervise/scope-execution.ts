@@ -5,7 +5,12 @@ import { retainedSessionReplaced } from '../retained-run-binding'
 import { cloneTokenUsage, isAsyncIterable } from '../util'
 import { runAbortable, signalAbortError } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
-import { CHILD_DEADLINE_REASON, isDeadlineAbortReason, successfulShutdownGrace } from './deadline'
+import {
+  CHILD_DEADLINE_REASON,
+  endsWithItsRun,
+  isDeadlineAbortReason,
+  successfulShutdownGrace,
+} from './deadline'
 import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { describeUnreadTurns } from './finished-read-back'
@@ -285,6 +290,13 @@ async function settleThrown<C>(
   // executor down, so wait (bounded) for the copy first.
   await settleHarnessTranscript(executor)
   await closeRetainedWrites()
+  // The committed result is a refusal for money that the worker waits out, also over a resume.
+  if (
+    live.waitsForMoney === true &&
+    childAbort.signal.aborted &&
+    endsWithItsRun(childAbort.signal.reason)
+  )
+    return await settleRetainedPending(attempt, err, describeUnread)
   if (
     live.acceptedResult !== undefined &&
     attempt.reconciliationError === undefined &&

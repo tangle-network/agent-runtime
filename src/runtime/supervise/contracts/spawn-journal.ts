@@ -981,6 +981,17 @@ export type SpawnEvent =
       /** With `replacesStop`: ISO 8601, when the next drive starts unless a steer or a cancel comes
        *  first. */
       resumeAt?: string
+      /** A worker that waits for its payer's money: ISO 8601, when that wait began. A resume goes
+       *  on with the wait and counts its limit from here. */
+      moneySince?: string
+      /** One plain line for the owner about a worker's wait for money: why it waits, or how it
+       *  ended without money. That last row has no `moneySince`, unless the worker stays open. */
+      note?: string
+      /** The environment whose computer Runtime stops, with its files kept, as it writes this row.
+       *  While the worker waits it takes no environment place, until a turn is admitted again. On
+       *  the row that ends the wait (`pauseMs` 0) the worker leaves it to the run's owner, so no
+       *  resume deletes it. */
+      keptEnvironment?: { readonly provider: string; readonly environmentId: string }
       seq: number
       at: string
     }

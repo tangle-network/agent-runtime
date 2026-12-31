@@ -188,6 +188,8 @@ export interface ScopeProgressInput {
   readonly status: NodeStatus
   readonly steerable: boolean
   readonly machineWait?: MachineWait
+  /** It waits for its payer's money, which no steer or cancel brings sooner. */
+  readonly waitsForMoney?: boolean
   readonly startedAt: number
   readonly lastActivityAt: number
   readonly turns: number
@@ -229,9 +231,14 @@ export function readWorkerProgress(
     idleMs,
     // Only a LIVE worker can stall; a settled one is simply finished, and a queued one has not
     // started: it waits for a worker slot, which no steer or cancel would free any sooner. One
-    // without a machine cannot work either.
+    // without a machine cannot work either, nor can one without money: a lead woken for it would
+    // only be refused too.
     stalled:
-      live && scope.status !== 'queued' && scope.machineWait === undefined && idleMs > stallAfterMs,
+      live &&
+      scope.status !== 'queued' &&
+      scope.machineWait === undefined &&
+      scope.waitsForMoney !== true &&
+      idleMs > stallAfterMs,
     stallAfterMs,
     turns: executor?.turns ?? scope.turns,
     tokens: scope.tokens,

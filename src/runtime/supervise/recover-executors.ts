@@ -12,6 +12,7 @@ import { RuntimeRunStateError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { reportedFailureCause } from '../failure-cause'
 import { addSpend, chargedTokens, zeroSpend } from '../util'
+import { workerCancelSources } from './abortable'
 import {
   type BudgetPoolRestore,
   BudgetReconcileFault,
@@ -21,6 +22,7 @@ import {
 } from './budget'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { notJudgedBeforeSettlement } from './judgement'
+import { LEAF_CONTINUATION_TASK } from './leaf-continuation'
 import { addResourceSpend, withBudgetResources } from './resources'
 import {
   BUDGET_CONTINUATION_TASK,
@@ -28,6 +30,7 @@ import {
   prepareRetainedExecutor,
   type RetainedChildRecovery,
   type RetainedLeafContinuation,
+  type RetainedMoneyWait,
 } from './retained-executor'
 import type { ScopeArgs } from './scope'
 import { detachedSnapshot, shareParsedStrings } from './snapshot'
@@ -175,9 +178,6 @@ async function healReleasedSlots(
   return healed
 }
 
-/** The `RunCancellationReason` sources that name one worker, and not the run it belongs to. */
-const workerCancelSources: ReadonlySet<string> = new Set(['worker-handle', 'scope'])
-
 /** Validate durable inputs without waiting for work that may need its resumed manager. */
 async function prepareInterruptedExecutors(
   opts: ResumeStores,
@@ -185,6 +185,7 @@ async function prepareInterruptedExecutors(
   signal: AbortSignal,
   now: () => number,
   parentId = opts.runId,
+  settleOnly = false,
 ): Promise<{ events: SpawnEvent[]; recoveries: RetainedChildRecovery[] }> {
   signal.throwIfAborted()
   const roots = events.filter((event) => event.kind === 'spawned' && event.parent === undefined)
@@ -217,14 +218,31 @@ async function prepareInterruptedExecutors(
       (event): event is Extract<SpawnEvent, { kind: 'execution-input' }> =>
         event.kind === 'execution-input',
     )
-    const latestInput = inputs.at(-1)
-    const current =
+    let latestInput = inputs.at(-1)
+    let current =
       latestInput === undefined || inputs.length === 1
         ? owned
         : owned.slice(owned.indexOf(latestInput))
-    const recorded = current.find(
+    let recorded = current.find(
       (event): event is RecordedResult => event.kind === 'execution-result',
     )
+    if (
+      recorded &&
+      latestInput &&
+      !settleOnly &&
+      opts.recoverExecutor &&
+      opts.journal.appendEvents &&
+      moneyWaitOf(current.slice(current.indexOf(recorded))) !== undefined
+    ) {
+      await assertRecordedResult(node, recorded, owned, opts)
+      // Its refused turn is committed and its next one was not sent, so it starts here as the live
+      // scope starts it after the pause.
+      latestInput = await continuationInput(opts, recorded, latestInput, now)
+      inputs.push(latestInput)
+      owned.push(latestInput)
+      current = [latestInput]
+      recorded = undefined
+    }
     if (recorded) {
       await assertRecordedResult(node, recorded, owned, opts)
       if (!rootBudget)
@@ -410,6 +428,8 @@ async function leafContinuation(
     )
   }
   await assertRecordedResult(node, priorResult, owned, opts)
+  // A pause before that result is one that this invocation's own turn ended.
+  const moneyWait = moneyWaitOf(owned.slice(owned.indexOf(priorResult)))
   const task = await opts.blobs.get(latestInput.taskRef)
   if (task === undefined || contentAddress(task) !== latestInput.taskRef) {
     throw new RuntimeRunStateError(`continuation task for '${node.id}' is missing or corrupt`)
@@ -422,7 +442,40 @@ async function leafContinuation(
     priorSpent: priorResult.spent,
     ...(latestInput.modelSelection && { modelSelection: latestInput.modelSelection }),
     ...(latestInput.previousRun && { previousRun: latestInput.previousRun }),
+    ...(moneyWait && { moneyWait }),
   }
+}
+
+/** A leaf's wait for its payer's money, by the last pause among its `events`. */
+function moneyWaitOf(events: ReadonlyArray<SpawnEvent>): RetainedMoneyWait | undefined {
+  const pause = events.filter((event) => event.kind === 'paused').at(-1)
+  if (pause?.kind !== 'paused' || pause.moneySince === undefined) return undefined
+  const { moneySince: since, keptEnvironment } = pause
+  // A turn is admitted only once its computer runs again.
+  const runs = events.slice(events.indexOf(pause)).some(({ kind }) => kind === 'execution-admitted')
+  return { since, ...(keptEnvironment && !runs && { keptEnvironment }) }
+}
+
+/** Record the next input of a leaf whose process stopped while it waited for money. */
+async function continuationInput(
+  { blobs, journal, runId }: ResumeStores,
+  refused: RecordedResult,
+  before: Extract<SpawnEvent, { kind: 'execution-input' }>,
+  now: () => number,
+): Promise<Extract<SpawnEvent, { kind: 'execution-input' }>> {
+  const taskRef = contentAddress(LEAF_CONTINUATION_TASK)
+  const modelSelection = refused.modelChanges?.at(-1) ?? before.modelSelection
+  const input = {
+    kind: 'execution-input' as const,
+    id: refused.id,
+    taskRef,
+    ...(modelSelection && { modelSelection }),
+    seq: before.seq + 1,
+    at: new Date(now()).toISOString(),
+  }
+  await blobs.put(taskRef, LEAF_CONTINUATION_TASK)
+  await journal.appendEvent(runId, input)
+  return input
 }
 
 /**
@@ -824,7 +877,14 @@ export async function prepareScopeResume(
     events = (await opts.journal.loadTree(opts.runId)) ?? events
   }
   if (settleOnly) signal = new AbortController().signal
-  const prepared = await prepareInterruptedExecutors(opts, events, signal, now, parentId)
+  const prepared = await prepareInterruptedExecutors(
+    opts,
+    events,
+    signal,
+    now,
+    parentId,
+    settleOnly,
+  )
   const prior = prepared.events
   const recovering = new Set(prepared.recoveries.map((item) => item.spawned.id))
   // Recovery attaches its original ticket to the prefix and backing seeded below.

@@ -53,6 +53,52 @@ export class RunMoney {
   }
 }
 
+/** One turn refused for money, as the worker that waits for the money reads it. */
+export interface MoneyRefusal {
+  /** `gone`: the provider refused again and again with nobody else of the run at work. */
+  readonly answer: 'held' | 'gone'
+  /** Refusals in a row, this one included. */
+  readonly inARow: number
+  /** What a short pause doubles over. */
+  readonly streak: number
+  /** When the wait began, on the run's clock. A restart keeps it. */
+  readonly since: number
+  /** Resolves when another agent of the run gave money back since the last read, or on abort. */
+  returned(signal: AbortSignal): Promise<void>
+}
+
+/** One agent's refusals for money in a row: the one rule for a lead and a worker. */
+export class MoneyRefusals {
+  private total = 0
+  private alone = 0
+
+  /** Count one more. `gone` says that `limit` of them came with nobody else of the run at work. */
+  count(progressed: boolean, money: RunMoney | undefined, limit: number): 'held' | 'gone' {
+    this.total = progressed ? 1 : this.total + 1
+    this.alone = money?.held() === true ? 0 : progressed ? 1 : this.alone + 1
+    // The provider can give an ended call's money back a moment late, so one refusal is no answer.
+    return this.alone >= Math.max(2, limit) ? 'gone' : 'held'
+  }
+
+  clear(): void {
+    this.total = this.alone = 0
+  }
+
+  get any(): boolean {
+    return this.total > 0
+  }
+
+  get inARow(): number {
+    return this.total
+  }
+
+  /** What the pause doubles over. With nobody else at work it waits for a late refund, so it
+   *  starts short again. */
+  get streak(): number {
+    return this.alone || this.total
+  }
+}
+
 /** Every scope of one tree draws from one allocator, so it names the tree. A host that gives several
  *  trees one allocator runs them side by side, and a refused agent of one waits for all of them. */
 const byTree = new WeakMap<WorkerSlots, RunMoney>()
