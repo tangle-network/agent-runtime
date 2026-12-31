@@ -51,6 +51,43 @@ export class McpConnectFault extends Error {
   }
 }
 
+/**
+ * Send one MCP request and repeat it unchanged where the server redirects it, as long as that stays
+ * on the same origin or moves the same host from http to https. Any other redirect is refused.
+ */
+export async function fetchMcp(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+): Promise<Response> {
+  let from = new URL(url)
+  for (let redirects = 0; ; redirects += 1) {
+    const response = await fetchImpl(from.href, { ...init, redirect: 'manual' })
+    const location = response.headers.get('location')
+    if (![301, 302, 307, 308].includes(response.status) || location === null) return response
+    await response.body?.cancel()
+    const to = new URL(location, from)
+    const movesToHttps =
+      from.protocol === 'http:' &&
+      to.protocol === 'https:' &&
+      to.hostname === from.hostname &&
+      to.port === ''
+    if (to.origin !== from.origin && !movesToHttps) {
+      throw new McpConnectFault(
+        `the MCP server at ${from.origin} redirects to another origin, ${to.origin}; set its address to the final one`,
+        response.status,
+      )
+    }
+    if (redirects === 4) {
+      throw new McpConnectFault(
+        `the MCP server at ${from.origin} redirected more than 4 times`,
+        response.status,
+      )
+    }
+    from = to
+  }
+}
+
 interface JsonRpcResponse {
   jsonrpc?: string
   id?: number | string | null
@@ -119,7 +156,7 @@ export async function connectHttpMcp(spec: HttpMcpServerSpec): Promise<HttpMcpCo
     method: 'POST' | 'DELETE' = 'POST',
     signal?: AbortSignal,
   ): Promise<Response> =>
-    fetchImpl(`${endpoint.origin}${endpoint.pathname}${endpoint.search}${path}`, {
+    fetchMcp(fetchImpl, `${endpoint.origin}${endpoint.pathname}${endpoint.search}${path}`, {
       method,
       ...(signal ? { signal } : {}),
       headers: {

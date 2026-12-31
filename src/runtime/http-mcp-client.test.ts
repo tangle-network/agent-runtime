@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { connectHttpMcp, type HttpMcpServerSpec } from './http-mcp-client'
+import { createMcpEnvironment } from './mcp-environment'
 import { materializeLocalMcp } from './stdio-mcp-client'
 
 /**
@@ -11,13 +12,22 @@ import { materializeLocalMcp } from './stdio-mcp-client'
 function startTestServer(): Promise<{
   server: Server
   url: string
-  state: { sessionId?: string; authHeader?: string; deletes: number }
+  state: { sessionId?: string; authHeader?: string; deletes: number; requests: number }
 }> {
-  const state: { sessionId?: string; authHeader?: string; deletes: number } = { deletes: 0 }
+  const state: { sessionId?: string; authHeader?: string; deletes: number; requests: number } = {
+    deletes: 0,
+    requests: 0,
+  }
   const server = createServer((req, res) => {
     const chunks: Buffer[] = []
     req.on('data', (c) => chunks.push(c as Buffer))
     req.on('end', () => {
+      state.requests += 1
+      const location = new URL(req.url ?? '/', 'http://localhost').searchParams.get('redirect')
+      if (location !== null) {
+        res.writeHead(308, { location }).end()
+        return
+      }
       if (!req.url || !req.url.startsWith('/mcp')) {
         res.writeHead(404, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ error: 'not found' }))
@@ -147,6 +157,61 @@ describe('connectHttpMcp', () => {
     await expect(connectHttpMcp({ url: 'http://remote.example.com/mcp' })).rejects.toThrow(
       /non-HTTPS/,
     )
+  })
+})
+
+describe('an MCP server that redirects', () => {
+  const environmentTools = async (url: string) => {
+    const environment = createMcpEnvironment({
+      name: 'redirecting',
+      open: async () => ({ handle: { id: 'artifact', surface: 'redirecting' }, endpoint: { url } }),
+      score: async () => {
+        throw new Error('unused')
+      },
+    })
+    const task = { id: 'task', userPrompt: '' }
+    const tools = await environment.tools(task, await environment.open(task))
+    return tools.map((tool) => tool.function.name)
+  }
+  const connectedTools = async (url: string, fetchImpl?: typeof fetch) => {
+    const conn = await connectHttpMcp(spec({ url, ...(fetchImpl ? { fetchImpl } : {}) }))
+    await conn.close()
+    return conn.tools.map((tool) => tool.name)
+  }
+
+  it('is followed on its own origin and refused, once, to another', async () => {
+    const [here, other] = await Promise.all([startTestServer(), startTestServer()])
+    try {
+      const stays = `${here.url}?redirect=/mcp`
+      const leaves = `${here.url}?redirect=${encodeURIComponent(other.url)}`
+      expect(await environmentTools(stays)).toEqual(['echo'])
+      expect(await connectedTools(stays)).toEqual(['echo'])
+
+      here.state.requests = 0
+      await expect(environmentTools(leaves)).rejects.toThrow(/redirects to another origin/)
+      await expect(connectedTools(leaves)).rejects.toThrow(/redirects to another origin/)
+      expect(here.state.requests).toBe(2)
+      expect(other.state.requests).toBe(0)
+    } finally {
+      await Promise.all(
+        [here, other].map(
+          ({ server }) => new Promise<void>((resolve) => server.close(() => resolve())),
+        ),
+      )
+    }
+  })
+
+  it('is followed from http to https on the same host', async () => {
+    // The https side is the test server behind the client's own fetch option: port 443 is not ours.
+    const asked: string[] = []
+    const upgrading: typeof fetch = async (input, init) => {
+      asked.push(String(input))
+      return String(input).startsWith('https:')
+        ? fetch(testServer.url, init)
+        : new Response(null, { status: 301, headers: { location: 'https://localhost/mcp' } })
+    }
+    expect(await connectedTools('http://localhost/mcp', upgrading)).toEqual(['echo'])
+    expect(asked.slice(0, 2)).toEqual(['http://localhost/mcp', 'https://localhost/mcp'])
   })
 })
 
