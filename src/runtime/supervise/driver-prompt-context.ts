@@ -64,10 +64,11 @@ function unsettledWorkers(resume: ResumedWork<unknown>) {
     const keyed = keys.get(node.id)
     // An unlisted key now belongs to a later worker, which is named in this one's place.
     if (keyed === undefined && /^(?:analyst|key):/.test(node.assignmentId ?? '')) continue
-    // Inline work dies with its process, and a worker still in the queue never started.
+    // Inline work dies with its process, and a worker still in the queue never started. A manager
+    // queues again after a seat pause, while its own workers run.
     const gone = keyed
       ? keyed.state === 'down'
-      : node.runtime === 'inline' || node.status === 'queued'
+      : node.runtime === 'inline' || (node.status === 'queued' && node.ownedTreeRoot === undefined)
     const list = replaced.has(node.id) ? attached : gone ? ended : inDoubt
     list.push(`- ${keyed === undefined ? '' : `${keyed.key} → `}${node.id} (${node.label})`)
   }
@@ -77,19 +78,21 @@ function unsettledWorkers(resume: ResumedWork<unknown>) {
 const workerSection = (heading: string, workers: ReadonlyArray<string>): string[] =>
   workers.length === 0 ? [] : ['', heading, ...workers]
 
-/** The unsettled workers this process did not attach again, and what their lead may do about each. */
-export function unattachedWorkerLines(resume: ResumedWork<unknown>): string[] {
-  const { inDoubt, ended } = unsettledWorkers(resume)
-  return [
-    ...workerSection(
-      'Workers IN DOUBT — a prior process recorded them as started but never recorded a terminal receipt, and they are not attached to this scope. They may still run. Do NOT spawn a replacement, under the same key or without one; inspect or recover each exact prior execution first:',
-      inDoubt,
-    ),
-    ...workerSection(
-      'Workers that ended with the prior process, without a result. For work you still need, and that no later worker took over, spawn_worker again, with the same key if one is named:',
-      ended,
-    ),
-  ]
+/** The unsettled workers that may still run elsewhere. Their lead needs them for as long as it runs. */
+export function doubtfulWorkerLines(resume: ResumedWork<unknown>): string[] {
+  return workerSection(
+    'Workers IN DOUBT — a prior process recorded them as started but never recorded a terminal receipt, and they are not attached to this scope. They may still run. Do NOT spawn a replacement, under the same key or without one; inspect or recover each exact prior execution first:',
+    unsettledWorkers(resume).inDoubt,
+  )
+}
+
+/** The unsettled workers that ended. Only a lead's first input names them: later, it may have hired
+ *  for their work. */
+export function endedWorkerLines(resume: ResumedWork<unknown>): string[] {
+  return workerSection(
+    'Workers that ended with the prior process, without a result. For work you still need, and that no later worker took over, spawn_worker again, with the same key if one is named:',
+    unsettledWorkers(resume).ended,
+  )
 }
 
 /**
@@ -138,7 +141,7 @@ export function resumeBrief(resume: ResumedWork<unknown>, prior?: PriorCoordinat
       'Recovered workers are attached to this scope. Their results arrive when you are woken; until then message or inspect the original workers, and do NOT spawn replacements:',
       unsettledWorkers(resume).attached,
     ),
-    ...unattachedWorkerLines(resume),
+    ...endedWorkerLines(resume),
   )
   if (failed.length > 0) {
     lines.push(

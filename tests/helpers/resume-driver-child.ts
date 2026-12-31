@@ -113,7 +113,10 @@ const brainUsage = { input: 100, output: 20 }
 let spawnedPlan = false
 let observedToolResultCount = 0
 const inDoubtRefusals: string[] = []
-const brain: ToolLoopChat = async (messages) => {
+let lastTurnInput = ''
+const brain: ToolLoopChat = async (messages, tools) => {
+  // A compaction offers no tools.
+  if (tools.length > 0) lastTurnInput = messages.map((m) => String(m.content ?? '')).join('\n')
   const toolResults = messages.filter((m) => m.role === 'tool').map((m) => String(m.content ?? ''))
   for (const result of toolResults.slice(observedToolResultCount)) {
     if (result.includes('"error":"in-doubt"')) inDoubtRefusals.push(result)
@@ -170,6 +173,8 @@ const result = await superviseForTest(
       return leafAgent(w.key, w.out, w.score, phase === '1' && hangsInPhase1.has(w.key))
     },
     brain,
+    // The resumed lead's history is dropped before each later turn.
+    ...(phase === '2' ? { compaction: { thresholdTokens: 1 } } : {}),
     runId,
     runDir: dir,
     now: () => (phase === '2' ? 2_000 : 1_000),
@@ -189,5 +194,6 @@ process.stdout.write(
       .map((n) => n.label)
       .sort(),
     inDoubtRefusals,
+    lastTurnInput,
   })}\n`,
 )

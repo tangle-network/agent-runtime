@@ -11,7 +11,12 @@ import type { PriorCoordination } from './coordination-log'
 import type { DriverAgentOptions } from './driver-agent-options'
 import { DriverBrainTurns, type DriverControlPasses } from './driver-brain-turns'
 import { createCancelAcknowledger, createSteerAcknowledger } from './driver-control-acknowledgers'
-import { hasPriorCoordination, priorCoordinationBrief, resumeBrief } from './driver-prompt-context'
+import {
+  doubtfulWorkerLines,
+  hasPriorCoordination,
+  priorCoordinationBrief,
+  resumeBrief,
+} from './driver-prompt-context'
 import { openDriverToolSurface } from './driver-tool-surface'
 import { bestDelivered, runFinalizer, runTree, settledResult } from './finalizer'
 import { isRuntimeFlowBrain } from './flow-brain'
@@ -243,7 +248,14 @@ function driverInitialMessages(
 ): ToolLoopMessageRecord[] {
   return [
     { role: 'system', content: system },
-    { role: 'user', content: safeJsonText(task) },
+    {
+      role: 'user',
+      // Beside the task, which stays when the history is shortened; the resume brief does not.
+      content: [
+        safeJsonText(task),
+        ...(scope.resume ? doubtfulWorkerLines(scope.resume) : []),
+      ].join('\n'),
+    },
     // The resume brief: a resumed run's FIRST context carries committed settlements, key states,
     // re-armed waits, carried-over questions/findings and spend already paid, so the brain
     // continues from unresolved work instead of re-planning (and re-paying).

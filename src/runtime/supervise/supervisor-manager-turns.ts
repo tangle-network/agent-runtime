@@ -13,7 +13,7 @@ import {
   type DriverContinuationRecord,
   summarizeDriverAttempts,
 } from './driver-attempt-evidence'
-import { unattachedWorkerLines } from './driver-prompt-context'
+import { doubtfulWorkerLines, endedWorkerLines } from './driver-prompt-context'
 import {
   type DriverProgressMark,
   type DriverReentry,
@@ -531,7 +531,10 @@ async function driveManagerTurn(
               state: controls.reentryState(),
               attempt,
             },
-            scope.resume && unattachedWorkerLines(scope.resume),
+            scope.resume && [
+              ...doubtfulWorkerLines(scope.resume),
+              ...(turn.current!.reason === 'run-reentered' ? endedWorkerLines(scope.resume) : []),
+            ],
           )
   const carried = state.nextTurnInbox.take()
   const carriedText =
