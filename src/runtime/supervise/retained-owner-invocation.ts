@@ -106,7 +106,13 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
         return state.priorSession
       },
       get newSession() {
-        return state.freshSessions === true && state.priorSession !== undefined
+        if (state.priorSession === undefined) return false
+        // A replay after a restart or a lost connection keeps the session its intent names: a
+        // context transition starts one that no setting repeats.
+        const intent = admissions.find((admission) => admission.phase === 'intent')
+        return intent === undefined
+          ? state.freshSessions === true
+          : intent.sessionId !== state.priorSession.sessionId
       },
       // Kept alive for a later deliberate invocation; the scope releases it when the manager ends.
       preserveEnvironment: true,

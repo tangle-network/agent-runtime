@@ -41,7 +41,8 @@ export interface OwnerState {
   priorSession?: RetainedRunEnvironmentAdmission
   /** A changed native provider starts a new harness session from a verified checkpoint. */
   forceNewSession?: boolean
-  /** Set on every prepare so a recovered invocation replays the committed identity. */
+  /** Whether the next new invocation starts a harness session. A recovered one keeps the session
+   *  its committed intent names. */
   freshSessions?: boolean
   /** The previous harness process died. Release that execution before the next dispatch. */
   replaceDeadExecution?: boolean

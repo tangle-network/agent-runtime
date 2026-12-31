@@ -6,3 +6,4 @@ A long run no longer loses its lead when the lead's saved conversation does not 
 - `contextTransition.overflow` on the attempt record has a new optional `kind`: `too-long` or `not-reopened`. Records without it are `too-long`.
 - A lead that has finished no turn has nothing to continue from, so the run still stops. Its error now says why no new conversation could replace the old one.
 - If the new conversation cannot continue either before it finishes a turn, the run stops with `repeated-failure`.
+- A restart or a lost connection during the first turn of a new conversation reads that turn back. Before, Runtime looked for it in the old conversation, so the same turn could be paid for twice.

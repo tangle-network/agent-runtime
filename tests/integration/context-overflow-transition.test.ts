@@ -9,7 +9,10 @@ import { expect, it, onTestFinished } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
 import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import type { ResultBlobStore, SpawnJournal } from '../../src/runtime/supervise/types'
 import { testContinuation } from '../helpers/continuation'
+import { coordinationProxy } from '../helpers/coordination-proxy'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
@@ -64,6 +67,10 @@ interface Segment {
   readonly reopen?: string
   /** Called after each attempt record, with every record this process emitted so far. */
   readonly onAttempt?: (attempts: readonly DriverAttemptRecord[]) => void
+  /** Where this process keeps its records. Default: the run directory's own stores. */
+  readonly stores?: { readonly journal: SpawnJournal; readonly blobs: ResultBlobStore }
+  /** The coordinator address, kept across processes where a turn is replayed. */
+  readonly publicUrl?: (address: { port: number }) => string
 }
 
 interface Control {
@@ -162,7 +169,7 @@ async function pursue(
   name: string,
   { provider, servedIn }: ReturnType<typeof overflowingProvider>,
   options: RunOptions,
-  { reopen, onAttempt }: Segment = {},
+  { reopen, onAttempt, stores, publicUrl }: Segment = {},
 ) {
   const backend = { backend: 'provider' as const, provider }
   const attempts: DriverAttemptRecord[] = []
@@ -183,7 +190,8 @@ async function pursue(
     // Room for every continuation a case drives: a barren streak at the bound pauses 5 minutes.
     continuation: testContinuation({ maxBarren: 10 }),
     maxDepth: 0,
-    coordination,
+    coordination: publicUrl === undefined ? coordination : { ...coordination, publicUrl },
+    ...(stores === undefined ? {} : stores),
     finalizer: () => 'done',
     deliverable: { check: async (value: unknown) => value === 'done' && done(servedIn) },
     onDriverAttempt: (record) => {
@@ -459,6 +467,67 @@ it('an authored maxCauseFailures counts the overflows an earlier process journal
   expect(reopened.failed[0]?.cause).toBe(cause)
   expect(reopened.failed[1]).toMatchObject({ stop: 'repeated-failure', causeFailures: 3, cause })
 }, 180_000)
+
+/**
+ * The process is lost while the new conversation's first turn runs. The next process must read that
+ * turn back from the conversation it was sent to. It looked in the conversation that had ended,
+ * which conflicts with the recorded request, so an answer already paid for could be bought again.
+ */
+it('a restart during the first turn of a new conversation reads that turn back', async () => {
+  const name = 'context-restart'
+  const directory = await runDirectory(name)
+  const proxy = await coordinationProxy()
+  onTestFinished(() => proxy.close())
+  const publicUrl = ({ port }: { port: number }) => {
+    proxy.forwardTo(port)
+    return `${proxy.url}/manager`
+  }
+  const overflowing = overflowingProvider(
+    directory,
+    (session, served) => session === 0 && served >= 1,
+    {},
+  )
+  const options: RunOptions = { done: (servedIn) => servedIn(1) >= 1 }
+  const { journal, blobs } = createFileRunContext(join(directory, 'run'))
+  let inputs = 0
+  let lost = false
+  const losing: SpawnJournal = {
+    beginTree: journal.beginTree.bind(journal),
+    loadTree: journal.loadTree.bind(journal),
+    appendEvent: async (root, event) => {
+      await journal.appendEvent(root, event)
+      if (event.kind === 'execution-input') inputs += 1
+      // The served turn, the refused one, and the new conversation's first, now at the provider.
+      if (inputs < 3 || event.kind !== 'execution-admitted') return
+      if (event.admission.phase !== 'dispatched') return
+      lost = true
+      throw new Error('test process lost')
+    },
+  }
+  await expect(
+    pursue(directory, name, overflowing, options, {
+      stores: { journal: losing, blobs },
+      publicUrl,
+    }),
+  ).rejects.toThrow('test process lost')
+  expect(lost).toBe(true)
+
+  const { result, attempts } = await pursue(directory, name, overflowing, options, { publicUrl })
+  const errors = attempts.map((record) => record.error)
+  const dispatches = (await jsonLines(join(directory, 'dispatches.jsonl'))) as Control[]
+  const events = (await journal.loadTree(name)) ?? []
+  expect(
+    {
+      kind: result.kind,
+      sessions: sessionOrder(dispatches),
+      inputs: events.filter((event) => event.kind === 'execution-input').length,
+      results: events.flatMap((event) =>
+        event.kind === 'execution-result' ? [event.outcome?.success ?? true] : [],
+      ),
+    },
+    JSON.stringify(errors),
+  ).toEqual({ kind: 'winner', sessions: [0, 0, 1], inputs: 3, results: [true, false, true] })
+}, 120_000)
 
 /** agent-runtime#3339: the request digest refuses half a character. A prompt that quoted one, here from the last
  *  answer, ended its manager between two turns with the work unread. */
