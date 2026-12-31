@@ -965,7 +965,9 @@ it.each([
  *  with that turn, which never answers. The deadline then ends it as a plain timeout. */
 it('claims no unread result for a manager that was resumed in time and then timed out', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nested-plain-timeout-'))
-  const proxy = await coordinationProxy()
+  // An address for each manager: on the resume both prove theirs at the same time, and one shared
+  // address sends the director's check to the root's server, which refuses its credential.
+  const proxies = new Map<string, Awaited<ReturnType<typeof coordinationProxy>>>()
   const base = durableRetainedProvider(join(directory, 'provider.json'))
   const runId = 'timed-out-manager'
   const deadlineMs = 8_000
@@ -1059,8 +1061,10 @@ it('claims no unread result for a manager that was resumed in time and then time
           authentication: {
             signingKeys: { activeKeyId: 'test', keys: { test: 'test-secret-'.repeat(4) } },
           },
-          publicUrl: (address) => {
-            proxy.forwardTo(address.port)
+          publicUrl: async ({ port, actorId }) => {
+            const proxy = proxies.get(actorId) ?? (await coordinationProxy())
+            proxies.set(actorId, proxy)
+            proxy.forwardTo(port)
             return `${proxy.url}/manager`
           },
         },
@@ -1086,13 +1090,16 @@ it('claims no unread result for a manager that was resumed in time and then time
       }),
     ).rejects.toThrow('the storage is gone')
 
+    expect(Date.now(), 'the run is resumed in time').toBeLessThan(startedAt + deadlineMs)
     resumed = true
     const result = await run(createFileRunContext(join(directory, 'run')).journal)
     const events = (await context.journal.loadTree(runId)) ?? []
     const seen = JSON.stringify({ result, events })
-    expect(watchedAt, `the resumed manager went on with its turn: ${seen}`).toBeLessThan(
-      startedAt + deadlineMs,
-    )
+    expect(
+      watchedAt ?? Number.POSITIVE_INFINITY,
+      `the resumed manager went on with its turn: ${seen}`,
+    ).toBeLessThan(startedAt + deadlineMs)
+    expect(proxies.size, 'each manager keeps an address of its own').toBe(2)
     expect(dispatched.filter((role) => role === 'director')).toHaveLength(1)
     expect(result, seen).toMatchObject({ kind: 'no-winner', reason: 'deadline' })
     const manager = events.find((event) => event.kind === 'spawned' && event.ownedTreeRoot)
@@ -1105,7 +1112,7 @@ it('claims no unread result for a manager that was resumed in time and then time
       'may hold a finished result',
     )
   } finally {
-    await proxy.close()
+    await Promise.all([...proxies.values()].map((proxy) => proxy.close()))
     await rm(directory, { recursive: true, force: true })
   }
 }, 40_000)
