@@ -14,10 +14,14 @@ pnpm exec tsx examples/workspace-changes/compare.ts --directories ./initial ./se
 ```
 
 - For snapshots, save the `snapshot` field from each [workspace capture](../../src/candidate-execution/workspace-archive-local.ts).
-  A saved isolated memory receipt can stand in for the second snapshot. The command checks
-  its starting digest against the first snapshot. Multiple runs can start with the same digest.
+  For isolated memory, use the execution plan’s `material.memory.beforeState` and the
+  [run receipt’s `memory` field](../../src/candidate-execution/finalize.ts).
+  The command checks the receipt’s starting digest against the first snapshot.
+  Match the run’s `executionPlanDigest` to the plan separately. Different runs can start
+  with the same files.
 - For mounted files, save `result.provenance.mounts` from [one workspace](../../src/runtime/types.ts).
-  Use one entry per workspace-relative path. Separate boxes and repeated writes before comparing.
+  Use one entry per workspace-relative path. If more than one box contributed to the
+  list, use independently scoped records. The list alone does not identify the box.
   The command checks just those paths against a final snapshot. A path absent from the mount list
   may already have existed in the image. Mounts carry no file mode. A settled symbolic link
   gets its own status because its target text cannot establish that the original file survived.

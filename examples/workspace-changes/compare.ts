@@ -10,13 +10,15 @@ import {
 } from '@tangle-network/agent-interface'
 import { captureAgentCandidateWorkspace } from '@tangle-network/agent-runtime/candidate-execution'
 
+class ComparisonError extends Error {}
+
 async function readJson(path: string): Promise<unknown> {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await readFile(path)))
 }
 
 function snapshot(value: unknown) {
   const result = agentCandidateWorkspaceSnapshotEvidenceSchema.safeParse(value)
-  if (!result.success) throw new Error('Expected a complete workspace snapshot')
+  if (!result.success) throw new ComparisonError('Expected a complete workspace snapshot')
   const { manifest, material, digest } = result.data
   const bytes = canonicalCandidateBytes(material)
   if (
@@ -24,7 +26,7 @@ function snapshot(value: unknown) {
     manifest.byteLength !== bytes.byteLength ||
     ('content' in manifest && !Buffer.from(manifest.content, 'base64').equals(bytes))
   ) {
-    throw new Error('Workspace manifest does not match its recorded digest')
+    throw new ComparisonError('Workspace manifest does not match its recorded digest')
   }
   return result.data
 }
@@ -40,7 +42,7 @@ function inventory(value: unknown) {
 
 // A run can span several boxes. Require a single workspace and an unambiguous starting point.
 function mounts(value: unknown) {
-  if (!Array.isArray(value) || !value.length) throw new Error('Expected recorded mounts')
+  if (!Array.isArray(value) || !value.length) throw new ComparisonError('Expected recorded mounts')
   // Validate the same paths as the final inventory. Mounts have no mode, so use a regular
   // file for validation only and discard its mode before comparing or printing anything.
   const entries = value.map((entry) => ({
@@ -54,7 +56,7 @@ function mounts(value: unknown) {
     files: entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
   })
   if (!checked.success) {
-    throw new Error('Use one mount per canonical workspace-relative path with its size and hash')
+    throw new ComparisonError('Use one mount per relative path with its size and hash')
   }
   const files = new Map<string, Fingerprint>()
   for (const { path, sha256, byteLength } of checked.data.files) {
@@ -74,9 +76,9 @@ async function readPair(mode: string, start: string, end: string) {
   const last = await readJson(end)
   const receipt = agentCandidateMemoryReceiptSchema.safeParse(last)
   if (!receipt.success) return { before, after: inventory(last) }
-  if (receipt.data.mode !== 'isolated') throw new Error('Memory was disabled')
+  if (receipt.data.mode !== 'isolated') throw new ComparisonError('Memory was disabled')
   if (receipt.data.beforeStateDigest !== before.digest) {
-    throw new Error('Memory receipt belongs to a different starting state')
+    throw new ComparisonError('Memory receipt belongs to a different starting state')
   }
   return { before, after: inventory(receipt.data.afterState) }
 }
@@ -86,7 +88,7 @@ async function main(args: string[]) {
   const [start, end] = args
   const supported = mode === '' || mode === '--directories' || mode === '--mounts'
   if (!start || !end || args.length !== 2 || !supported) {
-    throw new Error('Usage: compare.ts [--directories | --mounts] BEFORE AFTER')
+    throw new ComparisonError('Usage: compare.ts [--directories | --mounts] BEFORE AFTER')
   }
   const { before, after } = await readPair(mode, start, end)
   const paths = new Set(before.files.keys())
@@ -122,6 +124,11 @@ async function main(args: string[]) {
 }
 
 main(process.argv.slice(2)).catch((error) => {
-  console.error(error.message)
+  // Parsing errors can quote private input. A failed directory read may contain link targets.
+  console.error(
+    error instanceof ComparisonError
+      ? error.message
+      : 'Cannot read both inputs. Check the captures, formats and workspace limits.',
+  )
   process.exitCode = 1
 })
