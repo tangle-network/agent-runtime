@@ -176,7 +176,7 @@ async function releaseOwnerEnvironment(
         unconfirmedStops.add(id)
     }),
   )
-  const standing = [...environments].filter((id) => !released.has(id))
+  const remaining = [...environments].filter((id) => !released.has(id))
   // A turn that may have been sent without an answer has no name to stop it by.
   const { admissions } = state
   const unnamedTurn =
@@ -184,10 +184,10 @@ async function releaseOwnerEnvironment(
     !admissions.some((sent) => sent.phase === 'dispatched')
   const stopped =
     !unnamedTurn &&
-    standing
+    remaining
       .flatMap((id) => unsettledOwnerRuns(events, args.nodeId, provider.name, id))
       .every((run) => ownerRunStopped(state, run))
-  if (stopped) state.stoppedIn = standing
+  if (stopped) state.stoppedIn = remaining
   const retentionFailures = await ownerWorkspaceRetentionFailures(events, args)
   const unconfirmed: string[] = []
   // Sources preserved for lack of a verified workspace receipt: evidence, never swept.
@@ -469,7 +469,8 @@ const ownerRunStopped = (state: OwnerState, run: AgentExactRunControlRef): boole
 /**
  * Stop one native run of this owner. A confirmed stop is remembered and never asked for again: the
  * last release of a run may have no time left for an answer, and a machine whose stop then looks
- * open is kept as evidence, which no sweeper deletes.
+ * open is kept as evidence, which no sweeper deletes. A missing environment confirms nothing here:
+ * its close says whether the agent stopped.
  */
 export async function stopOwnerRun(
   state: OwnerState,
@@ -482,8 +483,8 @@ export async function stopOwnerRun(
   if (known !== undefined) return known
   const { now } = state.args
   const stop = await stopRetainedNativeExecution({ provider, controlRef, signal, now })
-  if (stop.effect === 'cancelled' || stop.effect === 'not_live')
-    (state.stops ??= new Map()).set(run, stop)
+  const confirmed = stop.effect === 'cancelled' || stop.effect === 'not_live'
+  if (confirmed && stop.environmentMissing !== true) (state.stops ??= new Map()).set(run, stop)
   return stop
 }
 

@@ -36,11 +36,13 @@ interface Faults {
   readonly ignoresFilter?: boolean
   /** The provider's name. Every provider that is given one opens its environment under one id. */
   readonly provider?: string
-  /** The dollars each result reports; without it their cost is unknown. */
+  /** The dollars on the receipt that ends each stream; without it their cost is unknown. */
   readonly cost?: number
 }
 const failure = (status: number, message: string) =>
   Object.assign(new Error(`${status}: ${message}`), { name: 'ServerError', status })
+
+const usage = { inputTokens: 3, outputTokens: 2 }
 
 async function service(faults: Faults) {
   const directory = await mkdtemp(join(tmpdir(), 'environment-places-'))
@@ -54,10 +56,24 @@ async function service(faults: Faults) {
       const session = environment.session!(...args)
       return {
         ...session,
+        async *events(options) {
+          yield* session.events(options)
+          if (faults.cost === undefined) return
+          await faults.result?.(names.get(environment.id)!)
+          // A bare `cost` is no receipt. Without its provenance it closes every limit as unknown.
+          yield {
+            type: 'result',
+            data: {
+              finalText: 'durable result',
+              success: true,
+              usageMode: 'cumulative',
+              costProvenance: 'provider-receipt',
+            },
+            usage: { ...usage, cost: faults.cost },
+          }
+        },
         result: async () => {
           await faults.result?.(names.get(environment.id)!)
-          const cost = faults.cost === undefined ? {} : { cost: faults.cost }
-          const usage = { inputTokens: 3, outputTokens: 2, ...cost }
           return { ...(await session.result()), usage }
         },
       }
