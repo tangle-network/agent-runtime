@@ -28,12 +28,14 @@ import { LEAF_CONTINUATION_TASK } from './leaf-continuation'
 import { addResourceSpend, withBudgetResources } from './resources'
 import {
   BUDGET_CONTINUATION_TASK,
+  type FinishedWorker,
   leafContinuationExecutionId,
   prepareRetainedExecutor,
   type RetainedChildRecovery,
   type RetainedLeafContinuation,
   type RetainedMoneyWait,
 } from './retained-executor'
+import { ownerWorkspaceRetentionFailures } from './retained-owner-evidence'
 import type { ScopeArgs } from './scope'
 import { detachedSnapshot, shareParsedStrings } from './snapshot'
 import { assertValidSpend } from './spend-validation'
@@ -188,7 +190,11 @@ async function prepareInterruptedExecutors(
   now: () => number,
   parentId = opts.runId,
   settleOnly = false,
-): Promise<{ events: SpawnEvent[]; recoveries: RetainedChildRecovery[] }> {
+): Promise<{
+  events: SpawnEvent[]
+  recoveries: RetainedChildRecovery[]
+  finished: FinishedWorker[]
+}> {
   signal.throwIfAborted()
   const roots = events.filter((event) => event.kind === 'spawned' && event.parent === undefined)
   if (roots.length !== 1 || roots[0]?.id !== parentId) {
@@ -202,6 +208,7 @@ async function prepareInterruptedExecutors(
       event.kind === 'spawned' && event.parent === parentId && !terminal.has(event.id),
   )
   const recoveries: RetainedChildRecovery[] = []
+  const finished: FinishedWorker[] = []
   // Intern equal mounted strings across recovered children.
   const parsedStrings = new Map<string, string>()
   const accepted: Array<{
@@ -278,6 +285,8 @@ async function prepareInterruptedExecutors(
         ...(fault === undefined ? {} : { fault }),
         ...(budgetViolation === undefined ? {} : { budgetViolation }),
       })
+      const unreleased = await finishedWorker(node, recorded, current, events, opts, now)
+      if (unreleased !== undefined) finished.push(unreleased)
       continue
     }
     const admissions = current.flatMap((event) =>
@@ -401,7 +410,71 @@ async function prepareInterruptedExecutors(
     })
   }
   signal.throwIfAborted()
-  return { events: (await opts.journal.loadTree(opts.runId)) ?? events, recoveries }
+  return { events: (await opts.journal.loadTree(opts.runId)) ?? events, recoveries, finished }
+}
+
+/**
+ * What releases the environment of a worker that is settled by its saved result. Its process died
+ * between that record and its teardown, and no later process runs the worker again. Undefined when
+ * no environment is left, or when it is kept on purpose: with its files, for its owner, or as the
+ * only copy of a workspace.
+ */
+async function finishedWorker(
+  node: Spawned,
+  recorded: RecordedResult,
+  current: SpawnEvent[],
+  events: SpawnEvent[],
+  opts: ResumeStores,
+  now: () => number,
+): Promise<FinishedWorker | undefined> {
+  const { recoverExecutor, runId: rootId, journal, blobs } = opts
+  const admissions = current.flatMap((event) =>
+    event.kind === 'execution-admitted' ? [event.admission] : [],
+  )
+  const environment = admissions.find((admission) => admission.phase === 'environment')
+  const gone = current.some(
+    (event) =>
+      event.kind === 'teardown-confirmed' ||
+      (event.kind === 'environment-teardown' &&
+        event.destroyed &&
+        event.environmentId === environment?.environmentId),
+  )
+  const paused = current.flatMap((event) => (event.kind === 'paused' ? [event] : [])).at(-1)
+  if (
+    !recoverExecutor ||
+    node.ownedTreeRoot !== undefined ||
+    environment === undefined ||
+    gone ||
+    paused?.keptEnvironment !== undefined
+  )
+    return undefined
+  const { provider, environmentId } = environment
+  const owner = { rootId, nodeId: node.id, journal, blobs, priorEvents: events, now }
+  if ((await ownerWorkspaceRetentionFailures(events, owner)).has(environmentId)) return undefined
+  return {
+    spawned: node,
+    admissions,
+    outRef: recorded.outRef,
+    environment: { provider, environmentId },
+    transcribed: current
+      .slice(current.indexOf(recorded))
+      .some((event) => event.kind === 'execution-evidence'),
+    prepare: async () => {
+      const tasks = events.flatMap((event) =>
+        event.id === node.id && event.kind === 'execution-input' ? [event.taskRef] : [],
+      )
+      if (!node.profileRef || tasks.length === 0)
+        throw new RuntimeRunStateError(`'${node.id}' has no exact profile and task bytes`)
+      const profile = agentProfileSchema.parse(await blobs.get(node.profileRef))
+      const task = await blobs.get(tasks[0]!)
+      const prepared = prepareRetainedExecutor(recoverExecutor, { spawned: node, profile, task })
+      return {
+        task: await blobs.get(tasks.at(-1)!),
+        spec: prepared?.spec ?? { profile, harness: null, execution: node.identity },
+        factory: prepared?.factory ?? recoverExecutor,
+      }
+    },
+  }
 }
 
 /**
@@ -977,6 +1050,7 @@ export async function prepareScopeResume(
     resumeFrom: {
       events: prior,
       recoveries: prepared.recoveries,
+      finished: prepared.finished,
       settled,
       view: materializeTreeView(prior),
       maxSpawnOrdinal: maxSeqOf(prior, (event) => event.kind === 'spawned'),

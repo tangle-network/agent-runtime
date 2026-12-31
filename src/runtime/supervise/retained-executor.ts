@@ -692,6 +692,17 @@ export interface RetainedChildRecovery {
   readonly cancellation?: { readonly source: string }
 }
 
+/** @internal A worker whose saved result settles it, with the environment that nobody released. */
+export interface FinishedWorker extends Pick<RetainedChildRecovery, 'spawned' | 'admissions'> {
+  readonly outRef: string
+  readonly environment: { readonly provider: string; readonly environmentId: string }
+  /** Whether the transcript was recorded too. A worker records it right after its result. */
+  readonly transcribed: boolean
+  /** Read what builds its executor again. A failure leaves the environment named, and the resume
+   *  goes on: the worker's result needs none of this. */
+  readonly prepare: () => Promise<Pick<RetainedChildRecovery, 'task' | 'spec' | 'factory'>>
+}
+
 /** @internal A leaf's later invocation: its own task, input and execution identity, and the
  *  environment admission of the invocation it continues. */
 export interface RetainedLeafContinuation extends Partial<CarriedModelSelection> {

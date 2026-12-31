@@ -3,7 +3,7 @@
  * asleep. The provider's state is on disk, its computers stop and start, and every wake is an hour
  * later on the run's clock.
  */
-import { cp, mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -218,6 +218,7 @@ async function service() {
   return { directory, seen, awake, provider, factory, worker, run, pauses, standing, wakes }
 }
 
+const isSettled = (row: string): boolean => row.includes('"kind":"settled"')
 const budget = { maxIterations: 1, maxTokens: 50 }
 const until = async (met: () => boolean): Promise<void> => {
   while (!met()) await new Promise((resolve) => setTimeout(resolve, 2))
@@ -380,6 +381,15 @@ it('ends after a day without money, with its files in a computer that sleeps', a
   expect(next).toBe('done')
   expect(await standing()).toEqual([environment])
   expect(seen.turns).toHaveLength(28)
+
+  // Nor does a resume of a process that died before it recorded that this worker had ended.
+  const file = join(directory, 'run', 'spawn-journal.jsonl')
+  const rows = (await readFile(file, 'utf8')).split('\n')
+  await writeFile(file, rows.slice(0, rows.findIndex(isSettled)).concat('').join('\n'))
+  await run(async () => 'finished', { resume: true, recoverExecutor: factory })
+  const settled = (await createFileRunContext(join(directory, 'run')).journal.loadTree('root'))!
+  expect(settled).toContainEqual(expect.objectContaining({ kind: 'settled', status: 'down' }))
+  expect(await standing()).toEqual([environment])
 })
 
 it('ends after an hour where its computer cannot sleep, and deletes it', async () => {

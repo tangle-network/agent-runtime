@@ -8,8 +8,9 @@ import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/e
 import { ValidationError } from '../../errors'
 import type { WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
 import { COORDINATION_CLIENT_TOOL_TIMEOUT_MS } from '../../mcp/tools/coordination-request-context'
+import { EarlierCredentialHeldError } from './coordination-credentials'
 import type { CoordinationMcpHandle } from './coordination-mcp'
-import { errorHttpStatus } from './error-message'
+import { errorHttpStatus, refusedOutright } from './error-message'
 import type { ExecutorConfig } from './runtime'
 import type { DriverSessionState } from './supervise-driver-session'
 
@@ -103,11 +104,13 @@ export async function storeCoordinationSecret(
         revision = stamp(await store.update!(name, value, { ...entry.policy, expectedUpdatedAt }))
       } catch (error) {
         // Sandbox stores before it re-keys, so a failed PUT can have moved the fence; this name is ours alone.
-        if (entry.ready)
+        if (entry.ready || adopted)
           revision = await store.list!().then(
             (rows) => stamp(rows.find((row) => row.name === name)),
             () => revision,
           )
+        if (adopted && !entry.ready && !refusedOutright(error))
+          throw new EarlierCredentialHeldError(error)
         throw error
       }
     })

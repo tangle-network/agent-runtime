@@ -377,6 +377,9 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
         note('delete-refused', box.role, id)
         throw Object.assign(new Error('503: try again'), { name: 'ServerError', status: 503 })
       }
+      // Without a bound the manager still hires in the turn that hired this worker. Let it end.
+      while (operation === 'undeleted' && read().hired.manager === undefined)
+        await new Promise((resolve) => setTimeout(resolve, 10))
       if (strikes('undeleted', box.role)) unanswered()
       await environment.destroy!()
       change((fleet) => {

@@ -7,7 +7,7 @@ import { supervise } from '@tangle-network/agent-runtime/kernel'
 import { Sandbox } from '@tangle-network/sandbox'
 import './loopback-name.mjs'
 
-const [baseUrl, publicUrl, runDir, phase] = process.argv.slice(2)
+const [baseUrl, publicUrl, runDir, mode, phase] = process.argv.slice(2)
 const capabilities = defaultTangleSandboxCapabilities('opencode')
 delete capabilities.nativeContinuation
 delete capabilities.branching
@@ -75,7 +75,11 @@ const result = await supervise(
       }
     },
     coordination: {
-      authentication: true,
+      // Signed, the bearer of the first coordinator is good in the second one too.
+      authentication:
+        mode === 'restart'
+          ? true
+          : { signingKeys: { activeKeyId: 'k', keys: { k: 'k'.repeat(48) } } },
       publicUrl: async ({ port }) => {
         await fetch(`${baseUrl}/fixture/coordination`, {
           method: 'POST',
@@ -92,5 +96,6 @@ console.log(
     resumed: result.kind === 'winner',
     resultKind: result.kind,
     resultReason: result.reason,
+    failure: `${result.reason}: ${result.error?.message}`,
   }),
 )

@@ -156,6 +156,42 @@ describe('acquireRunDirectoryLock', () => {
   })
 })
 
+it('refuses the lock of an ended container and says what lifts it', async () => {
+  const runDir = await mkdtemp(join(tmpdir(), 'run-lock-'))
+  try {
+    const path = join(runDir, RUN_DIRECTORY_LOCK_FILE)
+    // The holder is a real process, killed as it holds the lock.
+    const module = JSON.stringify(new URL('../run-lock.ts', import.meta.url).href)
+    const holder = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '--input-type=module',
+        '-e',
+        `const { acquireRunDirectoryLock } = await import(${module})
+        await acquireRunDirectoryLock(${JSON.stringify(runDir)}, 'run:container')
+        process.kill(process.pid, 'SIGKILL')`,
+      ],
+      { timeout: 30_000 },
+    )
+    expect(holder.signal, String(holder.stderr)).toBe('SIGKILL')
+    // What it would have recorded in a container of its own. Written in place: the same inode.
+    const record = JSON.parse(await readFile(path, 'utf8'))
+    await writeFile(path, `${JSON.stringify({ ...record, host: 'ended-container' })}\n`)
+
+    const refused = await acquireRunDirectoryLock(runDir, 'run:next').catch((error) => error)
+    expect(refused).toBeInstanceOf(RunDirectoryLockedError)
+    expect(refused.message).toContain('(other host; its host is ended-container): remove the file')
+    await rm(path)
+    const next = await acquireRunDirectoryLock(runDir, 'run:next')
+    expect(next.generation).toBe(record.generation + 1)
+    await next.release()
+  } finally {
+    await rm(runDir, { recursive: true, force: true })
+  }
+}, 60_000)
+
 describe('runDirectoryHolderIsLive', () => {
   let runDir: string
   beforeEach(async () => {
