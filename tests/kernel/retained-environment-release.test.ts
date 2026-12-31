@@ -1711,10 +1711,12 @@ describe('retained environments at root settlement', () => {
   it('tells a worker that waits why the place of a manager that never took its workers back is kept', async () => {
     const fleet = retainedProvider(directory)
     const context = createInMemoryRunContext({ withDriver: true })
-    let restarted = false
-    let opened!: () => void
-    const machineOpen = new Promise<void>((resolve) => {
-      opened = resolve
+    // The second process takes both managers back, and an operator cancels one there. The third one
+    // ends before that manager gets the budget to take its machine back.
+    let start = 1
+    let takenBack!: () => void
+    const recovered = new Promise<void>((resolve) => {
+      takenBack = resolve
     })
     let release!: () => void
     const holderMayEnd = new Promise<void>((resolve) => {
@@ -1727,10 +1729,14 @@ describe('retained environments at root settlement', () => {
           name,
           async act(task, scope) {
             if (name === 'holder') {
-              if (!restarted) throw new RetainedExecutionPendingError(new Error('connection lost'))
+              if (start < 3) throw new RetainedExecutionPendingError(new Error('connection lost'))
               // It holds the budget that the cancelled manager waits for.
               await holderMayEnd
               return 'held'
+            }
+            if (start > 1) {
+              takenBack()
+              return await new Promise<never>(() => {})
             }
             const provider = fleet.provider()
             bindScopeRetainedOwnerProvider(scope, provider)
@@ -1744,8 +1750,7 @@ describe('retained environments at root settlement', () => {
               journalRoot: directory,
               onAdmission: owner.onAdmission,
             })
-            opened()
-            return await new Promise<never>(() => {})
+            throw new RetainedExecutionPendingError(new Error('connection lost'))
           },
         },
         context.journal,
@@ -1762,32 +1767,6 @@ describe('retained environments at root settlement', () => {
         taskDigest: canonicalCandidateDigest('task'),
       },
     }
-    await createSupervisor<unknown, unknown>().run(
-      {
-        name: 'root',
-        async act(_task, scope) {
-          for (const name of ['holder', 'cancelled']) {
-            const spawned = scope.spawn(manager(name), 'manage', {
-              key: name,
-              budget: { maxIterations: 4, maxTokens: 12 },
-            })
-            if (!spawned.ok) throw new Error(spawned.reason)
-            if (name === 'cancelled') {
-              await machineOpen
-              spawned.handle.abort('cancelled by an operator')
-            }
-            expect(await scope.next()).toMatchObject({ kind: 'down', retainedExecution: 'pending' })
-          }
-        },
-      },
-      'task',
-      { ...options, retainedAtSettlement: 'keep' },
-    )
-    const [machine] = fleet.environments()
-    expect(machine).toBeDefined()
-
-    restarted = true
-    let waiting: Settled<unknown> | null | undefined
     const recoverExecutor = registerRetainedExecutorPreparation(
       () => {
         throw new Error('the root has no workers of its own')
@@ -1798,6 +1777,48 @@ describe('retained environments at root settlement', () => {
         factory: driverExecutorFactory,
       }),
     )
+    const ends: Array<Settled<unknown> | null> = []
+    await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          for (const name of ['holder', 'cancelled']) {
+            const spawned = scope.spawn(manager(name), 'manage', {
+              key: name,
+              budget: { maxIterations: 4, maxTokens: 12 },
+            })
+            if (!spawned.ok) throw new Error(spawned.reason)
+            ends.push(await scope.next())
+          }
+        },
+      },
+      'task',
+      { ...options, retainedAtSettlement: 'keep' },
+    )
+    start = 2
+    await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          await recovered
+          scopeNodeReaders.get(scope)?.abort('root:s1', 'cancelled by an operator')
+          ends.push(await scope.next(), await scope.next())
+        },
+      },
+      'task',
+      { ...options, resume: true, recoverExecutor, retainedAtSettlement: 'keep' },
+    )
+    const pending = ['root:s0', 'root:s1', 'root:s0', 'root:s1'].map((id) => ({
+      kind: 'down',
+      handle: { id },
+      retainedExecution: 'pending',
+    }))
+    expect(ends, JSON.stringify(ends)).toMatchObject(pending)
+    const [machine] = fleet.environments()
+    expect(machine).toBeDefined()
+
+    start = 3
+    let waiting: Settled<unknown> | null | undefined
     const result = await createSupervisor<unknown, unknown>().run(
       {
         name: 'root',
