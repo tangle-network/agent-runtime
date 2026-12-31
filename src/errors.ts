@@ -21,7 +21,7 @@
  * @stable
  */
 
-import { AgentEvalError } from '@tangle-network/agent-eval'
+import { AgentEvalError } from '@tangle-network/agent-eval/errors'
 import type {
   AgentInteractiveSessionRef,
   AgentInteractiveSessionStart,
@@ -40,7 +40,7 @@ export {
   JudgeError,
   NotFoundError,
   ValidationError,
-} from '@tangle-network/agent-eval'
+} from '@tangle-network/agent-eval/errors'
 
 /**
  *
