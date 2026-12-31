@@ -203,6 +203,24 @@ export function createChildRetention({
       },
     }
   }
+  const journalInput = (
+    taskRef: ReturnType<typeof contentAddress>,
+    task: unknown,
+    seq: number,
+    selection: CarriedModelSelection | undefined,
+  ): Promise<void> =>
+    retainedWrite(async () => {
+      await args.blobs.put(taskRef, task)
+      controller.signal.throwIfAborted()
+      await args.journal.appendEvent(args.root, {
+        kind: 'execution-input',
+        id,
+        taskRef,
+        ...selection,
+        seq,
+        at: new Date(now()).toISOString(),
+      })
+    })
   const retainedContext = (
     continuing:
       | ({
@@ -281,6 +299,20 @@ export function createChildRetention({
     },
     onPause,
     refusedForMoney,
+    ...(continuing?.moneyWait?.refusedRun && {
+      startInvocation: async (selection: CarriedModelSelection | undefined) => {
+        const { executionId, priorSession, priorSpent } = continuing
+        const task = recovery?.continuation?.task
+        await journalInput(contentAddress(task), task, inputSeq, selection)
+        readLive().waitsForMoney = false
+        return retainedContext({
+          executionId,
+          priorSession,
+          ...(priorSpent && { priorSpent }),
+          ...selection,
+        })
+      },
+    }),
     continueInvocation: async (nextTask, selection) => {
       admission.readBack?.refuseNewTurn()
       controller.signal.throwIfAborted()
@@ -301,18 +333,7 @@ export function createChildRetention({
       const snapshot = detachedSnapshot(nextTask, 'retained child continuation')
       const taskRef = contentAddress(snapshot)
       const nextSeq = inputSeq + 1
-      await retainedWrite(async () => {
-        await args.blobs.put(taskRef, snapshot)
-        controller.signal.throwIfAborted()
-        await args.journal.appendEvent(args.root, {
-          kind: 'execution-input',
-          id,
-          taskRef,
-          ...selection,
-          seq: nextSeq,
-          at: new Date(now()).toISOString(),
-        })
-      })
+      await journalInput(taskRef, snapshot, nextSeq, selection)
       inputSeq = nextSeq
       waitingSince = refusedSince
       refusedSince = undefined

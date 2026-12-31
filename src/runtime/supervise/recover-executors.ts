@@ -1,4 +1,5 @@
 import {
+  type AgentExactRunControlRef,
   agentProfileSchema,
   canonicalAgentProfileDigest,
   canonicalCandidateDigest,
@@ -226,6 +227,7 @@ async function prepareInterruptedExecutors(
     let recorded = current.find(
       (event): event is RecordedResult => event.kind === 'execution-result',
     )
+    let refusedRun: AgentExactRunControlRef | undefined
     if (
       recorded &&
       latestInput &&
@@ -235,8 +237,15 @@ async function prepareInterruptedExecutors(
       moneyWaitOf(current.slice(current.indexOf(recorded))) !== undefined
     ) {
       await assertRecordedResult(node, recorded, owned, opts)
-      // Its refused turn is committed and its next one was not sent, so it starts here as the live
-      // scope starts it after the pause.
+      // Its refused turn is committed and its next one was not sent. The executor journals that
+      // one's input after the wait, as the live scope does.
+      refusedRun = current
+        .flatMap((event) =>
+          event.kind === 'execution-admitted' && event.admission.phase === 'dispatched'
+            ? [event.admission.controlRef]
+            : [],
+        )
+        .at(-1)
       latestInput = await continuationInput(opts, recorded, latestInput, now)
       inputs.push(latestInput)
       owned.push(latestInput)
@@ -328,7 +337,7 @@ async function prepareInterruptedExecutors(
       .find((event) => event.kind === 'materialized' || event.kind === 'seat-materialized')?.receipt
     const continuation =
       latestInput !== undefined && inputs.length > 1 && node.ownedTreeRoot === undefined
-        ? await leafContinuation(node, owned, latestInput, opts)
+        ? await leafContinuation(node, owned, latestInput, opts, refusedRun)
         : latestInput !== undefined &&
             node.continues !== undefined &&
             admissions.length === 0 &&
@@ -405,6 +414,7 @@ async function leafContinuation(
   owned: SpawnEvent[],
   latestInput: Extract<SpawnEvent, { kind: 'execution-input' }>,
   opts: ResumeStores,
+  refusedRun: AgentExactRunControlRef | undefined,
 ): Promise<RetainedLeafContinuation> {
   const before = owned.slice(0, owned.indexOf(latestInput))
   const priorSession = [...before]
@@ -442,7 +452,7 @@ async function leafContinuation(
     priorSpent: priorResult.spent,
     ...(latestInput.modelSelection && { modelSelection: latestInput.modelSelection }),
     ...(latestInput.previousRun && { previousRun: latestInput.previousRun }),
-    ...(moneyWait && { moneyWait }),
+    ...(moneyWait && { moneyWait: { ...moneyWait, ...(refusedRun && { refusedRun }) } }),
   }
 }
 
@@ -456,26 +466,24 @@ function moneyWaitOf(events: ReadonlyArray<SpawnEvent>): RetainedMoneyWait | und
   return { since, ...(keptEnvironment && !runs && { keptEnvironment }) }
 }
 
-/** Record the next input of a leaf whose process stopped while it waited for money. */
+/** The next input of a leaf whose process stopped while it waited for money, not journaled yet. */
 async function continuationInput(
-  { blobs, journal, runId }: ResumeStores,
+  { blobs }: ResumeStores,
   refused: RecordedResult,
   before: Extract<SpawnEvent, { kind: 'execution-input' }>,
   now: () => number,
 ): Promise<Extract<SpawnEvent, { kind: 'execution-input' }>> {
   const taskRef = contentAddress(LEAF_CONTINUATION_TASK)
   const modelSelection = refused.modelChanges?.at(-1) ?? before.modelSelection
-  const input = {
-    kind: 'execution-input' as const,
+  await blobs.put(taskRef, LEAF_CONTINUATION_TASK)
+  return {
+    kind: 'execution-input',
     id: refused.id,
     taskRef,
     ...(modelSelection && { modelSelection }),
     seq: before.seq + 1,
     at: new Date(now()).toISOString(),
   }
-  await blobs.put(taskRef, LEAF_CONTINUATION_TASK)
-  await journal.appendEvent(runId, input)
-  return input
 }
 
 /**

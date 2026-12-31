@@ -987,11 +987,17 @@ export type SpawnEvent =
       /** One plain line for the owner about a worker's wait for money: why it waits, or how it
        *  ended without money. That last row has no `moneySince`, unless the worker stays open. */
       note?: string
-      /** The environment whose computer Runtime stops, with its files kept, as it writes this row.
-       *  While the worker waits it takes no environment place, until a turn is admitted again. On
-       *  the row that ends the wait (`pauseMs` 0) the worker leaves it to the run's owner, so no
-       *  resume deletes it. */
-      keptEnvironment?: { readonly provider: string; readonly environmentId: string }
+      /** The environment that a worker waiting for money goes on in, once Runtime has asked for the
+       *  stop of its computer. `stopped`: the provider confirmed the stop, so it takes no
+       *  environment place. `unsure`: a stop or a start was asked for, so it may run and keeps its
+       *  place. `left`: the worker ended and left it, with its files, to the run's owner, so no
+       *  resume deletes it. A row without `state` is older: it counts as `left` when its `pauseMs`
+       *  is 0, else as `unsure`. */
+      keptEnvironment?: {
+        readonly provider: string
+        readonly environmentId: string
+        readonly state?: 'stopped' | 'unsure' | 'left'
+      }
       seq: number
       at: string
     }

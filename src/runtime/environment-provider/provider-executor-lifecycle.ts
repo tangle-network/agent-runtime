@@ -161,7 +161,8 @@ export function createProviderExecutor(
   const state = new ProviderExecutorState(ctx.signal, executionId)
   state.fileOutputRequired = options.outputFile !== undefined
   state.pending = admittedEnvironmentId(retention) !== undefined
-  if (retention?.moneyWait?.keptEnvironment) state.computer = 'stopped'
+  const kept = retention?.moneyWait?.keptEnvironment
+  if (kept) state.computer = kept.state === 'stopped' ? 'stopped' : 'unsure'
   state.workspaceControlRef = admittedControlRef(retention)
   state.dispatchedRun = state.workspaceControlRef
   state.providerSessionId = state.workspaceControlRef?.sessionId ?? null

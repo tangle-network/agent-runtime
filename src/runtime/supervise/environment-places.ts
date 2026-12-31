@@ -1057,12 +1057,12 @@ function note(
   if (event.kind === 'paused') {
     const { keptEnvironment: kept, moneySince, pauseMs } = event
     // Its worker ended, and it stays with the run's owner with the only copy of its files.
-    if (kept !== undefined && (moneySince === undefined || (ended && pauseMs === 0)))
-      take(nodes, kept)
+    const left = kept?.state === 'left' || (kept?.state === undefined && pauseMs === 0)
+    if (kept !== undefined && left && (ended || moneySince === undefined)) take(nodes, kept)
     for (const [key, open] of node.environments)
       node.environments.set(key, {
         ...open,
-        asleep: kept !== undefined && sameEnvironment(open, kept),
+        asleep: kept?.state === 'stopped' && sameEnvironment(open, kept),
       })
   }
   if (event.kind === 'spawned' && event.continues !== undefined && !ended) {

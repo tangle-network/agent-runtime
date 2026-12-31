@@ -136,7 +136,10 @@ A sleeping leaf keeps its budget reservation, so other workers cannot spend that
 When the day is over it settles down, and the sleeping computer is kept with its files; the reason names it, and no resume deletes it.
 A leaf whose provider cannot let a computer sleep waits only while another agent of the run is at work, or for `same-cause-attempts` refusals, and for an hour at most, because its computer costs money meanwhile; its computer and its files are then deleted.
 If its manager ends the run first, the leaf's computer and its files are then deleted too, unless the run keeps them for a resume (`retainedAtSettlement: 'keep'`).
-Each `paused` row of such a wait carries one plain line for the owner in `note`, `moneySince`, from which a resume counts the day on, and `keptEnvironment` while the computer sleeps.
+Each `paused` row of such a wait carries one plain line for the owner in `note`, `moneySince`, from which a resume counts the day on, and `keptEnvironment` once the stop of the computer is asked for.
+`keptEnvironment.state` is `unsure` before a stop or a start is asked for, `stopped` once the provider confirmed the stop, and `left` when the leaf ended and left the environment to the run's owner.
+After a restart only a `stopped` computer gives up its place; for an `unsure` one the stop is asked for again first.
+The next turn after a restart runs on the model that was chosen during the wait, as it does without one.
 
 A shared-box worker (`sharedBoxPlacement`) takes the same pause inside its own turn.
 Its refused `opencode run` ends, and the worker waits by the same rule in its own directory.
