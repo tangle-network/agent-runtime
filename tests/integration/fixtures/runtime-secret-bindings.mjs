@@ -724,6 +724,17 @@ try {
     }),
     capabilities,
   })
+  if (mode === 'create-unanswered') {
+    // The store has the row, and its answer is lost behind the client's own retries.
+    const create = provider.secrets.create.bind(provider.secrets)
+    let lost = false
+    provider.secrets.create = async (...args) => {
+      const receipt = await create(...args)
+      if (lost) return receipt
+      lost = true
+      throw Object.assign(new Error('the answer of the store was lost'), { status: 503 })
+    }
+  }
   if (restarts) {
     let firstDiagnostic = ''
     const directory = await mkdtemp(join(tmpdir(), 'runtime-custody-resume-'))
@@ -824,10 +835,9 @@ try {
                 : { deadlineMs: 10000 }),
             },
             perWorker: { maxIterations: 1, maxTokens: 100 },
-            driverRetry:
-              mode === 'file-turns'
-                ? { maxAttempts: 3, initialBackoffMs: 10, maxBackoffMs: 10 }
-                : { enabled: false },
+            driverRetry: ['file-turns', 'create-unanswered'].includes(mode)
+              ? { maxAttempts: 3, initialBackoffMs: 10, maxBackoffMs: 10 }
+              : { enabled: false },
             ...(mode === 'file-turns' ? fileOutputLead(provider) : {}),
             finalizer: () => (mcpAccepted ? { custody: 'complete' } : undefined),
             coordination: {

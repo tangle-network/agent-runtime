@@ -137,6 +137,18 @@ it('preserves unknown custody when persistence has no acknowledged receipt', asy
     metadataGets: 2,
   })
 })
+it('starts the lead on its next attempt when the answer to its first bearer was lost', async () => {
+  expect(await run('create-unanswered')).toMatchObject({
+    resultKind: 'winner',
+    settled: true,
+    mcpAccepted: true,
+    creates: 1,
+    updates: 1,
+    // One bearer in all: the second attempt offers the one that the store may already have.
+    distinctStoredRenewals: 1,
+    stored: 0,
+  })
+})
 it('refuses stale takeover without acquiring cleanup authority over the prior revision', async () => {
   expect(await run('rekey-conflict')).toMatchObject({
     resultKind: 'no-winner',

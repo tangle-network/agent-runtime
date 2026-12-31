@@ -56,7 +56,8 @@ export async function storeCoordinationSecret(
     adopted = false
   const prior = secrets.get(name)
   if (prior?.binding === bind && prior.ready) return prior.policy
-  if (prior?.binding === bind) throw new ValidationError('coordination binding is not ready')
+  // One that never became ready may have reached the store without an answer. The next offer has the
+  // same bearer, finds that row and takes it over.
   await prior?.stop()
   const entry = {
     policy,
