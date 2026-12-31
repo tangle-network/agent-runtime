@@ -989,10 +989,14 @@ it('stops the turn that was being sent when the cancel came', async () => {
   await writeFile(join(directory, 'dispatch.answered'), '')
   const state = await eventually(async () => (await operations.receipt('stop-1'))?.state, 'applied')
   const ended = existsSync(join(directory, 'worker.ended'))
-  expect({ asked: asked.state, state, ended }).toEqual({
+  // Both runs are on record, although the cancel refused the second: a later process can stop it.
+  const journal = await readFile(join(directory, 'run', 'spawn-journal.jsonl'), 'utf8')
+  const runs = journal.split('"phase":"dispatched"').length - 1
+  expect({ asked: asked.state, state, ended, runs }).toEqual({
     asked: 'requested',
     state: 'applied',
     ended: true,
+    runs: 2,
   })
 }, 90_000)
 

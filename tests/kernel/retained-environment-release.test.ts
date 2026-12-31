@@ -48,9 +48,12 @@ import { materializeTreeView } from '../../src/durable/spawn-journal/tree-view'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { harnessTranscriptArtifact } from '../../src/runtime/harness-transcript'
 import { startRetainedRun } from '../../src/runtime/retained-run-start'
-import { driverChild } from '../../src/runtime/supervise/driver-executor'
+import { driverChild, driverExecutorFactory } from '../../src/runtime/supervise/driver-executor'
 import { sumSpendFromEvents } from '../../src/runtime/supervise/recover-executors'
-import { RetainedExecutionPendingError } from '../../src/runtime/supervise/retained-executor'
+import {
+  RetainedExecutionPendingError,
+  registerRetainedExecutorPreparation,
+} from '../../src/runtime/supervise/retained-executor'
 import {
   bindScopeRetainedOwnerProvider,
   noteScopeRetainedOwnerCoordination,
@@ -66,9 +69,11 @@ import {
   createInMemoryRunContext,
 } from '../../src/runtime/supervise/run-context'
 import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
+import { cancelOutcome, scopeNodeReaders } from '../../src/runtime/supervise/scope-observation'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type {
   Agent,
+  AgentSpec,
   Executor,
   ExecutorFactory,
   NodeId,
@@ -1553,6 +1558,139 @@ describe('retained environments at root settlement', () => {
       releaseUnconfirmed: 1,
     })
   })
+  it.each([
+    { recovery: 'funded', maxTokens: 100 },
+    { recovery: 'waiting for budget', maxTokens: 20 },
+  ])("releases a cancelled manager's machines after a restart, $recovery", async (budget) => {
+    const queued = budget.recovery !== 'funded'
+    const fleet = retainedProvider(directory)
+    const context = createInMemoryRunContext({ withDriver: true })
+    let restarted = false
+    const signal = () => {
+      let open!: () => void
+      const opened = new Promise<void>((resolve) => {
+        open = resolve
+      })
+      return { open, opened }
+    }
+    const atWork = signal()
+    const holderMayEnd = signal()
+    const manager = (name: string): Agent<unknown, unknown> =>
+      driverChild(
+        testAgentProfile(name),
+        {
+          name,
+          async act(_task, scope) {
+            if (name === 'holder') {
+              if (!restarted) throw new RetainedExecutionPendingError(new Error('connection lost'))
+              // It holds the budget that the cancelled manager waits for.
+              await holderMayEnd.opened
+              return 'held'
+            }
+            if (!restarted) {
+              const worker = retainedWorker(providerAsExecutor(fleet.provider()))
+              const budget = { maxIterations: 1, maxTokens: 1 }
+              expect(scope.spawn(worker, 'child task', { key: 'child', budget }).ok).toBe(true)
+              expect((await scope.next())?.kind).toBe('down')
+              atWork.open()
+            }
+            return await new Promise<never>(() => {})
+          },
+        },
+        context.journal,
+        undefined,
+        undefined,
+        providerAsExecutor(fleet.provider()),
+      )
+    const options = {
+      ...context,
+      runId: 'root',
+      budget: { maxIterations: 20, maxTokens: budget.maxTokens },
+      rootIdentity: {
+        profileDigest: canonicalCandidateDigest({ name: 'root' }),
+        taskDigest: canonicalCandidateDigest('task'),
+      },
+    }
+    await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          for (const name of ['holder', 'cancelled']) {
+            const spawned = scope.spawn(manager(name), 'manage', {
+              key: name,
+              budget: { maxIterations: 2, maxTokens: 12 },
+            })
+            if (!spawned.ok) throw new Error(spawned.reason)
+            if (name === 'cancelled') {
+              await atWork.opened
+              spawned.handle.abort('cancelled by an operator')
+            }
+            expect(await scope.next()).toMatchObject({ kind: 'down', retainedExecution: 'pending' })
+          }
+        },
+      },
+      'task',
+      { ...options, retainedAtSettlement: 'keep' },
+    )
+    const [machine] = fleet.environments()
+    expect(machine).toBeDefined()
+
+    restarted = true
+    let ended: () => ReturnType<typeof cancelOutcome> = () => undefined
+    const recoverExecutor = registerRetainedExecutorPreparation(
+      () => {
+        throw new Error('the root has no workers of its own')
+      },
+      ({ profile }) => ({
+        spec: (manager(profile.name!) as Agent<unknown, unknown> & { executorSpec: AgentSpec })
+          .executorSpec,
+        factory: driverExecutorFactory,
+      }),
+    )
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          ended = () => cancelOutcome(scopeNodeReaders.get(scope)?.ended('root:s1'))
+          expect((await scope.next())?.handle.id).toBe('root:s1')
+          holderMayEnd.open()
+          await scope.next()
+          return 'finished'
+        },
+      },
+      'task',
+      { ...options, resume: true, recoverExecutor, retainedAtSettlement: 'release' },
+    )
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
+    const events = (await context.journal.loadTree('root')) ?? []
+    const waited = events.some(
+      (event) =>
+        event.id === 'root:s1' && event.kind === 'admission-queued' && event.gate === 'budget',
+    )
+    // A manager that never took its workers back knows of no machine. That is no release: the
+    // operator's receipt must stay open, and the machine must be named for whoever removes it.
+    expect({
+      waited,
+      ended: ended(),
+      record: terminalRecords(events, 'root:s1').map((event) =>
+        'retainedExecution' in event ? event.retainedExecution : undefined,
+      ),
+      machines: fleet.environments(),
+      unconfirmed: result.teardownUnconfirmed?.map(({ id, environments }) => ({
+        id,
+        environments,
+      })),
+    }).toEqual({
+      waited: queued,
+      ended: queued ? 'stopping' : 'cancelled',
+      record: [queued ? 'release-unconfirmed' : 'released'],
+      machines: queued ? [machine] : [],
+      unconfirmed: queued
+        ? [{ id: 'root:s1', environments: [{ provider: 'durable-test', environmentId: machine }] }]
+        : undefined,
+    })
+  })
+
   // agent-runtime 9.0.1 on tangle-sandbox: every nested worker's box was destroyed, yet each kept
   // its restore-point checkpoints "uncaptured" (no capture writer exists) and a destroy that failed
   // once was never asked again, so 9 of 9 research managers with workers ended teardown-unconfirmed.
