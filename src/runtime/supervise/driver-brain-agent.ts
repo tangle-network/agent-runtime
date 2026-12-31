@@ -92,12 +92,14 @@ export function driverAgent(opts: DriverAgentOptions): Agent<unknown, unknown> {
           afterFinal: () => turns.afterFinal(),
           stopBefore: () => turns.stopBefore(),
         },
-      }).catch((error: unknown) => {
-        turns.releaseLeases()
-        // The run's park hands this root off; it settles nothing.
-        if (isRunParked(error, scope)) throw error
-        return analysisFailed(error)
       })
+        .then(() => turns.awaitRunningWork())
+        .catch((error: unknown) => {
+          turns.releaseLeases()
+          // The run's park hands this root off; it settles nothing.
+          if (isRunParked(error, scope)) throw error
+          return analysisFailed(error)
+        })
       // This manager takes no further turn: report anything still held as failed.
       inbox.failPending('the manager finished before a model turn read the message')
       // Drain every settled child the brain never pulled (a verified delivery must not be lost to

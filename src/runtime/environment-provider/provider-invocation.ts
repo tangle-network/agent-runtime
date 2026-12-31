@@ -4,7 +4,7 @@ import type {
   AgentEnvironmentProvider,
   AgentTurnFailure,
 } from '@tangle-network/agent-interface/environment-provider'
-import { subscriptionPricingRefusal } from '../../pricing/router-prices'
+import { dollarLimitPricingRefusal } from '../../pricing/router-prices'
 import type { RetainedRunHandle } from '../retained-run-types'
 import { recordRuntimeOwnedProviderAttemptStart } from '../supervise/materialization'
 import { concreteProfileModel } from '../supervise/model-policy'
@@ -87,12 +87,12 @@ export async function* streamProviderExecutor(
       }
     : authoredTurn
   if (
-    args.node?.maxUsd !== undefined &&
+    (args.node?.maxUsd !== undefined || args.node?.underDollarLimit) &&
     [args.profile, args.createProfile].some(
       (p) => p.model?.metadata?.credentialSource === 'subscription',
     )
   ) {
-    const refusal = subscriptionPricingRefusal(
+    const refusal = dollarLimitPricingRefusal(
       turn.model ?? concreteProfileModel(args.createProfile) ?? concreteProfileModel(args.profile),
     )
     if (refusal) throw new ValidationError(refusal)

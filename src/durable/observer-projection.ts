@@ -918,11 +918,21 @@ function subtractSpend(a: Spend, b: Spend): Spend {
   }
 }
 
-/** The nodes of one run, at any depth, whose own accounting is incomplete, in the vocabulary the
- *  supervisor already uses: `never-settled` = no terminal record, so every channel is unaccounted;
- *  `unreported` = a record landed with a channel the provider did not report, so it is a floor. */
-function runSpendGaps(nodes: readonly MutableNode[], accounts: RunAccounts): SpendGap[] {
+/** The root of one run and its nodes, at any depth, whose own accounting is incomplete, in the
+ *  vocabulary the supervisor already uses: `never-settled` = no terminal record, so every channel
+ *  is unaccounted; `unreported` = a record landed with a channel the provider did not report, so it
+ *  is a floor. The root has no row in `nodes`: its id is the run's, its turns are its records. */
+function runSpendGaps(
+  run: MutableRun,
+  nodes: readonly MutableNode[],
+  accounts: RunAccounts,
+): SpendGap[] {
   const gaps: SpendGap[] = []
+  const turns = run.ownInference
+  const unmeasured: SpendChannel[] = []
+  if (turns && !isKnown(turns, 'tokensKnown')) unmeasured.push('tokens')
+  if (turns && !isKnown(turns, 'usdKnown')) unmeasured.push('usd')
+  if (unmeasured.length > 0) gaps.push({ id: run.runId, kind: 'unreported', channels: unmeasured })
   for (const node of nodes) {
     const { share } = accounts.of(node)
     const running = node.status === 'running'
@@ -998,7 +1008,7 @@ function freezeRun(
   accounts: RunAccounts,
 ): PursuitRunProjection {
   const nodes = attemptNodes(run, accounts)
-  const gaps = runSpendGaps(nodes, accounts)
+  const gaps = runSpendGaps(run, nodes, accounts)
   const { ownInference: _ownInference, started: _started, segments, ...rest } = run
   return Object.freeze({
     ...rest,
@@ -1074,7 +1084,12 @@ function budgetViolationField(
     const reserved = numberField(entry, 'reserved')
     const spent = numberField(entry, 'spent')
     if (channel === undefined || reserved === undefined || spent === undefined) return undefined
-    entries.push({ channel: channel as BudgetOverspend['channel'], reserved, spent })
+    entries.push({
+      channel: channel as BudgetOverspend['channel'],
+      reserved,
+      spent,
+      ...(entry?.highestPrice === true ? { highestPrice: true } : {}),
+    })
   }
   return { overspent: entries }
 }

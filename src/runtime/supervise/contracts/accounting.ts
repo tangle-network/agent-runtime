@@ -31,6 +31,12 @@ export interface SubscriptionTurnPrice {
    *  the price are unknown, not zero. A dollar limit has nothing to count for it and stays open, so
    *  only a spend whose every receipt has a `usd` shows that a limit was kept. */
   readonly failed?: true
+  /** A receipt without tokens of a turn that did not fail. `turn`: the harness reported no use at
+   *  all, which closes a dollar limit. `rest`: other receipts of the turn hold what it reported,
+   *  and only the rest is missing. */
+  readonly unreported?: 'turn' | 'rest'
+  /** Further models that may have served part of `tokens`, because the turn changed its model. */
+  readonly otherModels?: readonly string[]
 }
 
 /** Explicit ceilings on a spawn or root. An omitted channel is uncapped and reserves nothing. */
@@ -101,6 +107,9 @@ export interface BudgetOverspend {
   readonly channel: SpendChannel | 'iterations' | 'deadline'
   readonly reserved: number
   readonly spent: number
+  /** On `usd`: `spent` counts a turn without an exact price at its highest one, so it is what the
+   *  limit was charged and not the cost. */
+  readonly highestPrice?: true
 }
 
 /** Measured spend past the reservation. The child stays done or down. */

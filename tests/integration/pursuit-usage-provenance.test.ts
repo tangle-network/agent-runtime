@@ -88,7 +88,7 @@ const inputTokens = (input: number): Spend => ({ ...zeroSpend(), tokens: { input
 
 /** A worker whose usage arrives over HTTP. `/lost` answers a count, then the connection drops
  *  before the result, which leaves the worker retained pending with that count as its floor. */
-function httpLeaf(name: string, url: string, usd = 0): Agent<unknown, unknown> {
+function httpLeaf(name: string, url: string, usd: number | 'unknown' = 0): Agent<unknown, unknown> {
   let spent = zeroSpend()
   const executor: Executor<unknown> = {
     runtime: 'http-test-worker',
@@ -102,7 +102,7 @@ function httpLeaf(name: string, url: string, usd = 0): Agent<unknown, unknown> {
       } catch (error) {
         throw new RetainedExecutionPendingError(error, 'transport')
       }
-      spent = { ...spent, usd }
+      spent = { ...spent, ...(usd === 'unknown' ? { usdKnown: false } : { usd }) }
       return { outRef: `http:${name}`, out: name, verdict: { valid: true, score: 1 }, spent }
     },
     accounting: () => ({ reported: spent, reservation: spent }),
@@ -586,4 +586,93 @@ describe('pursuit projection usage and totals', () => {
       await rm(runDir, { recursive: true, force: true })
     }
   })
+
+  // The lead has no dollar limit, and it is still running: only its worker has settled, into it.
+  it.each([
+    { cost: 'passes the limit', usd: 21, maxUsd: 20, why: '$21 is spent' },
+    {
+      cost: 'is unknown',
+      usd: 'unknown',
+      maxUsd: 20,
+      why: 'work under it has no known dollar cost',
+    },
+    { cost: 'meets no limit', usd: 21, maxUsd: undefined, why: undefined },
+  ] as const)(
+    'counts what a running lead has spent against the limit above it: a cost that $cost',
+    async ({ usd, maxUsd, why }) => {
+      const runDir = await mkdtemp(join(tmpdir(), 'pursuit-live-limit-'))
+      const { server, url } = await usageServer()
+      const context = createFileRunContext(runDir, { withDriver: true })
+      const limits: Budget = { maxIterations: 1 }
+      const late: Array<ReturnType<Scope<unknown>['spawn']>> = []
+      let stop: string | undefined
+      let tried!: () => void
+      const leadTried = new Promise<void>((resolve) => {
+        tried = resolve
+      })
+      let release!: () => void
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const lead = driverChild(
+        testAgentProfile('lead'),
+        {
+          name: 'lead',
+          async act(_brief, team) {
+            const first = await hire(team, httpLeaf('counted', url, usd), 'first', limits)
+            expect(first).toMatchObject({ kind: 'done', out: 'counted' })
+            late.push(team.spawn(httpLeaf('counted', url), null, { label: 'late', budget: limits }))
+            stop = team.budget.usdStop
+            tried()
+            await released
+            return 'the answer'
+          },
+        },
+        context.journal,
+      )
+      try {
+        const result = await createSupervisor<unknown, unknown>().run(
+          {
+            name: 'root',
+            async act(_task, scope) {
+              const hired = scope.spawn(lead, null, { label: 'lead', budget: { maxIterations: 9 } })
+              expect(hired.ok).toBe(true)
+              await leadTried
+              const beside = httpLeaf('counted', url)
+              late.push(scope.spawn(beside, null, { label: 'beside', budget: limits }))
+              release()
+              let answer: unknown
+              for (let next = await scope.next(); next !== null; next = await scope.next())
+                if (next.kind === 'done' && next.out === 'the answer') answer = next.out
+              return answer
+            },
+          },
+          null,
+          {
+            ...context,
+            resume: false,
+            runId: 'live-limit',
+            budget: { maxIterations: 100, ...(maxUsd === undefined ? {} : { maxUsd }) },
+            maxDepth: 4,
+          },
+        )
+        expect(result).toMatchObject({ kind: 'winner', out: 'the answer' })
+        if (why === undefined) {
+          expect(late).toMatchObject([{ ok: true }, { ok: true }])
+          expect(stop).toBeUndefined()
+          return
+        }
+        // Neither the lead nor the run above it starts anything more.
+        const shortfalls = [{ channel: 'usd', free: 0 }]
+        const refused = { ok: false, reason: 'budget-exhausted', shortfalls }
+        expect(late).toMatchObject([refused, refused])
+        expect(stop).toBe(`the run's dollar limit of $20 is closed: ${why}`)
+      } finally {
+        release()
+        server.close()
+        server.closeAllConnections()
+        await rm(runDir, { recursive: true, force: true })
+      }
+    },
+  )
 })

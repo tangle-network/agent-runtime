@@ -49,12 +49,16 @@ export function priceSubscriptionTurn(
   }
 }
 
-/** The receipt of a failed turn: marked when its harness reported no use at all. */
-export function failedTurnReceipt(receipt: SubscriptionTurnPrice): SubscriptionTurnPrice {
+/** A receipt of a turn, marked when it holds no use: the turn failed, or it finished and reported
+ *  nothing at all, or (`reported`) other receipts of the turn hold what it did report. */
+export function markedTurnReceipt(
+  receipt: SubscriptionTurnPrice,
+  turn: { readonly failed: boolean; readonly reported: boolean },
+): SubscriptionTurnPrice {
   const { tokens } = receipt
-  return tokens.tokensKnown === false && tokens.input === 0 && tokens.output === 0
-    ? { ...receipt, failed: true }
-    : receipt
+  if (tokens.tokensKnown !== false || tokens.input !== 0 || tokens.output !== 0) return receipt
+  if (turn.failed) return { ...receipt, failed: true }
+  return { ...receipt, unreported: turn.reported ? 'rest' : 'turn' }
 }
 
 /** `spend` with the rest of its turn unreported, because the turn failed or was cut off. On a
@@ -73,8 +77,9 @@ export function unreportedUse(spend: Spend, profile: Pick<AgentProfile, 'model'>
       ? turns
       : [
           ...turns,
-          failedTurnReceipt(
+          markedTurnReceipt(
             priceSubscriptionTurn(model, 'requested', { input: 0, output: 0, tokensKnown: false }),
+            { failed: true, reported: false },
           ),
         ],
   }

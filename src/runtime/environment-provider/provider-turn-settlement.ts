@@ -8,7 +8,7 @@ import { RetainedExecutionPendingError } from '../supervise/retained-executor'
 import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
 import { unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
-import { budgetUsd, budgetUsdKnown } from '../util'
+import { budgetUsd, usdLimitHolds } from '../util'
 import { destroyExecutorEnvironment } from './provider-environment-teardown'
 import {
   failedTurnOutcome,
@@ -207,7 +207,7 @@ export class ProviderTurnSettlement {
       controls?.toolChoiceNone &&
       !args.retention.holdOnSettle?.(executionSpent) &&
       (maxUsd === undefined ||
-        (budgetUsdKnown(executionSpent) && budgetUsd(executionSpent) < maxUsd))
+        (usdLimitHolds(executionSpent) && budgetUsd(executionSpent) < maxUsd))
     ) {
       this.formatError = settled.outcome.error ?? 'Invalid final assistant JSON'
     }

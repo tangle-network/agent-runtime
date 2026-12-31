@@ -7,6 +7,8 @@ import type {
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { FileObserverJournal } from '../../src/durable/observer-journal'
+import { projectPursuit } from '../../src/durable/observer-projection'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { supervise } from '../../src/runtime/supervise/supervise'
@@ -37,10 +39,10 @@ const onPlan = (name: string, ...tools: string[]): AgentProfile => ({
   prompt: { systemPrompt: 'Finish one checked turn.' },
   tools: runtimeToolDeclarations(...tools),
 })
-/** `dropped` fails and reports no use, `silent` finishes and reports none, `stuck` never ends. The
- *  answer to `lost` is lost on its way three times; asked again, the same turn has finished and
- *  reports its use. */
-type Turn = 'served' | 'dropped' | 'silent' | 'stuck' | 'lost'
+/** `dropped` fails and reports no use, `partial` fails and reports a part of it, `silent` finishes
+ *  and reports none, `stuck` never ends. The answer to `lost` is lost on its way three times; asked
+ *  again, the same turn has finished and reports its use. */
+type Turn = 'served' | 'dropped' | 'partial' | 'silent' | 'stuck' | 'lost'
 
 function planProvider(
   directory: string,
@@ -78,11 +80,13 @@ function planProvider(
             return { ...rest, success: false, error: DROPPED, failure: undefined }
           return {
             ...rest,
+            ...(how === 'partial' ? { success: false, error: DROPPED, failure: undefined } : {}),
             usage: {
               inputTokens: 5,
               outputTokens: 0,
-              cacheReadInputTokens: 0,
-              cacheCreationInputTokens: 0,
+              ...(how === 'partial'
+                ? {}
+                : { cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }),
             },
           }
         },
@@ -168,7 +172,9 @@ async function rootOnPlan(
     total = result.spentTotal
   }
   const events = (await createFileRunContext(runDir).journal.loadTree(name)) ?? []
-  return { kinds, use: recordedUse(events), total }
+  const records = await new FileObserverJournal(join(runDir, 'observer.jsonl'), name).read()
+  const { spendGaps } = projectPursuit(records).runs[0]!
+  return { kinds, use: recordedUse(events), total, spendGaps }
 }
 
 it('retries a root whose turn failed without reporting its use, and keeps that use unknown', async () => {
@@ -183,6 +189,16 @@ it('retries a root whose turn failed without reporting its use, and keeps that u
   expect(total?.subscriptionTurns?.map(({ usd, failed }) => usd === undefined && failed)).toContain(
     true,
   )
+}, 60_000)
+
+it('retries a root whose failed turn reported a part of its use', async () => {
+  const { kinds, use, total } = await rootOnPlan('root-partial', 5, [
+    (count) => (count === 1 ? 'partial' : 'served'),
+  ])
+  expect(kinds).toEqual(['winner'])
+  // The part has no exact price: the limit counts it at its highest one, the report leaves it open.
+  expect(use.filter((turn) => typeof turn === 'number')).toEqual([expect.closeTo(0.00002, 8)])
+  expect(total?.tokens.input).toBe(10)
 }, 60_000)
 
 it('counts the use of a turn once its lost answer arrives', async () => {
@@ -220,11 +236,24 @@ it('still stops at the dollar limit on the use that is reported', async () => {
   expect(use.filter((turn) => typeof turn === 'number')).toHaveLength(3)
 }, 60_000)
 
-it('still closes a dollar limit on a finished turn that reports no use', async () => {
-  const { kinds, use } = await rootOnPlan('root-silent', 5, [() => 'silent'])
-  expect(kinds).toEqual(['no-winner'])
-  expect(use).toEqual([{ tokensKnown: false, failed: undefined }])
-}, 60_000)
+it.each([
+  { met: true, kind: 'winner' },
+  { met: false, kind: 'no-winner' },
+])(
+  'closes a dollar limit on a finished turn that reports no use, and keeps its answer (met: $met)',
+  async ({ met, kind }) => {
+    const { kinds, use, spendGaps } = await rootOnPlan('root-silent', 5, [() => 'silent'], {
+      met: () => met,
+    })
+    expect(kinds).toEqual([kind])
+    // One turn: an unmet result buys no second one.
+    expect(use).toEqual([{ tokensKnown: false, failed: undefined }])
+    expect(spendGaps).toEqual([
+      { id: 'root-silent', kind: 'unreported', channels: ['tokens', 'usd'] },
+    ])
+  },
+  60_000,
+)
 
 it('goes on when it is given more time after a turn that was cut off', async () => {
   const { kinds, use } = await rootOnPlan('root-stuck', 5, [() => 'stuck', () => 'served'], {

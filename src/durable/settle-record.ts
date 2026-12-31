@@ -160,8 +160,9 @@ export async function writeFailureRecord(
  *
  * Both compare the journal with the record. When the journal was cut or damaged after the run
  * settled, the count is a floor: `tokensKnown` and `usdKnown` are false and `spendGaps` names each
- * node that is gone, or the root when turns are. A record without `spentSplit` whose total was
- * already a floor cannot show a lost root turn.
+ * node that is gone, or the root when turns are. When only dollars are gone, only `usdKnown` is
+ * false. A record without `spentSplit` whose total was already a floor cannot show a lost root
+ * turn.
  */
 export async function readSettleRecord(
   runDir: string,
