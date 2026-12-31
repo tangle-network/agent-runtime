@@ -10,14 +10,16 @@ import {
 import { createSandboxUsageLedger } from '../sandbox-events'
 import {
   addTokenUsage,
+  budgetUsd,
   promptCacheTokenClasses,
-  subscriptionTurnUncounted,
+  subscriptionTurnsCounted,
+  zeroSpend,
   zeroTokenUsage,
 } from '../util'
 import type { BridgeHarnessStore } from './bridge-config'
 import type { BridgeObservation } from './bridge-executor'
 import type { BridgeInferenceUsage, BridgeStreamChunk } from './bridge-protocol'
-import { failedTurnReceipt, priceSubscriptionTurn, priceUnreceiptedWork } from './cost-estimate'
+import { markedTurnReceipt, priceSubscriptionTurn, priceUnreceiptedWork } from './cost-estimate'
 import { contentRef } from './executor-outcome'
 import type {
   ExecutorResult,
@@ -267,12 +269,16 @@ export class BridgeSessionLedger {
     this.creditTurnTokens(event, 'stream-receipt')
     if (event.tokensKnown === false) this.turn.tokensKnown = false
     this.creditPromptCache(event)
-    const receipt = priceSubscriptionTurn(
-      this.turn.servedModel ?? requestedModel,
-      this.turn.servedModel ? 'observed' : 'requested',
-      event,
-      undefined,
-      usage.modelRequests === 1 ? 'request' : 'unsegmented-turn',
+    const receipt = markedTurnReceipt(
+      priceSubscriptionTurn(
+        this.turn.servedModel ?? requestedModel,
+        this.turn.servedModel ? 'observed' : 'requested',
+        event,
+        undefined,
+        usage.modelRequests === 1 ? 'request' : 'unsegmented-turn',
+      ),
+      // `settleTurn` says whether the whole turn reported nothing.
+      { failed: false, reported: true },
     )
     this.subscriptionTurns.push(receipt)
     yield event
@@ -282,8 +288,8 @@ export class BridgeSessionLedger {
   subscriptionLimitReached(maxUsd: number | undefined): boolean {
     return (
       maxUsd !== undefined &&
-      (this.subscriptionTurns.some(subscriptionTurnUncounted) ||
-        this.subscriptionTurns.reduce((sum, row) => sum + (row.usd ?? 0), 0) >= maxUsd)
+      (!subscriptionTurnsCounted(this.subscriptionTurns) ||
+        budgetUsd({ ...zeroSpend(), subscriptionTurns: this.subscriptionTurns }) >= maxUsd)
     )
   }
 
@@ -395,7 +401,7 @@ export class BridgeSessionLedger {
         turn.servedModel ? 'observed' : 'requested',
         { ...tokens, ...(turn.tokensKnown && turn.sawTokenUsage ? {} : { tokensKnown: false }) },
       )
-      const receipt = failed ? failedTurnReceipt(valued) : valued
+      const receipt = markedTurnReceipt(valued, { failed, reported: pricedStream })
       this.subscriptionTurns.push(receipt)
       yield { kind: 'subscription-turn', receipt }
     } else if (!turn.sawCostStatus || !turn.usdKnown) {

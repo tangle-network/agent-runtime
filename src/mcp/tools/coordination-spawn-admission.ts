@@ -506,8 +506,10 @@ function startedSpawnReport(
 // `usd-unbudgeted` is the one rejection no retry can clear, so it says so: without
 // that, a driver reads "budget" and walks its request down until it gives up.
 function refusedSpawnReport(state: AdmissionState, res: Extract<SpawnResult, { ok: false }>) {
+  const usdStop = state.opts.scope.budget?.usdStop
   return {
     error: res.reason,
+    ...(res.reason === 'budget-exhausted' && usdStop !== undefined ? { dollarLimit: usdStop } : {}),
     reason: spawnRefusalReason(res.reason, res.shortfalls, {
       usdUnbudgeted:
         "this run's root budget declares no maxUsd, so a child budget naming maxUsd can never be admitted at any amount — spawn with a budget that omits maxUsd",

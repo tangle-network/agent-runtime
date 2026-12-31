@@ -149,3 +149,68 @@ describe('native analyst assignment recovery', () => {
     }
   })
 })
+
+it('starts no lens, on settle or on request, once the dollar limit is used up', async () => {
+  const blobs = new InMemoryResultBlobStore()
+  const ran: string[] = []
+  const root: Agent<unknown, unknown> = {
+    name: 'root',
+    act: async (_task, scope) => {
+      // The manager's own turn takes the whole dollar while its worker runs.
+      const spend = () =>
+        scope.meter({ iterations: 0, tokens: { input: 1, output: 0 }, usd: 1, ms: 0 })
+      const tools = createCoordinationTools({
+        scope,
+        blobs,
+        makeWorkerAgent: leafSeam([], {
+          research: { withTrace: true, shots: [{ out: 'candidate', valid: true, after: spend }] },
+        }),
+        perWorker: { maxIterations: 3, maxTokens: 3_000 },
+        analysts: {
+          kinds: [{ id: 'critique', description: 'Read the evidence', area: 'evidence' }],
+          run: async (kind) => {
+            ran.push(kind)
+            return []
+          },
+        },
+        analyzeOnSettle: ['critique'],
+      })
+      await call(tools, 'spawn_worker', {
+        profile: offlineProfile('research', 'Produce a candidate.'),
+        task: 'candidate',
+      })
+      const received: Array<Record<string, unknown>> = []
+      while (!received.some((event) => event.type === 'finding')) {
+        const wake = await tools.awaitWake({
+          signal: scope.signal,
+          heartbeatMs: 60_000,
+          debounceMs: 0,
+        })
+        if (wake === undefined) break
+        received.push(...wake.events)
+      }
+      const [worker] = tools.settled()
+      const asked = await call(tools, 'run_analyst', { kind: 'critique', workerId: worker?.id })
+      return { status: worker?.status, asked }
+    },
+  }
+  const result = await createSupervisor().run(root, 'research', {
+    budget: { maxIterations: 20, maxTokens: 50_000, maxUsd: 1 },
+    runId: 'lens-limit',
+    journal: new InMemorySpawnJournal(),
+    blobs,
+    executors: createExecutorRegistry(),
+    maxDepth: 2,
+  })
+  expect(ran, 'lenses run after the limit was used up').toEqual([])
+  expect(result).toMatchObject({
+    kind: 'winner',
+    out: {
+      status: 'done',
+      asked: {
+        error: 'budget-exhausted',
+        reason: expect.stringContaining("the run's dollar limit of $1 is closed: $1 is spent"),
+      },
+    },
+  })
+})

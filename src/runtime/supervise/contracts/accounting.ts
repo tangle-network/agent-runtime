@@ -31,6 +31,12 @@ export interface SubscriptionTurnPrice {
    *  the price are unknown, not zero. A dollar limit has nothing to count for it and stays open, so
    *  only a spend whose every receipt has a `usd` shows that a limit was kept. */
   readonly failed?: true
+  /** A receipt without tokens of a turn that did not fail. `turn`: the harness reported no use at
+   *  all, which closes a dollar limit. `rest`: other receipts of the turn hold what it reported,
+   *  and only the rest is missing. */
+  readonly unreported?: 'turn' | 'rest'
+  /** Further models that may have served part of `tokens`, because the turn changed its model. */
+  readonly otherModels?: readonly string[]
 }
 
 /** Explicit ceilings on a spawn or root. An omitted channel is uncapped and reserves nothing. */
@@ -80,7 +86,8 @@ export interface Spend {
 export type SpendChannel = 'tokens' | 'usd' | `resource:${string}`
 
 /** A node with missing usage. Recorded subtotals are lower bounds; never-settled
- * work has no terminal receipt and unreported work has an incomplete one. */
+ * work has no terminal receipt and unreported work has an incomplete one, or a sealed result
+ * names it and the journal no longer holds it. */
 export interface SpendGap {
   readonly id: NodeId
   /** The spawn label, when the node's `spawned` event is in this journal tree. */
@@ -100,9 +107,12 @@ export interface BudgetOverspend {
   readonly channel: SpendChannel | 'iterations' | 'deadline'
   readonly reserved: number
   readonly spent: number
+  /** On `usd`: `spent` counts a turn without an exact price at its highest one, so it is what the
+   *  limit was charged and not the cost. */
+  readonly highestPrice?: true
 }
 
-/** Measured spend past the reservation. The child stays done or down; unverifiable spend fails closed. */
+/** Measured spend past the reservation. The child stays done or down. */
 export interface BudgetViolation {
   /** Every overspent channel, in the order tokens, iterations, usd, then resources. Never empty. */
   readonly overspent: ReadonlyArray<BudgetOverspend>

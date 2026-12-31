@@ -8,6 +8,7 @@
 
 import type { SandboxInstance } from '@tangle-network/sandbox'
 import { ValidationError } from '../errors'
+import { highestTokenPrice } from '../pricing/router-prices'
 import { firstOf } from './supervise/cut-text'
 import { armDeadlineTimer } from './supervise/deadline'
 import { addResourceSpend } from './supervise/resources'
@@ -175,8 +176,45 @@ export function unmeteredSpend(ms: number): Spend {
   }
 }
 
-/** Dollars debited from a budget, including subscription turns at catalog rates. */
+type SubscriptionTurn = NonNullable<Spend['subscriptionTurns']>[number]
+
+const turnTokens = ({ tokens }: SubscriptionTurn): number => tokens.input + tokens.output
+
+/** What a dollar limit counts for one subscription receipt: its list price or, when that is open,
+ *  the highest price its reported tokens can have. Undefined without tokens or a priced model. */
+function turnLimitUsd(turn: SubscriptionTurn): number | undefined {
+  if (turn.usd !== undefined) return turn.usd
+  if (turnTokens(turn) === 0) return undefined
+  const { tokens } = turn
+  let highest = 0
+  for (const model of [turn.model, ...(turn.otherModels ?? [])]) {
+    const usd = highestTokenPrice(
+      {
+        model,
+        inputTokens: tokens.input,
+        outputTokens: tokens.output,
+        ...(tokens.cacheRead === undefined ? {} : { cacheReadTokens: tokens.cacheRead }),
+        ...(tokens.cacheWrite === undefined ? {} : { cacheWriteTokens: tokens.cacheWrite }),
+      },
+      { complete: tokens.tokensKnown !== false, split: hasCompleteCacheBreakdown(tokens) },
+    )
+    if (usd === undefined) return undefined
+    highest = Math.max(highest, usd)
+  }
+  return highest
+}
+
+/** Dollars a limit counts, subscription turns at catalog rates included. A turn without an exact
+ *  price counts at its highest one, so this can exceed the cost: a report uses `listedUsd`. */
 export function budgetUsd(spend: Spend): number {
+  return (spend.subscriptionTurns ?? []).reduce(
+    (sum, turn) => sum + (turnLimitUsd(turn) ?? 0),
+    spend.usd,
+  )
+}
+
+/** Dollars with an exact price: billed, estimated, or a subscription turn's list price. */
+export function listedUsd(spend: Spend): number {
   return (spend.subscriptionTurns ?? []).reduce((sum, turn) => sum + (turn.usd ?? 0), spend.usd)
 }
 
@@ -196,32 +234,87 @@ export function usdReported(spend: Spend): boolean {
   )
 }
 
-/** Whether a subscription turn did work that no dollar limit can count. A turn that failed without
- *  reporting its use is no such work: a subscription bills nothing for it, and closing the limit
- *  would turn one dropped connection into a dead run. Its receipt stays unpriced. */
-export function subscriptionTurnUncounted(
-  turn: NonNullable<Spend['subscriptionTurns']>[number],
-): boolean {
-  return turn.usd === undefined && turn.failed !== true
+/** Whether a dollar limit can count these subscription receipts. It can't when a finished turn
+ *  reported no tokens at all, or when a model that did has no price. A turn that failed without
+ *  reporting its use is neither: a subscription bills nothing for it, and closing the limit would
+ *  turn one dropped connection into a dead run. A receipt written before `unreported` existed does
+ *  not say whether its turn reported the rest, so any use beside it is taken as that. */
+export function subscriptionTurnsCounted(turns: readonly SubscriptionTurn[]): boolean {
+  const reported = turns.some((turn) => turnTokens(turn) > 0)
+  return turns.every((turn) => {
+    if (turn.usd !== undefined || turnTokens(turn) > 0) return turnLimitUsd(turn) !== undefined
+    if (turn.failed === true) return true
+    return turn.unreported === undefined ? reported : turn.unreported === 'rest'
+  })
 }
 
 /** The turns `total` adds over `prior`, an earlier reading of the same work. A turn that `prior`
- *  could only mark as failed is read again once `total` has its real receipt. */
+ *  could only mark as failed is read again once `total` has its real receipt. When `total` divides
+ *  the work otherwise, as a complete receipt after a broken stream does, only the tokens `prior`
+ *  lacked are added, as one receipt, so no token is charged twice and none is lost. */
 export function subscriptionTurnsSince(
-  total: NonNullable<Spend['subscriptionTurns']>,
+  total: readonly SubscriptionTurn[],
   prior: Spend['subscriptionTurns'] = [],
-): NonNullable<Spend['subscriptionTurns']> {
+): readonly SubscriptionTurn[] {
   let read = 0
-  for (const turn of prior) if (turn.failed !== true || total[read]?.failed === true) read += 1
-  return total.slice(read)
+  let appended = true
+  for (const turn of prior) {
+    const now = total[read]
+    if (turn.failed === true && now?.failed !== true) continue
+    if (now?.tokens.input !== turn.tokens.input || now.tokens.output !== turn.tokens.output)
+      appended = false
+    read += 1
+  }
+  if (appended) return total.slice(read)
+  if (!prior.some((turn) => turnTokens(turn) > 0)) return total
+  const silent = total.filter((turn) => turn.unreported === 'turn')
+  const tokens = unreportedTokens(foldTurnTokens(total), foldTurnTokens(prior))
+  const last = total.at(-1)
+  if (last === undefined || tokens.input + tokens.output === 0) return silent
+  const others = [...new Set(total.map((turn) => turn.model))].filter((id) => id !== last.model)
+  return [
+    {
+      model: last.model,
+      modelSource: last.modelSource,
+      catalogRevision: last.catalogRevision,
+      granularity: 'unsegmented-turn',
+      tokens,
+      ...(others.length === 0 ? {} : { otherModels: others }),
+    },
+    ...silent,
+  ]
 }
 
-/** Whether a dollar limit still holds after `spend`: no bill and no counted turn's price is
- *  missing. The total can be incomplete all the same (`budgetUsdKnown`). */
+function foldTurnTokens(turns: readonly SubscriptionTurn[]): LoopTokenUsage {
+  const sum = zeroTokenUsage()
+  for (const turn of turns) addTokenUsage(sum, turn.tokens)
+  return sum
+}
+
+/** `total` less `prior`. The cache split survives only when both sides had one that still fits. */
+function unreportedTokens(total: LoopTokenUsage, prior: LoopTokenUsage): LoopTokenUsage {
+  const less = (key: 'input' | 'output' | 'freshInput' | 'cacheRead' | 'cacheWrite'): number =>
+    (total[key] ?? 0) - (prior[key] ?? 0)
+  const tokens = {
+    input: Math.max(0, less('input')),
+    output: Math.max(0, less('output')),
+    ...(total.tokensKnown === false ? { tokensKnown: false } : {}),
+  }
+  const split = {
+    freshInput: less('freshInput'),
+    cacheRead: less('cacheRead'),
+    cacheWrite: less('cacheWrite'),
+  }
+  const whole = hasCompleteCacheBreakdown(total) && hasCompleteCacheBreakdown(prior)
+  return whole && Object.values(split).every((value) => value >= 0)
+    ? { ...tokens, ...split }
+    : { ...tokens, cacheBreakdownKnown: false }
+}
+
+/** Whether a dollar limit still holds after `spend`: no bill is missing and every subscription turn
+ *  can be counted. The total can be incomplete all the same (`budgetUsdKnown`). */
 export function usdLimitHolds(spend: Spend): boolean {
-  return (
-    spend.usdKnown !== false && !(spend.subscriptionTurns ?? []).some(subscriptionTurnUncounted)
-  )
+  return spend.usdKnown !== false && subscriptionTurnsCounted(spend.subscriptionTurns ?? [])
 }
 
 /** Copy a conserved spend without dropping a completeness marker or the catalog-priced part. */

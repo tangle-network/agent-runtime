@@ -10,7 +10,12 @@ export function budgetViolationOf(event: Extract<SpawnEvent, { kind: 'settled' |
     budgetViolation: Object.freeze({
       overspent: Object.freeze(
         event.budgetViolation.overspent.map((entry) =>
-          Object.freeze({ channel: entry.channel, reserved: entry.reserved, spent: entry.spent }),
+          Object.freeze({
+            channel: entry.channel,
+            reserved: entry.reserved,
+            spent: entry.spent,
+            ...(entry.highestPrice ? { highestPrice: true as const } : {}),
+          }),
         ),
       ),
     }),

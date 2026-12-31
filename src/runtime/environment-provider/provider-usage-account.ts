@@ -9,7 +9,7 @@ import {
   sandboxTerminalUsageField,
 } from '../sandbox-events'
 import {
-  failedTurnReceipt,
+  markedTurnReceipt,
   priceSubscriptionTurn,
   priceUnreceiptedWork,
 } from '../supervise/cost-estimate'
@@ -22,7 +22,8 @@ import {
   budgetUsd,
   cloneTokenUsage,
   promptCacheTokenClasses,
-  subscriptionTurnUncounted,
+  subscriptionTurnsCounted,
+  zeroSpend,
   zeroTokenUsage,
 } from '../util'
 import { sandboxEventFromEnvironmentEvent } from './provider-event-projection'
@@ -54,18 +55,22 @@ export class ProviderUsageAccount {
       !this.subscriptionTurns.length
     )
       return
-    const carried = this.args.carried ? budgetUsd(this.args.carried) : 0
-    const measured = this.subscriptionTurns.reduce((sum, row) => sum + (row.usd ?? 0), carried)
-    if (measured < maxUsd && !this.subscriptionTurns.some(subscriptionTurnUncounted)) return
+    const { subscriptionTurns } = this
+    const own = budgetUsd({ ...zeroSpend(), subscriptionTurns })
+    const spent = own + (this.args.carried ? budgetUsd(this.args.carried) : 0)
+    if (spent < maxUsd && subscriptionTurnsCounted(subscriptionTurns)) return
     this.stopRequested = true
     const stop = await this.args.scope.nativeControl.stopNativeExecution()
     if (!stop || (stop.effect !== 'cancelled' && stop.effect !== 'not_live'))
       throw new Error('subscription budget reached but the native stop was not confirmed')
   }
   private selectedModel?: string
+  private readonly earlierModels = new Set<string>()
   private servedModel: string | undefined
 
   selectModel(model: string): void {
+    const before = this.selectedModel ?? this.requestedModel()
+    if (before !== undefined) this.earlierModels.add(before)
     this.selectedModel = model
   }
 
@@ -163,6 +168,7 @@ export class ProviderUsageAccount {
       }
       if (!this.subscriptionTurns.some((turn) => turn.tokens.tokensKnown === false))
         yield this.creditSubscription({ input: 0, output: 0, tokensKnown: false })
+      else yield* this.settleSilentTurn()
       return
     }
     if (
@@ -184,6 +190,27 @@ export class ProviderUsageAccount {
 
   private *settleEmptyTail(): Iterable<UsageEvent> {
     if (this.emptyTail) yield this.creditSubscription({ input: 0, output: 0, tokensKnown: false })
+    else yield* this.settleSilentTurn()
+  }
+
+  /** Receipts without use arrived during the turn, and it ended with nothing else: say so once. */
+  private *settleSilentTurn(): Iterable<UsageEvent> {
+    const { subscriptionTurns } = this
+    if (subscriptionTurns.length === 0 || this.reportedSubscriptionUse()) return
+    if (subscriptionTurns.some((turn) => turn.failed || turn.unreported === 'turn')) return
+    yield this.creditSubscription({ input: 0, output: 0, tokensKnown: false })
+  }
+
+  private reportedSubscriptionUse(): boolean {
+    return this.subscriptionTurns.some(({ tokens }) => tokens.input > 0 || tokens.output > 0)
+  }
+
+  private requestedModel(): string | undefined {
+    return (
+      this.turnModel ??
+      concreteProfileModel(this.args.createProfile) ??
+      concreteProfileModel(this.args.profile)
+    )
   }
 
   private creditSubscription(
@@ -194,12 +221,7 @@ export class ProviderUsageAccount {
   ): UsageEvent {
     const observed =
       requestModel ?? (this.selectedModel === undefined ? this.servedModel : undefined)
-    const model =
-      observed ??
-      this.selectedModel ??
-      this.turnModel ??
-      concreteProfileModel(this.args.createProfile) ??
-      concreteProfileModel(this.args.profile)
+    const model = observed ?? this.selectedModel ?? this.requestedModel()
     if (!model) throw new Error('admitted subscription turn has no model')
     const priced = priceSubscriptionTurn(
       model,
@@ -209,11 +231,18 @@ export class ProviderUsageAccount {
       request ? 'request' : 'unsegmented-turn',
     )
     // A cumulative/unnamed receipt can span the model boundary. Preserve its tokens without
-    // assigning the whole turn the selected model's catalog price.
+    // assigning the whole turn the selected model's catalog price. A dollar limit counts the
+    // dearest of the models.
     const { usd: _usd, ...unpriced } = priced
+    const otherModels = [...this.earlierModels].filter((earlier) => earlier !== model)
     const valued =
-      this.selectedModel !== undefined && requestModel === undefined ? unpriced : priced
-    const receipt = this.turnFailed ? failedTurnReceipt(valued) : valued
+      this.selectedModel !== undefined && requestModel === undefined
+        ? { ...unpriced, ...(otherModels.length === 0 ? {} : { otherModels }) }
+        : priced
+    const receipt = markedTurnReceipt(valued, {
+      failed: this.turnFailed,
+      reported: !this.finalized || this.reportedSubscriptionUse(),
+    })
     recordSubscriptionUsage(`${this.args.executionId}:${this.subscriptionTurns.length}`, receipt)
     this.subscriptionTurns.push(receipt)
     return { kind: 'subscription-turn', receipt }

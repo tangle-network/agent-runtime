@@ -392,9 +392,17 @@ export function meterRuntimeOwnedProviderAttempt(
   spend: Spend,
   providerModel: ProviderModelExecutionEvidence,
   detail?: Record<string, unknown>,
+  options?: { readonly alreadySpent?: boolean },
 ): Promise<void> {
   // Work already dispatched before abort still needs its durable meter.
-  return scopeOwnerMeter(scope).record(spend, detail, providerModel, false, true)
+  return scopeOwnerMeter(scope).record(
+    spend,
+    detail,
+    providerModel,
+    false,
+    true,
+    options?.alreadySpent === true,
+  )
 }
 
 /**
@@ -450,8 +458,8 @@ export function readScopeOwnerDriverHistory(scope: Scope<unknown>): Promise<Driv
 
 /**
  * @internal Meter Runtime-owned accounting that does not represent provider execution.
- * `alreadySpent` marks work that finished with no caller left to refuse it: under a dollar cap its
- * unknown dollars close dollar admission instead of being refused (`BudgetPool.observe`).
+ * `alreadySpent` marks work that finished, here and above: under a dollar cap its unknown dollars
+ * close the limit instead of being refused (`BudgetPool.observe`), so the work keeps its result.
  */
 export function meterRuntimeOwnedAccounting(
   scope: Scope<unknown>,

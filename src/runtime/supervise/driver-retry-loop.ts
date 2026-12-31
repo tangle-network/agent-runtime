@@ -108,14 +108,16 @@ function abortStop(signal: AbortSignal): 'deadline' | 'aborted' {
 /** A reservation can return at most its face value. When even a full refund
  *  leaves no room, waiting for settlement cannot buy another drive. */
 function budgetCannotRefill(budget: DriverBudgetReadout): boolean {
+  if (budget.usdStop !== undefined) return true
   if (budget.tokensCapped !== false && unspentTokens(budget) <= 0) return true
   const resources = Object.values(budget.resources ?? {})
   return resources.some((r) => !r.known || r.remaining + r.reserved <= 0)
 }
 
 /** The cause an admission or continuation refusal carries: it has no failure of its own. */
-function admissionError(stop: DriverAttemptStop): ValidationError {
-  return new ValidationError(`driver admission: ${stop}`)
+function admissionError(stop: DriverAttemptStop, budget?: DriverBudgetReadout): ValidationError {
+  const limit = stop === 'budget-exhausted' ? budget?.usdStop : undefined
+  return new ValidationError(`driver admission: ${stop}${limit === undefined ? '' : ` (${limit})`}`)
 }
 
 function contractOf(mark: DriverProgressMark): DriverContractState {
@@ -356,10 +358,12 @@ export class DriverRetryLoop {
 
   private async emit(record: DriverAttemptRecord): Promise<void> {
     const entered = this.reentry === undefined ? {} : { reentry: this.reentry.reason }
+    const limit = record.stop === undefined ? undefined : this.run.budget().usdStop
     const stamped = {
       ...record,
       ...entered,
       ...(this.beforeModelEvent ? { beforeModelEvent: true as const } : {}),
+      ...(limit === undefined ? {} : { dollarLimit: limit }),
     }
     this.attempts.push(stamped)
     await this.run.onAttempt?.(stamped)
@@ -380,7 +384,7 @@ export class DriverRetryLoop {
     // A completed-but-unmet invocation remains completed; its finalizer owns acceptance.
     if (this.attempts.length > 0) return 'refused'
     throw new DriverAttemptsExhaustedError(
-      run.signal.aborted ? run.signal.reason : admissionError(admissionStop),
+      run.signal.aborted ? run.signal.reason : admissionError(admissionStop, run.budget()),
       this.attempts,
       admissionStop,
     )
@@ -1159,11 +1163,14 @@ export class DriverRetryLoop {
     ) {
       return { reentered: false, progress: beforeWait }
     }
-    const stop = budgetStop(run.budget(), this.limits.now())
+    const budget = run.budget()
+    const stop = budgetStop(budget, this.limits.now())
     // A spent pool goes straight to the opted-in root's continuation decision. It can
     // pause for a refund or finish. Falling through to a worker wake would wait until
-    // the deadline when no refund could ever pay for another turn.
-    if (stop === 'deadline' || (stop !== undefined && run.stopPause !== undefined))
+    // the deadline when no refund could ever pay for another turn. A closed dollar limit is
+    // never refunded: there the running workers finish first, and then the root settles.
+    const pauses = run.stopPause !== undefined && budget.usdStop === undefined
+    if (stop === 'deadline' || (stop !== undefined && pauses))
       return { reentered: false, progress: beforeWait }
     const woken = await wait.wake(attempt + 1)
     const afterWait = run.progress()
