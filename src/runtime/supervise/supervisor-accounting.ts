@@ -11,6 +11,7 @@ import { assertValidSpend } from './spend-validation'
 import type { SpawnedEvent } from './supervisor-root-contract'
 import type {
   FleetYield,
+  LeftoverSecret,
   NodeId,
   NodeSnapshot,
   SpawnEvent,
@@ -47,6 +48,7 @@ export async function terminalAccounting(
   driverInference: Spend
   spentSplit: { root: Spend; children: Spend }
   gaps: SpendGap[]
+  secretsLeft: LeftoverSecret[]
   providerModel: import('./types').ProviderModelExecutionEvidence
   fleetYield: FleetYield
 }> {
@@ -112,9 +114,22 @@ export async function terminalAccounting(
       children: { ...unreportedSpend(spentTotal, owner ?? zeroSpend()), ms: summed.ms },
     },
     gaps,
+    secretsLeft: leftoverSecrets(forest),
     providerModel,
     fleetYield,
   }
+}
+
+/** The secrets no manager's end could delete, less those that a later drive took over again. */
+function leftoverSecrets({ events }: SpawnForest): LeftoverSecret[] {
+  let left: LeftoverSecret[] = []
+  for (const { event } of events) {
+    if (event.kind === 'driver-attempt') left = left.filter(({ id }) => id !== event.id)
+    if (event.kind !== 'secret-left') continue
+    const { id, provider, name, detail } = event
+    left.push({ id, provider, name, detail })
+  }
+  return left
 }
 
 /** `spent` is a subtree; `ownSpent` drops the direct children's, so its sum counts each node once

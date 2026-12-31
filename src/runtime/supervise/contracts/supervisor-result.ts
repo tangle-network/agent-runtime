@@ -3,7 +3,7 @@ import type { RuntimeFailureCause } from '../../failure-cause'
 import type { HarnessTranscriptEvidence } from '../../harness-transcript'
 import type { SettledUsage } from '../settled-usage'
 import type { Spend, SpendGap } from './accounting'
-import type { UnconfirmedTeardown } from './agent-scope'
+import type { LeftoverSecret, UnconfirmedTeardown } from './agent-scope'
 import type { AgentExecutionRef } from './execution-identity'
 import type { TreeView } from './node-lifecycle'
 
@@ -98,6 +98,7 @@ export type SupervisedResult<Out> =
       readonly execution?: AgentExecutionRef
       readonly providerModel?: ProviderModelExecutionEvidence
       teardownUnconfirmed?: ReadonlyArray<UnconfirmedTeardown>
+      secretsLeft?: ReadonlyArray<LeftoverSecret>
       spendGaps?: ReadonlyArray<SpendGap>
       fleetYield: FleetYield
       /** The root's own spend and its descendants', each node once; they sum to `spentTotal`. */
@@ -117,6 +118,7 @@ export type SupervisedResult<Out> =
       readonly execution?: AgentExecutionRef
       readonly providerModel?: ProviderModelExecutionEvidence
       teardownUnconfirmed?: ReadonlyArray<UnconfirmedTeardown>
+      secretsLeft?: ReadonlyArray<LeftoverSecret>
       leakedReservations?: ReadonlyArray<import('../budget').LeakedReservation>
       spendGaps?: ReadonlyArray<SpendGap>
       fleetYield: FleetYield
@@ -160,6 +162,7 @@ export type SupervisedResult<Out> =
       readonly execution?: AgentExecutionRef
       readonly providerModel?: ProviderModelExecutionEvidence
       teardownUnconfirmed?: ReadonlyArray<UnconfirmedTeardown>
+      secretsLeft?: ReadonlyArray<LeftoverSecret>
       leakedReservations?: ReadonlyArray<import('../budget').LeakedReservation>
       spendGaps?: ReadonlyArray<SpendGap>
       fleetYield: FleetYield

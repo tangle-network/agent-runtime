@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   type AgentProfile,
   type AgentProfileMcpServer,
@@ -8,9 +9,10 @@ import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/e
 import { ValidationError } from '../../errors'
 import type { WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
 import { COORDINATION_CLIENT_TOOL_TIMEOUT_MS } from '../../mcp/tools/coordination-request-context'
+import { runWithin } from '../../mcp/tools/coordination-tool-timeout'
 import { EarlierCredentialHeldError } from './coordination-credentials'
 import type { CoordinationMcpHandle } from './coordination-mcp'
-import { errorHttpStatus, refusedOutright } from './error-message'
+import { errMessage, errorHttpStatus, refusedOutright } from './error-message'
 import type { ExecutorConfig } from './runtime'
 import type { DriverSessionState } from './supervise-driver-session'
 
@@ -127,6 +129,35 @@ export async function storeCoordinationSecret(
       throw new AggregateError([cause, cleanup], 'coordination binding and cleanup failed')
     })
     throw cause
+  }
+}
+
+/** How long the end of a manager waits for the store to delete its secret. */
+const SECRET_DELETE_MS = 5_000
+
+/**
+ * Delete a manager's secret at its end. Its value opens nothing once the manager's coordinator is
+ * closed, so an unanswered delete is tried again only briefly, and never at the cost of the answer
+ * the manager gave: at most half of what is left before `deadlineAtMs`. Returns why the secret may
+ * still be stored.
+ */
+export async function deleteCoordinationSecret(
+  release: () => Promise<unknown>,
+  deadlineAtMs: number | undefined,
+): Promise<string | undefined> {
+  const left = (deadlineAtMs ?? Number.POSITIVE_INFINITY) - Date.now()
+  const until = Date.now() + (left > 0 ? Math.min(SECRET_DELETE_MS, left / 2) : SECRET_DELETE_MS)
+  let detail = 'the store did not answer in time'
+  for (let pause = 250; ; pause *= 2) {
+    try {
+      await runWithin(release(), Math.max(1, until - Date.now()), detail)
+      return undefined
+    } catch (error) {
+      detail = errMessage(error)
+      const final = error instanceof ValidationError || refusedOutright(error)
+      if (final || Date.now() + pause >= until) return detail
+    }
+    await delay(pause)
   }
 }
 

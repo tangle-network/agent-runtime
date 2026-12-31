@@ -457,6 +457,8 @@ const api = createServer(async (request, response) => {
     }
     if (path.startsWith('/v1/secrets/') && request.method === 'DELETE') {
       deleteCalls++
+      if (mode === 'delete-unavailable')
+        return answer(response, 503, { code: 'UNAVAILABLE', message: 'fixture store restarts' })
       if (mode === 'delete-refused')
         return answer(response, 403, { code: 'FORBIDDEN', message: 'fixture refuses revocation' })
       const name = decodeURIComponent(path.slice('/v1/secrets/'.length))
@@ -810,6 +812,8 @@ try {
       resultKind,
       resultReason,
       stopReason,
+      secretsLeft,
+      resultNamesNoValue,
       failureText
     try {
       for (let run = 0; run < (mode === 'namespace' ? 2 : 1); run++) {
@@ -877,6 +881,10 @@ try {
         resultKind = result.kind
         resultReason = result.reason
         stopReason = result.continuation?.stopReason
+        secretsLeft = result.secretsLeft
+        resultNamesNoValue = [...secretValues].every(
+          (value) => !JSON.stringify(result).includes(value),
+        )
         failureText = safeFailure(result.error?.message)
         settled = result.kind === 'winner' && result.out?.custody === 'complete'
         rejected = result.kind === 'no-winner' && result.reason === 'driver-failed'
@@ -938,6 +946,8 @@ try {
         resultKind,
         resultReason,
         stopReason,
+        secretsLeft,
+        resultNamesNoValue,
         failureText,
         protocolFailures,
         mcpAccepted,
