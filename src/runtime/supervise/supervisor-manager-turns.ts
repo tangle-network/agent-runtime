@@ -13,6 +13,7 @@ import {
   type DriverContinuationRecord,
   summarizeDriverAttempts,
 } from './driver-attempt-evidence'
+import { unattachedWorkerLines } from './driver-prompt-context'
 import {
   type DriverProgressMark,
   type DriverReentry,
@@ -25,7 +26,7 @@ import { bestDelivered, runFinalizer, runTree } from './finalizer'
 import type { InboxLease } from './inbox'
 import { isLiveNodeStatus } from './node-status'
 import { relayParkedMessages } from './parked-messages'
-import { composeReentryTask, type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
+import { managerReentryTask, type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
 import { verifyScopeContextHandoff } from './retained-owner-context-handoff'
 import { giveBackScopeRetainedOwnerEnvironment } from './retained-owner-seat-switch'
 import {
@@ -520,15 +521,18 @@ async function driveManagerTurn(
     turn.current === undefined
       ? undefined
       : (continuity: ReentryContinuity) =>
-          composeReentryTask({
-            originalTask: task,
-            tools: runtimeToolNames,
-            ...(describe === undefined ? {} : { contract: describe }),
-            reentry: turn.current!,
-            continuity: session === 'fresh' ? { ...continuity, session: 'new' } : continuity,
-            state: controls.reentryState(),
-            attempt,
-          })
+          managerReentryTask(
+            {
+              originalTask: task,
+              tools: runtimeToolNames,
+              ...(describe === undefined ? {} : { contract: describe }),
+              reentry: turn.current!,
+              continuity: session === 'fresh' ? { ...continuity, session: 'new' } : continuity,
+              state: controls.reentryState(),
+              attempt,
+            },
+            scope.resume && unattachedWorkerLines(scope.resume),
+          )
   const carried = state.nextTurnInbox.take()
   const carriedText =
     carried.messages.length === 0 ? undefined : state.nextTurnInbox.fold(carried.messages)

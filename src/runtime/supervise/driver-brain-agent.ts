@@ -248,7 +248,7 @@ function driverInitialMessages(
     // re-armed waits, carried-over questions/findings and spend already paid, so the brain
     // continues from unresolved work instead of re-planning (and re-paying).
     ...(scope.resume
-      ? [{ role: 'user', content: resumeBrief(scope.resume, scope.view, opts.priorCoordination) }]
+      ? [{ role: 'user', content: resumeBrief(scope.resume, opts.priorCoordination) }]
       : hasPriorCoordination(opts.priorCoordination)
         ? [
             {

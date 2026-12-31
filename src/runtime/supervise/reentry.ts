@@ -34,6 +34,14 @@ export interface ReentryTaskInput {
 
 /** The task a re-entered driver receives: what changed, why it re-entered, and its objective. */
 export function composeReentryTask(input: ReentryTaskInput): string {
+  return managerReentryTask(input)
+}
+
+/** @internal The same task. `unattached` names what an earlier process left unsettled. */
+export function managerReentryTask(
+  input: ReentryTaskInput,
+  unattached: ReadonlyArray<string> = [],
+): string {
   const { reentry, continuity, state } = input
   const transition = reentry.reason === 'driver-failure' ? reentry.contextTransition : undefined
   if (reentry.reason === 'unmet-contract' && continuity.session === 'continued') {
@@ -72,6 +80,7 @@ export function composeReentryTask(input: ReentryTaskInput): string {
     '## Run state, from the coordinator',
     '',
     ...stateLines(state, true, input.tools),
+    ...unattached,
     ...(transition === undefined
       ? []
       : ['', '## Where your previous conversation left off', '', transition.lastTurn]),
@@ -138,17 +147,17 @@ function barrenLines(reentry: Extract<DriverReentry, { reason: 'unmet-contract' 
 
 function restartLine(reentry: Extract<DriverReentry, { reason: 'run-reentered' }>): string {
   const replaced = new Set(reentry.replaced)
-  const gone = reentry.live.filter((id) => !replaced.has(id))
+  const unattached = reentry.live.filter((id) => !replaced.has(id))
   return [
     'The process supervising this run stopped before the run ended, and a new process took it over; the run itself is intact.',
     reentry.live.length === 0
       ? 'None of your workers was running when it stopped.'
       : `Workers that were running when it stopped: ${reentry.live.join(', ')}.`,
     ...(reentry.replaced.length === 0 ? [] : [`Running again: ${reentry.replaced.join(', ')}.`]),
-    ...(gone.length === 0
+    ...(unattached.length === 0
       ? []
       : [
-          `Gone, and they will not report: ${gone.join(', ')}. Their unfinished work is lost; spawn a replacement for any you still need.`,
+          `Not attached again, and they will not report: ${unattached.join(', ')}. One that ran outside the stopped process may still run.`,
         ]),
   ].join(' ')
 }

@@ -174,9 +174,9 @@ it('starts the resumed parent while its original child awaits parent coordinatio
             },
           })
           await promptDriver.act('continue', scope)
-          expect(resumedMessages).toContain('Recovered keys are attached to this scope')
+          expect(resumedMessages).toContain('Recovered workers are attached to this scope')
           expect(resumedMessages).toContain('child → root:s0')
-          expect(resumedMessages).not.toContain('Keys IN DOUBT')
+          expect(resumedMessages).not.toContain('Workers IN DOUBT')
           releaseChild()
           const settled = await scope.next()
           expect(settled?.handle.id).toBe('root:s0')
