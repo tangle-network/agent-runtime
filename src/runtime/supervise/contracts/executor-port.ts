@@ -53,6 +53,13 @@ export interface Executor<Out> {
     signal: AbortSignal,
   ): Promise<ExecutorResult<Out>> | AsyncIterable<UsageEvent>
   /**
+   * Whether the execution {@link recover} would reattach already ended by itself, so its result can
+   * be read without letting it run on. False while it runs and once it was stopped. Rejects when the
+   * provider cannot say. It reads only, and never starts, steers or stops anything. A deadline asks
+   * it before it stops a recovered child; an executor that omits it is stopped at the deadline.
+   */
+  executionEnded?(signal: AbortSignal): Promise<boolean>
+  /**
    * Optional inbox: receive an out-of-band message from the driver mid-run (the `send`/`steer_agent`
    * verb). A streaming executor drains pending messages between turns and folds them into the next
    * step (a steer / interrupt / resume). A one-shot executor that can't be steered mid-flight omits

@@ -13,13 +13,8 @@ import { bindRuntimeLimits } from '../runtime-limits'
 import { addSpend, unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import { type DeliverableSpec, gateFactoryOnDeliverable } from './completion-gate'
-import { isCredentialRefusal } from './credential-refusal'
 import { armAcceptedResultGrace, lastReportedActivityAt } from './deadline'
-import {
-  classifyDriverFailure,
-  DriverAttemptsExhaustedError,
-  moneyRefusal,
-} from './driver-attempt-evidence'
+import { driverWorkInDoubt } from './driver-in-doubt'
 import { executableAgentSpecSnapshot } from './executable-spec'
 import {
   attestRuntimeOwnedDeferredExecutor,
@@ -426,38 +421,11 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
         } catch {
           // A missing tree or a malformed ledger must not mask the original error.
         }
-        const settledIds = new Set(
-          events
-            ?.filter((event) => event.kind === 'settled' || event.kind === 'cancelled')
-            .map((event) => event.id),
-        )
-        const terminalAdmissionRefusal = isTerminalAdmissionRefusal(err)
-        const turns = events?.filter(
-          (event) =>
-            event.id === seam.nodeId &&
-            (event.kind === 'execution-admitted' || event.kind === 'execution-result'),
-        )
-        const last = turns?.at(-1)
-        const inDoubt =
-          last?.kind === 'execution-result' && last.outcome?.success === false
-            ? events?.filter((event) => !turns?.includes(event))
-            : events
         if (
           driver.resultAccepted?.() === true ||
           spec.acceptedSubmission?.() === true ||
-          inDoubt?.some(
-            (event) =>
-              (event.kind === 'execution-admitted' &&
-                (event.admission.phase === 'dispatched' ||
-                  (event.id === seam.nodeId &&
-                    (event.admission.phase !== 'intent' || !terminalAdmissionRefusal)))) ||
-              event.kind === 'execution-result' ||
-              (event.kind === 'spawned' && event.parent !== undefined && !settledIds.has(event.id)),
-          )
+          driverWorkInDoubt(events ?? [], seam.nodeId, err)
         ) {
-          // Intent alone does not keep a definitive admission refusal pending, nor does a last own
-          // turn that committed a failed result (institutional-compiler-20261031c:s9). Any other
-          // admission, accepted output, or unfinished child still needs its original recovery.
           throw new RetainedExecutionPendingError(err, 'nested-recovery')
         }
         if (cleanupError !== undefined) throw cleanupError
@@ -570,29 +538,6 @@ function checkedDriverExecutor(
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────
-
-/** Positive pre-dispatch refusal evidence, or a same-failure streak that ended the retry loop; a
- *  missing dispatch record proves nothing by itself. */
-function isTerminalAdmissionRefusal(error: unknown): boolean {
-  if (
-    error instanceof DriverAttemptsExhaustedError &&
-    (error.stop === 'repeated-failure' ||
-      (error.stop === 'budget-exhausted' && moneyRefusal(error.cause) !== undefined))
-  )
-    return true
-  // The manager retry owner wraps its final failure once; no other wrapper establishes admission.
-  const failure =
-    error instanceof DriverAttemptsExhaustedError && error.stop === 'terminal-error'
-      ? error.cause
-      : error
-  return (
-    (isCredentialRefusal(failure) ||
-      (failure instanceof RetainedExecutionPendingError &&
-        failure.phase === 'admission' &&
-        failure.pendingCause === 'request-rejected')) &&
-    classifyDriverFailure(failure) === 'terminal'
-  )
-}
 
 async function closeNestedScope(scope: Scope<unknown>): Promise<void> {
   closeScopeAdmission(scope)

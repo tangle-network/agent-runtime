@@ -7,6 +7,7 @@ import type { RunCancellationReason } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { DeadlineCheckIn, TeardownAnswer } from './deadline'
+import type { FinishedReadBack } from './finished-read-back'
 import type { JudgeWorker, WorkJudgement } from './judgement'
 import type { LiveMachineWait } from './machine-wait'
 import type { ExecutorProgress } from './progress'
@@ -93,6 +94,9 @@ export interface ScopeArgs {
   readonly judgeWorker?: JudgeWorker
   /** Abort signal for this scope; an abort cascades into every live child's executor. */
   readonly signal: AbortSignal
+  /** Aborts when someone cancels the run, also after a deadline has aborted `signal`. Nested scopes
+   *  inherit it. */
+  readonly runCancelled?: AbortSignal
   /** Injected clock — keeps the journal `at` timestamp deterministic in tests. */
   readonly now?: () => number
   /** Lifecycle stream sink. `spawn` emits `agent.spawn`, `next` emits `agent.child` — the
@@ -186,6 +190,8 @@ export interface ChildAdmission {
   gate?: 'budget' | 'slot' | 'seat'
   /** ISO 8601 reopen time for a `seat` gate, when the seat chain declares one. */
   resumeAt?: string
+  /** How a deadline treats a recovered worker the provider may have finished. */
+  readBack?: FinishedReadBack
   /** Re-arm the parent's deadline timer (and its hand-in) at a later `deadlineAtMs`. */
   rearmDeadline?: (deadlineAtMs: number) => void
 }

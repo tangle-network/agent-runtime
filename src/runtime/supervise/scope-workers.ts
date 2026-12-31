@@ -2,12 +2,7 @@ import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { usdReported } from '../util'
 import { RunCancellationReason } from './abortable'
-import {
-  CHILD_DEADLINE_REASON,
-  checkInIdleMs,
-  DEADLINE_CHECK_IN_MESSAGE,
-  deadlineHandInMessage,
-} from './deadline'
+import { checkInIdleMs, DEADLINE_CHECK_IN_MESSAGE, deadlineHandInMessage } from './deadline'
 import { machineWaitOf } from './machine-wait'
 import { isLiveNodeStatus, isTerminalNodeStatus } from './node-status'
 import {
@@ -54,21 +49,22 @@ export class ScopeWorkers {
    */
   readonly checkInAtTimeBox = (
     nodeId: NodeId,
-    controller: AbortController,
+    signal: AbortSignal,
+    stop: () => void,
   ): (() => void) | undefined => {
     const idleMs = checkInIdleMs(this.args.deadlineCheckIn)
-    if (idleMs === undefined || controller.signal.aborted) return undefined
+    if (idleMs === undefined || signal.aborted) return undefined
     if (!this.send(nodeId, { steer: DEADLINE_CHECK_IN_MESSAGE, interrupt: false })) return undefined
     const watch = setInterval(
       () => {
         const read = this.progress(nodeId, { stallAfterMs: idleMs })
-        if (read === undefined || !read.live || controller.signal.aborted) {
+        if (read === undefined || !read.live || signal.aborted) {
           clearInterval(watch)
           return
         }
         if (read.stalled) {
           clearInterval(watch)
-          controller.abort(CHILD_DEADLINE_REASON)
+          stop()
         }
       },
       Math.min(idleMs, 60_000),

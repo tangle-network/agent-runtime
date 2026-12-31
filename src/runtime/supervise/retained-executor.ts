@@ -12,6 +12,7 @@ import type {
   RetainedRunEnvironmentAdmission,
 } from '../retained-run-types'
 import { isCredentialRefusal } from './credential-refusal'
+import { firstOf } from './cut-text'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
 import { evidenceSnapshot } from './snapshot'
@@ -321,6 +322,33 @@ export function partialProvisionIdentity(
   )
     return undefined
   return { allocationId, idempotencyKey }
+}
+
+/** The refusal that spent a create key, as the journal holds it. */
+export interface SpentKeyRefusal {
+  readonly code: string
+  readonly status: number
+  readonly error: string
+}
+
+/** The recordable form of the refusal in `error`'s cause chain that spent its create key. */
+export function spentKeyRefusalOf(error: unknown): SpentKeyRefusal | undefined {
+  const refusal = causeChain(error).find(
+    (link) => isSpentCreateKeyRefusal(link) || isPartialProvision(link),
+  )
+  const code = refusal && readString(refusal, 'code')
+  const status = refusal && (readNumber(refusal, 'status') ?? readNumber(refusal, 'statusCode'))
+  if (code === undefined || status === undefined) return undefined
+  const message = refusal instanceof Error ? errorProperty(refusal, 'message') : undefined
+  return { code, status, error: firstOf(message ?? code, 2_048) }
+}
+
+/** The failure a recorded refusal stands for. A later process classifies it as the first one did:
+ *  the platform's, refused before it ran, with its key spent. */
+export function recordedSpentKeyFailure(refusal: SpentKeyRefusal): RetainedExecutionPendingError {
+  const { code, status, error } = refusal
+  const cause = Object.assign(new Error(error), { code, status })
+  return new RetainedExecutionPendingError(cause, 'admission')
 }
 
 /** True for an error that is itself a provisioning refusal (see above): the box cannot take this
