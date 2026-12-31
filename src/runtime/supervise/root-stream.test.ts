@@ -3,12 +3,14 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createSandboxToolPartState, sandboxProgressEvents } from '../sandbox-executor-output'
 import {
   createRootStreamSink,
   ROOT_STREAM_FILE,
   readRootStream,
   readRootStreamReceipt,
 } from './root-stream'
+import { rootStreamToolSpans } from './run-traces'
 
 describe('root stream sink', () => {
   let dir: string
@@ -63,6 +65,36 @@ describe('root stream sink', () => {
     expect(bytes).not.toContain('"seq":99')
     expect(receipt).toEqual(await readRootStreamReceipt(dir))
     expect(receipt?.events).toBe(4)
+  })
+
+  it('shows a call that ran across a restart once, and leaves a call that was cut without an outcome', async () => {
+    const part = (callID: string, state: object) => ({
+      type: 'message.part.updated',
+      data: { part: { id: callID, type: 'tool', tool: 'bash', callID, state } },
+    })
+    const input = { command: 'make' }
+    const running = (callID: string) => part(callID, { status: 'running', input })
+    /** One process that reads a worker's turn, from its provider's frames to the stream file. */
+    const read = async (recovers: boolean, frames: ReturnType<typeof part>[]) => {
+      const sink = createRootStreamSink(dir, now, ROOT_STREAM_FILE, { continueAttempts: true })
+      await sink.beginAttempt({ recovers })
+      const state = createSandboxToolPartState()
+      for (const frame of frames)
+        for (const event of sandboxProgressEvents(frame, state)) sink.append(event)
+      await sink.close()
+    }
+    // A Sandbox whose sidecar restarts names the running call a second time.
+    await read(false, [running('call-1'), running('call-1')])
+    const completed = part('call-1', { status: 'completed', input, output: 'built' })
+    await read(true, [running('call-1'), completed])
+    // The next turn is stopped while its tool runs, so nothing says how that call ended.
+    await read(false, [running('call-2')])
+
+    const spans = rootStreamToolSpans((await readRootStream(dir)) ?? [], 'worker')
+    expect(spans.map(({ args, result, status }) => [args, result, status])).toEqual([
+      [input, 'built', 'ok'],
+      [input, undefined, undefined],
+    ])
   })
 
   it('records a line JSON cannot encode as dropped instead of failing the turn', async () => {
