@@ -33,6 +33,7 @@ import {
   observedModelHasSnapshot,
   promptHandle,
   replaySpawnTree,
+  runGraph,
   type SpawnEvent,
   serveCoordinationMcp,
   workerFromBackend,
@@ -41,6 +42,7 @@ import { supervisedTreeModelForDispatch } from '../../src/runtime/loop-dispatch'
 import { mergeObservedModelIdentity } from '../../src/runtime/model-identity'
 import { bridgeUpstreamError } from '../../src/runtime/supervise/bridge-protocol'
 import { testContinuation } from '../helpers/continuation'
+import { finalJsonCases } from './fixtures/final-json-cases'
 
 // The qualifier supplies the PUBLIC entry of an installed, exact qualified cli-bridge artifact.
 // Without it these are explicitly skipped paired proofs, never evidence of native qualification.
@@ -759,6 +761,53 @@ describe.skipIf(!bridgeEntry)(
       }
     }, 60000)
 
+    // Bridge settles its own path and Runtime settles the provider path, each with its own copy of
+    // one rule. The same native messages through both hold the copies together.
+    it('settles one final message the same way on the Bridge and the provider path', async () => {
+      const fixture = await paired('ordinary')
+      try {
+        const provider = createCliBridgeProvider({
+          baseUrl: fixture.backend.bridgeUrl,
+          bearerToken: fixture.backend.bridgeBearer,
+          defaultModel: 'claude-code/anthropic/protocol-fixture-model',
+        })
+        const backends = {
+          bridge: fixture.backend,
+          provider: {
+            backend: 'provider' as const,
+            provider,
+            outputFormat: 'json' as const,
+            defaults: { workspace: { cwd: { base: 'host' as const, path: fixture.directory } } },
+          },
+        }
+        for (const [index, [rule, message, settles]] of finalJsonCases.entries()) {
+          await writeFile(
+            join(fixture.directory, 'native-case.json'),
+            JSON.stringify({ kind: 'ordinary', result: message }),
+          )
+          const settled = await Promise.all(
+            Object.entries(backends).map(async ([path, backend]) => {
+              const runId = `final-json-${index}-${path}`
+              const { result } = await runGraph(graph, {
+                backend,
+                runId,
+                runDir: join(fixture.directory, runId),
+                perWorker: { maxIterations: 2, maxTokens: 1000 },
+                driverRetry: { enabled: false },
+              })
+              return result.kind === 'winner'
+                ? (result.out as Record<string, unknown>)['native-worker']
+                : undefined
+            }),
+          )
+          // `response_format: json_object` names an object, so the Bridge refuses a list.
+          expect(settled, rule).toEqual([Array.isArray(settles) ? undefined : settles, settles])
+        }
+      } finally {
+        await fixture.close()
+      }
+    }, 240_000)
+
     it('does not promote a worker-authored failure field into Runtime authority', async () => {
       const fixture = await paired('success')
       try {
@@ -983,6 +1032,12 @@ it('exposes fixed identities without a new public snapshot kind and rejects a mo
   expect(canonicalObservedModelParts('openai/-2024-08-06')).toBeUndefined()
 })
 
+/** One attempt whose stream named the model that served it. */
+const reportedBy = (model: string) => ({
+  observations: [model],
+  providerReportedModels: [model],
+})
+
 describe.skipIf(!bridgeEntry)(
   'provider served-model evidence through an installed real Bridge server',
   () => {
@@ -1066,7 +1121,7 @@ describe.skipIf(!bridgeEntry)(
           if (verdict === 'known') {
             expect(leaf.providerModel).toEqual({
               status: 'known',
-              attempts: [{ observations: [served] }],
+              attempts: [reportedBy(served!)],
               models: [served],
             })
             expect(aggregate).toMatchObject({ status: 'known', models: [served] })
@@ -1174,7 +1229,7 @@ describe.skipIf(!bridgeEntry)(
           expect(children?.map((event) => event.providerModel)).toEqual(
             models.map((model) => ({
               status: 'known',
-              attempts: [{ observations: [model] }],
+              attempts: [reportedBy(model)],
               models: [model],
             })),
           )
@@ -1184,7 +1239,7 @@ describe.skipIf(!bridgeEntry)(
           expect(aggregate).toEqual({
             status: verdict === 'known' ? 'known' : 'unknown',
             ...(verdict === 'conflict' ? { reason: 'provider-model-conflict' } : {}),
-            attempts: models.map((model) => ({ observations: [model] })),
+            attempts: models.map(reportedBy),
             models,
           })
           expect(
@@ -1204,7 +1259,7 @@ describe.skipIf(!bridgeEntry)(
             attempts: children?.map(({ id }, index) => ({
               treeRoot: runId,
               nodeId: id,
-              observations: [models[index]],
+              ...reportedBy(models[index]!),
             })),
             models,
           })

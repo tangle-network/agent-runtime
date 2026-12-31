@@ -38,10 +38,11 @@ it.each<Scenario>([
   'json-output',
   'json-final-text',
   'json-fenced',
-  // Two layouts recorded graph turns ended with; then an object after text after a fence, which
-  // stays refused.
+  // Layouts recorded graph turns ended with; then an object after a fence, which competes with it
+  // and stays refused.
   'json-prose-then-object',
   'json-object-then-fence',
+  'json-fence-then-text',
   'json-fence-then-object',
   'json-authority',
   'json-no-terminal',
@@ -116,6 +117,7 @@ it.each<Scenario>([
         'json-fenced',
         'json-prose-then-object',
         'json-object-then-fence',
+        'json-fence-then-text',
         'json-authority',
       ].includes(scenario)
       // Explicit graph resume retains the existing down→fresh-assignment retry policy.

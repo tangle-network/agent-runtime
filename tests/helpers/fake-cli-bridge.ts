@@ -14,6 +14,7 @@ export interface FakeBridgeTurn {
   readonly agent_profile: AgentProfile
   readonly runtime_attachments?: { mcp: Record<string, { url?: string }> }
   readonly messages: ReadonlyArray<{ role: string; content: string }>
+  readonly response_format?: { type: string }
 }
 
 export const FAKE_BRIDGE_RUN_DIGEST = `sha256:${'c'.repeat(64)}`
@@ -102,13 +103,16 @@ export function openTurn(res: ServerResponse, body: FakeBridgeTurn): void {
   })
 }
 
-/** Answer one turn completely: text, usage with a provider cost receipt, the profile
- *  materialization receipt, and `[DONE]`. */
+/** Answer one turn completely: text, its value when the turn asked for JSON, usage with a provider
+ *  cost receipt, the profile materialization receipt, and `[DONE]`. */
 export function streamTurn(res: ServerResponse, body: FakeBridgeTurn, content: string): void {
   if (!res.headersSent) openTurn(res, body)
   const [harness, provider] = body.model.split('/')
   const frames = [
     { choices: [{ delta: { content } }] },
+    ...(body.response_format?.type === 'json_object'
+      ? [{ choices: [], final_output: JSON.parse(content) }]
+      : []),
     {
       usage: {
         prompt_tokens: 11,

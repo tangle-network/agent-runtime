@@ -28,16 +28,13 @@
  * these packages do not share a dependency edge.
  */
 
-import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 import { MCAD_GOLDS } from './mcad-golds'
 import { MCAD_TASKS, type McadSpec, type McadTask } from './mcad-tasks'
+import { openscad, openscadPreflight, openscadVersion } from './openscad'
 import { type BenchEvaluation, type BenchTask, type LoadOptions, type RuntimeBenchmark, runtimeBenchmark } from './types'
-
-const execFileAsync = promisify(execFile)
 
 export interface Vec3 {
   x: number
@@ -424,15 +421,6 @@ export interface McadTaskMeta extends Record<string, unknown> {
   calibrated: boolean
 }
 
-/** Run openscad under xvfb (it wants a GL context even headless). */
-async function openscad(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
-  return execFileAsync('xvfb-run', ['-a', 'openscad', ...args], {
-    cwd,
-    maxBuffer: 1024 * 1024 * 64,
-    timeout: 600_000,
-  })
-}
-
 /**
  * Strip a markdown fence if the model wrapped its answer in one. The prompt asks
  * for bare source; a fenced answer is a formatting slip, not a geometry failure,
@@ -454,7 +442,7 @@ export async function compileAndMeasure(
   await writeFile(scadPath, `${src}\n`)
 
   try {
-    await openscad(['--export-format=asciistl', '-o', stlPath, scadPath], dir)
+    await openscad(['--export-format=asciistl', '-o', stlPath, scadPath], dir, 600_000)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     return { ok: false, detail: `compile failed: ${msg.slice(0, 400)}` }
@@ -495,12 +483,14 @@ export function createMcadBenchAdapter(): RuntimeBenchmark {
       const src = stripCodeFence(artifact)
       if (!src) return { passed: false, score: 0, notes: 'empty artifact', raw: {} }
 
+      const build = { openscad: await openscadVersion() }
       const built = await compileAndMeasure(src)
-      if (!built.ok) return { passed: false, score: 0, notes: built.detail, raw: {} }
+      if (!built.ok) return { passed: false, score: 0, notes: built.detail, raw: build }
 
       const { geo, tris, stlPath } = built
       if (!geo.watertight) {
         const raw = {
+          ...build,
           gate: 'watertight',
           failed: [
             {
@@ -522,6 +512,7 @@ export function createMcadBenchAdapter(): RuntimeBenchmark {
 
       const scored = scoreAgainstSpec(geo, tris, spec)
       const raw = {
+        ...build,
         failed: scored.failed.map((c) => ({ name: c.name, measured: c.measured, expected: c.expected })),
         checks: Object.fromEntries(scored.checks.map((c) => [c.name, c.ok])),
         geo: {
@@ -546,18 +537,7 @@ export function createMcadBenchAdapter(): RuntimeBenchmark {
     },
 
     runtime: {
-      async preflight() {
-        try {
-          await execFileAsync('xvfb-run', ['-a', 'openscad', '--version'], { timeout: 30_000 })
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
-          throw new Error(
-            `mcad preflight failed: ${msg}\n` +
-              'Fix: install OpenSCAD + Xvfb (Debian/Ubuntu: sudo apt-get install -y openscad xvfb). ' +
-              'The judge runs `xvfb-run -a openscad --export-format=asciistl -o out.stl model.scad` — both must be on PATH.',
-          )
-        }
-      },
+      preflight: () => openscadPreflight('mcad', '--export-format=asciistl -o out.stl model.scad'),
 
       async goldArtifact(task: BenchTask) {
         return MCAD_GOLDS[task.id]

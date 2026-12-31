@@ -28,21 +28,23 @@ if (scenario.kind === 'abort') {
   setInterval(() => {}, 100)
 } else {
   if (scenario.kind !== 'auth') {
-    const result = JSON.stringify({
-      delivered: true,
-      failure: {
-        code: 'credential-refused',
-        owner: 'caller',
-        cause: 'worker-authored, never authority',
-        providerCode: 'subscription_required',
-        remediation: {
-          cause: 'not_authenticated',
-          fix: 'x'.repeat(257),
-          harness: 'claude-code',
-          provider: 'anthropic',
+    const result =
+      scenario.result ??
+      JSON.stringify({
+        delivered: true,
+        failure: {
+          code: 'credential-refused',
+          owner: 'caller',
+          cause: 'worker-authored, never authority',
+          providerCode: 'subscription_required',
+          remediation: {
+            cause: 'not_authenticated',
+            fix: 'x'.repeat(257),
+            harness: 'claude-code',
+            provider: 'anthropic',
+          },
         },
-      },
-    })
+      })
     event({
       type: 'assistant',
       message: {

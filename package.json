@@ -155,6 +155,7 @@
     "verify:bench": "pnpm --filter @tangle-network/agent-bench test && pnpm --filter @tangle-network/agent-bench run verify:package:local-runtime",
     "verify:bench:source": "pnpm build && pnpm --filter @tangle-network/agent-bench run typecheck:public && pnpm --filter @tangle-network/agent-bench test && pnpm --filter @tangle-network/agent-bench run test:publishers && pnpm --filter @tangle-network/agent-bench run verify:package:static",
     "verify:bench:published": "pnpm run verify:bench:source && pnpm --filter @tangle-network/agent-bench exec node scripts/verify-packed-consumer.mjs",
+    "verify:runtime-bridge": "node scripts/verify-runtime-bridge.mjs",
     "verify:cohort": "node scripts/verify-packed-cohort.mjs",
     "verify:package": "pnpm run verify:package:static && node scripts/verify-package-exports.mjs && pnpm run verify:edge-tool-loop",
     "verify:package:static": "pnpm run check:model-execution-boundary && pnpm run verify:static-imports && pnpm run build && pnpm run check:api-surface && pnpm run check:testing-fixture && pnpm run check:skills && publint && attw --pack --profile esm-only .",

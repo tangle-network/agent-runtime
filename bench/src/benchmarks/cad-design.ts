@@ -23,14 +23,11 @@
  * Requires only `openscad` + `xvfb-run` on PATH (no venv, no Docker, no network).
  */
 
-import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
+import { openscad, openscadPreflight, openscadVersion } from './openscad'
 import { type BenchEvaluation, type BenchTask, type LoadOptions, type RuntimeBenchmark, runtimeBenchmark } from './types'
-
-const execFileAsync = promisify(execFile)
 
 /** Spec assertions a CAD task can require. All are deterministic + geometric. */
 export interface CadSpec {
@@ -49,16 +46,7 @@ interface CadTaskMeta {
   gold: string
 }
 
-/** Run openscad with xvfb (it needs a GL context even headless). */
-async function openscad(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
-  // -a => auto-pick a free display; openscad writes Facets/Volumes to stderr.
-  const { stdout, stderr } = await execFileAsync('xvfb-run', ['-a', 'openscad', ...args], {
-    cwd,
-    maxBuffer: 1024 * 1024 * 64,
-    timeout: 120_000,
-  })
-  return { stdout, stderr }
-}
+const COMPILE_TIMEOUT_MS = 120_000
 
 interface Geometry {
   triangles: number
@@ -362,15 +350,16 @@ export function createCadDesignAdapter(): RuntimeBenchmark {
       const stlPath = join(dir, 'model.stl')
       const pngPath = join(dir, 'model.png')
       await writeFile(scad, src)
+      const build = { openscad: await openscadVersion() }
 
       // GATE 1: compile + export STL. Nonzero exit / CGAL error => does not compile.
       let stderr = ''
       try {
-        const r = await openscad(['-o', stlPath, scad], dir)
+        const r = await openscad(['-o', stlPath, scad], dir, COMPILE_TIMEOUT_MS)
         stderr = r.stderr
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        return { passed: false, score: 0, notes: `compile failed: ${msg.slice(0, 300)}`, raw: {} }
+        return { passed: false, score: 0, notes: `compile failed: ${msg.slice(0, 300)}`, raw: build }
       }
 
       // Render a PNG alongside (the artifact run-capsule animates). Non-fatal.
@@ -378,6 +367,7 @@ export function createCadDesignAdapter(): RuntimeBenchmark {
         await openscad(
           ['-o', pngPath, '--imgsize=1100,850', '--camera=40,30,40,55,0,25,260', '--colorscheme=Tomorrow', scad],
           dir,
+          COMPILE_TIMEOUT_MS,
         )
       } catch {
         /* render is for the reel; geometry gate already has the STL */
@@ -387,13 +377,14 @@ export function createCadDesignAdapter(): RuntimeBenchmark {
       try {
         stl = await readFile(stlPath, 'utf8')
       } catch {
-        return { passed: false, score: 0, notes: 'compiled but produced no STL (empty geometry)', raw: {} }
+        return { passed: false, score: 0, notes: 'compiled but produced no STL (empty geometry)', raw: build }
       }
       const volumes = Number(/Volumes:\s*(\d+)/.exec(stderr)?.[1] ?? '1')
       const geo = measureStl(stl, volumes)
       const { checks, score } = scoreGeometry(geo, spec)
       const resolved = score === 1
       const raw = {
+        ...build,
         checks,
         geo: {
           triangles: geo.triangles,
@@ -409,18 +400,7 @@ export function createCadDesignAdapter(): RuntimeBenchmark {
     },
 
     runtime: {
-      async preflight() {
-        try {
-          await execFileAsync('xvfb-run', ['-a', 'openscad', '--version'], { timeout: 30_000 })
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
-          throw new Error(
-            `cad-design preflight failed: ${msg}\n` +
-              `Fix: install OpenSCAD + Xvfb (Debian/Ubuntu: sudo apt-get install -y openscad xvfb). ` +
-              `The judge runs \`xvfb-run -a openscad -o out.stl model.scad\` — both must be on PATH.`,
-          )
-        }
-      },
+      preflight: () => openscadPreflight('cad-design', '-o out.stl model.scad'),
 
       async goldArtifact(task: BenchTask) {
         const meta = task.metadata as unknown as CadTaskMeta | undefined
