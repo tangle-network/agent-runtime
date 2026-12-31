@@ -13593,7 +13593,8 @@ A usage event that arrives while the turn is still running is a running count, n
 Claude Code opens a response with a few output tokens and reports what it wrote only when that
 response closes. The turn is counted when its terminal event carries counts, or when the harness
 reports its own turn receipt; a terminal event without counts says nothing about them. A turn
-that ends uncounted keeps its last running count as a floor, marked `tokensKnown: false`.
+that ends uncounted keeps its last running count as a floor, marked `tokensKnown: false`. Its
+price is a separate fact: a terminal event that bills the turn prices it, counted or not.
 
 The Sandbox sidecar's own running count (`{ usageMode: 'cumulative', tokenUsage }`) is held, not
 answered: it restates the turn so far, so a stream that published it would count the turn again
