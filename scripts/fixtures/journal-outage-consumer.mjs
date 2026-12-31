@@ -40,11 +40,31 @@ const rootProfile = { ...profile, name: 'local-controller' }
 const controllerProfile = {
   ...rootProfile,
   tools: Object.fromEntries(
-    ['spawn_worker', 'stop'].map((name) => [
+    // A manager with a check ends when the check passes, so Runtime refuses it `stop`.
+    (checked ? ['spawn_worker'] : ['spawn_worker', 'stop']).map((name) => [
       `agent_runtime_coordination_${name}`,
       true,
     ]),
   ),
+}
+// Runtime runs no manager with a check but no policy for its next turn. No case gets that far.
+const continuation = {
+  maxBarren: 1,
+  failures: 'off',
+  panel: 'off',
+  bar: 'off',
+  profile: {
+    id: 'journal-outage',
+    opening: 'The check failed.',
+    plan: '',
+    rules: '',
+    headings: Object.fromEntries(
+      ['failures', 'protected', 'changed', 'findings', 'bar', 'plan', 'rules'].map((name) => [
+        name,
+        '',
+      ]),
+    ),
+  },
 }
 const delay = (ms) => new Promise((done) => setTimeout(done, ms))
 const capabilities = {
@@ -205,7 +225,10 @@ if (mode === 'controller') {
           ? { signal: operator.signal, runtimeLimits: { 'finished-result-read-seconds': 30 } }
           : {}),
         ...(checked
-          ? { deliverable: { describe: 'the answer', check: (out) => out?.answer === 42 } }
+          ? {
+              deliverable: { describe: 'the answer', check: (out) => out?.answer === 42 },
+              continuation,
+            }
           : {}),
         perWorker: { maxIterations: 2, maxTokens: 100, deadlineMs: 20000 },
         ...(rootOwner
