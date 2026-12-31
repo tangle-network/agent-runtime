@@ -1,6 +1,7 @@
 import { recordValue } from '../record-value'
 import { type RuntimeFailureCause, runtimeFailureCauseSchema } from '../runtime/failure-cause'
 import type { SeatSegment } from '../runtime/supervise/seat-chain'
+import { nestedDriverTreeRoot } from '../runtime/supervise/tree-key'
 import type {
   BudgetOverspend,
   BudgetViolation,
@@ -28,14 +29,15 @@ export type PursuitStatus = 'running' | 'done' | 'down'
 /**
  * Where a node's dollar figure came from. `reported` = a provider billed all of it; `estimated` =
  * a model catalog priced all of it; `partial` = a provider billed part and a catalog priced the
- * rest; `unknown` = nothing priced it, so `usd` is a floor and never the cost.
+ * rest; `unknown` = some or all of it has no price yet, so `usd` is a floor and never the cost.
  */
 export type PursuitCostProvenance = 'reported' | 'estimated' | 'partial' | 'unknown'
 
 /**
  * One node's token usage by class. Cache and reasoning classes are absent when the provider did
  * not report them — absence is not zero. `tokensKnown` is `false` when work happened whose token
- * count no provider reported, which makes `input`/`output` a floor.
+ * count no provider reported, or may still happen because the node or a node below it has not
+ * settled. `input`/`output` are then a floor.
  */
 export interface PursuitNodeUsage {
   readonly input: number
@@ -98,18 +100,17 @@ type PursuitNodePlacement = Readonly<Record<string, string | number | boolean | 
 /**
  * One run's spend counted once, and each node's own share of it. `inclusive` and the entries of
  * `exclusiveByNode` are the two views a client needs to show a tree without double counting.
+ * On a run's row they cover that one attempt; `pursuitRunTotals` covers all of them. A figure that
+ * is only a floor says `tokensKnown: false` or `usdKnown: false`, as every figure does before its
+ * run or node settles.
  */
 export interface PursuitRunTotals {
-  /**
-   * The whole run counted once. A node's settled `spent` already contains the child work its own
-   * nested tree reported, so summing only the run's top-level nodes plus every node's own
-   * inference counts each model call exactly once.
-   */
+  /** Everything counted once: the root's own turns and the team of each node it spawned. */
   readonly inclusive: Spend
   /**
-   * Each node's own share: its reported spend and own inference minus what its direct children
-   * reported. Keyed by node id, plus the run root when the root itself metered inference. The
-   * entries sum to `inclusive` by construction.
+   * Each node's own share, at any depth: a driver's own turns without its team, a worker's reported
+   * spend. Keyed by node id, plus the run root when the root itself metered inference. The entries
+   * sum to `inclusive`.
    */
   readonly exclusiveByNode: Readonly<Record<string, Spend>>
 }
@@ -147,8 +148,35 @@ export interface PursuitRunProjection {
   readonly targets: Readonly<Record<string, number>>
   readonly decisions: Readonly<Record<string, number>>
   readonly totals: PursuitRunTotals
-  /** The nodes whose accounting is incomplete. Present exactly when non-empty. */
+  /** The nodes, at any depth, whose own accounting is incomplete. Absent when there are none. */
   readonly spendGaps?: ReadonlyArray<SpendGap>
+}
+
+/**
+ * What a run used over all its attempts, or `undefined` when the projection has no such run. Pass
+ * the root's `runId`. A failed run that was retried, or a settled one that was reopened, has one
+ * row per attempt, and each row holds only the work that attempt started. The other rows are nested
+ * drivers' trees. They restate parts of the root's rows, so do not add them.
+ */
+export function pursuitRunTotals(
+  pursuit: Pick<PursuitProjection, 'runs'>,
+  runId: string,
+): Pick<PursuitRunProjection, 'totals' | 'spendGaps'> | undefined {
+  const attempts = pursuit.runs.filter((run) => run.runId === runId)
+  const inclusive = sumSpend(attempts.map((run) => run.totals.inclusive))
+  if (inclusive === undefined) return undefined
+  const exclusiveByNode: Record<string, Spend> = {}
+  for (const { totals } of attempts) {
+    for (const [id, share] of Object.entries(totals.exclusiveByNode)) {
+      const earlier = exclusiveByNode[id]
+      exclusiveByNode[id] = earlier ? addSpend(earlier, share) : share
+    }
+  }
+  const spendGaps = attempts.flatMap((run) => run.spendGaps ?? [])
+  return {
+    totals: { inclusive, exclusiveByNode },
+    ...(spendGaps.length > 0 ? { spendGaps } : {}),
+  }
 }
 
 export interface PursuitNodeProjection {
@@ -170,11 +198,14 @@ export interface PursuitNodeProjection {
   readonly settledAt?: number
   /** The child work this node reported at settlement. Absent until a terminal record lands. */
   readonly spent?: Spend
-  /** This node's OWN inference, re-homed from its nested tree. Absent when it drove no turns. */
+  /** The turns this node drove itself, re-homed from its nested tree. A driver below it holds its
+   *  own, so these add up over `nodes`. A floor until the node settles. Absent when it drove no
+   *  turns. */
   readonly ownInference?: Spend
-  /** Absent until a spend record lands; the run's `spendGaps` then names the node. */
+  /** What this node and everything below it used. Absent until a spend record lands; the run's
+   *  `spendGaps` then names the node. */
   readonly usage?: PursuitNodeUsage
-  /** Absent until a spend record lands; the run's `spendGaps` then names the node. */
+  /** What this node and everything below it cost, absent as `usage` is. */
   readonly cost?: PursuitNodeCost
   /** What the node consumed on the PLATFORM. Absent on a node that ran no box. */
   readonly platform?: PursuitNodePlatform
@@ -225,6 +256,8 @@ export interface PursuitNodeProjection {
   readonly firstObservedAt: number
   readonly lastObservedAt: number
   readonly eventCount: number
+  /** The turns this node itself sent to a provider. An attempt refused before dispatch is not one.
+   *  History written before `accountingOnly` was observed counts a retained lead's turn twice. */
   readonly turnCount: number
 }
 
@@ -255,7 +288,7 @@ type MutableRun = {
   targets: Record<string, number>
   decisions: Record<string, number>
   /** Inference the run root drove itself, attributable to no spawned node. */
-  rootInference?: Spend
+  ownInference?: Spend
 }
 
 type MutableNode = {
@@ -276,6 +309,8 @@ type MutableNode = {
   settledAt?: number
   spent?: Spend
   ownInference?: Spend
+  /** The turns of this driver's tree that its settlement still had to hand to its parent. */
+  metered?: Spend
   reasoningTokens?: number
   firstOutputAt?: number
   firstTokenAt?: number
@@ -335,6 +370,8 @@ export function projectPursuit(records: readonly ObserverRecord[]): PursuitProje
   const verified = verifyObserverRecords(records, pursuitId)
   const attempts = new Map<string, MutableRun[]>()
   const nodes = new Map<string, MutableNode>()
+  /** The driver node that owns each nested run, by the nested run's id. */
+  const drivers = new Map<string, MutableNode>()
   let eventCount = 0
   let decisionCount = 0
 
@@ -350,10 +387,10 @@ export function projectPursuit(records: readonly ObserverRecord[]): PursuitProje
       run.eventCount += 1
       increment(run.targets, record.event.target)
       projectRunActivity(run, record)
-      projectSpawnNode(nodes, record, run.attemptIndex)
+      projectSpawnNode(nodes, drivers, record, run.attemptIndex)
       projectNodeActivity(nodes, record)
       projectSeat(run, nodes, record)
-      projectTurn(run, nodes, record)
+      projectTurn(run, nodes, drivers, record)
     } else if (record.decision) {
       decisionCount += 1
       run.decisionCount += 1
@@ -361,13 +398,7 @@ export function projectPursuit(records: readonly ObserverRecord[]): PursuitProje
     }
   }
 
-  const byAttempt = new Map<string, MutableNode[]>()
-  for (const node of nodes.values()) {
-    const key = attemptKey(node.runId, node.attemptIndex)
-    const list = byAttempt.get(key)
-    if (list) list.push(node)
-    else byAttempt.set(key, [node])
-  }
+  const accounts = accountNodes(attempts, nodes)
 
   const first = verified[0]!
   const last = verified.at(-1)!
@@ -381,7 +412,7 @@ export function projectPursuit(records: readonly ObserverRecord[]): PursuitProje
       [...attempts.values()]
         .flat()
         .sort((a, b) => a.firstSequence - b.firstSequence || a.runId.localeCompare(b.runId))
-        .map((run) => freezeRun(run, byAttempt.get(attemptKey(run.runId, run.attemptIndex)) ?? [])),
+        .map((run) => freezeRun(run, drivers.get(run.runId)?.status ?? run.status, accounts)),
     ),
     nodes: Object.freeze(
       [...nodes.values()]
@@ -391,7 +422,7 @@ export function projectPursuit(records: readonly ObserverRecord[]): PursuitProje
             a.runId.localeCompare(b.runId) ||
             a.id.localeCompare(b.id),
         )
-        .map(freezeNode),
+        .map((node) => freezeNode(node, accounts.of(node))),
     ),
     eventCount,
     decisionCount,
@@ -440,10 +471,6 @@ function projectSeat(
     )
     if (index >= 0) segments[index] = { seat, harness, provider, model, startedAt, endedAt, reason }
   }
-}
-
-function attemptKey(runId: string, attemptIndex: number): string {
-  return `${runId}\u0000${attemptIndex}`
 }
 
 /**
@@ -509,6 +536,7 @@ function nodeKey(runId: string, nodeId: string): string {
 
 function projectSpawnNode(
   nodes: Map<string, MutableNode>,
+  drivers: Map<string, MutableNode>,
   record: ObserverRecord,
   attemptIndex: number,
 ): void {
@@ -532,7 +560,7 @@ function projectSpawnNode(
   const successorOf = stringField(payload, 'successorOf')
   const attemptId = stringField(payload, 'attemptId')
   const startedAt = numberField(payload, 'startedAt')
-  nodes.set(key, {
+  const node: MutableNode = {
     id: childId,
     ...(event.parentId ? { parentId: event.parentId } : {}),
     runId: event.runId,
@@ -556,7 +584,9 @@ function projectSpawnNode(
     lastObservedAt: record.observedAt,
     eventCount: 1,
     turnCount: 0,
-  })
+  }
+  nodes.set(key, node)
+  drivers.set(nestedDriverTreeRoot(event.runId, childId), node)
 }
 
 function projectNodeActivity(nodes: Map<string, MutableNode>, record: ObserverRecord): void {
@@ -584,8 +614,7 @@ function projectNodeActivity(nodes: Map<string, MutableNode>, record: ObserverRe
   if (startedAt !== undefined) node.startedAt = startedAt
   if (payload && Object.hasOwn(payload, 'spent')) node.spent = spendField(payload, 'spent')
   const metered = spendField(payload, 'metered')
-  if (metered)
-    node.ownInference = node.ownInference ? addSpend(node.ownInference, metered) : metered
+  if (metered) node.metered = node.metered ? addSpend(node.metered, metered) : metered
   const runtime = stringField(payload, 'runtime')
   if (runtime) node.runtime = runtime
   const outRef = stringField(payload, 'outRef')
@@ -659,12 +688,14 @@ function attachSettlementEvidence(
 /**
  * Fold one metered turn onto whoever drove it. `agent.turn` names its subject in `parentId` — the
  * node making the call — not in the payload, because the caller IS the subject. A turn the run
- * root drove belongs to no spawned node and lands on the run instead, so the run's totals stay
- * complete without inventing a node for the root.
+ * root drove belongs to no spawned node of that run and lands on the run instead, so the run's
+ * totals stay complete without inventing a node for the root. When the run is a nested driver's own
+ * tree, the turn is also that driver's activity; {@link accountNodes} carries its spend up.
  */
 function projectTurn(
   run: MutableRun,
   nodes: Map<string, MutableNode>,
+  drivers: ReadonlyMap<string, MutableNode>,
   record: ObserverRecord,
 ): void {
   const event = record.event
@@ -673,19 +704,18 @@ function projectTurn(
   const spend = spendField(payload, 'spend')
   const subject = event.parentId
   if (subject === undefined) return
-  const node = nodes.get(nodeKey(event.runId, subject))
-  if (!node) {
-    if (!spend) return
-    run.rootInference = run.rootInference ? addSpend(run.rootInference, spend) : spend
-    return
-  }
-  node.turnCount += 1
+  const spawned = nodes.get(nodeKey(event.runId, subject))
+  const meter = spawned ?? run
+  if (spend) meter.ownInference = meter.ownInference ? addSpend(meter.ownInference, spend) : spend
+  const node = spawned ?? drivers.get(event.runId)
+  if (!node) return
   node.lastSequence = record.sequence
   node.lastObservedAt = record.observedAt
-  if (spend) {
-    node.ownInference = node.ownInference ? addSpend(node.ownInference, spend) : spend
-    node.firstOutputAt ??= record.observedAt
-  }
+  // No provider saw this attempt, so it is neither a turn nor output.
+  if (payload?.telemetry === 'known-zero-before-dispatch') return
+  // A manager's own receipts settle in a second record of the same turn.
+  if (payload?.accountingOnly !== true) node.turnCount += 1
+  if (spend) node.firstOutputAt ??= record.observedAt
   const reasoning = numberField(payload, 'reasoningTokens')
   if (reasoning !== undefined) node.reasoningTokens = (node.reasoningTokens ?? 0) + reasoning
   const firstTokenAt = numberField(payload, 'firstTokenAt')
@@ -697,53 +727,165 @@ function projectTurn(
 }
 
 /**
- * A node's whole reported cost: the child work its settlement reported plus the inference it drove
- * itself. `undefined` when neither landed — the run's `spendGaps` then names the node, so an
- * unaccounted node is visible instead of reading as free.
+ * What one node used. `team` is every turn and piece of work in the tree it owns, its own included.
+ * `share` is the node's own part, so the shares of a tree add up to its root's `team`. Each says
+ * `tokensKnown: false` or `usdKnown: false` while it is a floor. Absent means nothing was recorded.
  */
-function nodeTotal(node: MutableNode): Spend | undefined {
-  if (node.spent && node.ownInference) return addSpend(node.spent, node.ownInference)
-  if (node.spent) return cloneSpend(node.spent)
-  if (node.ownInference) return cloneSpend(node.ownInference)
-  return undefined
+interface NodeAccount {
+  readonly below: readonly MutableNode[]
+  readonly own?: Spend
+  readonly team?: Spend
+  readonly share?: Spend
+  /** The turns metered in that tree. A settlement's `spent` holds the work without them. */
+  readonly inference?: Spend
+  readonly reasoning?: number
 }
 
+interface RunAccounts {
+  readonly of: (node: MutableNode) => NodeAccount
+  /** The nodes of a run whose parent is not another node of that run. */
+  readonly top: (runId: string) => readonly MutableNode[]
+}
+
+type SpendFlag = 'tokensKnown' | 'usdKnown'
+
 /**
- * The run counted once, and each node's own share of it.
+ * The one owner of node accounting, for a driver at any depth.
  *
- * A settled node's `spent` already contains the child work its nested tree reported, so summing
- * every node would count a driver's descendants twice. Inclusive therefore sums only the run's
- * TOP-LEVEL nodes — those whose parent is not another node of this run — plus the root's own
- * turns. Exclusive subtracts each node's direct children from its own total, which telescopes:
- * the exclusive entries sum back to `inclusive` exactly.
+ * A driver's history holds its team's use twice: record by record under its nested run's id, and
+ * summed in its own settlement. Neither is always whole. The settlement is absent while the driver
+ * runs, and older ones leave out a worker that was still pending; a killed process can lose a
+ * worker's last record. Both are lower bounds of the same work, so the larger one is the figure.
+ * It is complete only when the driver settled and nothing in its tree is open or unmeasured.
  */
-function runTotals(run: MutableRun, nodes: readonly MutableNode[]): PursuitRunTotals {
-  const present = new Set(nodes.map((node) => node.id))
-  const children = new Map<string, MutableNode[]>()
-  for (const node of nodes) {
-    if (node.parentId === undefined || !present.has(node.parentId)) continue
-    const list = children.get(node.parentId)
+function accountNodes(
+  attempts: ReadonlyMap<string, readonly MutableRun[]>,
+  nodes: ReadonlyMap<string, MutableNode>,
+): RunAccounts {
+  const lists = new Map<string, MutableNode[]>()
+  for (const node of nodes.values()) {
+    const parent = nodeKey(node.runId, node.parentId ?? '')
+    const key = nodes.has(parent) ? parent : node.runId
+    const list = lists.get(key)
     if (list) list.push(node)
-    else children.set(node.parentId, [node])
+    else lists.set(key, [node])
   }
-  const exclusiveByNode: Record<string, Spend> = {}
-  let inclusive = run.rootInference ? cloneSpend(run.rootInference) : zeroSpend()
-  if (run.rootInference) exclusiveByNode[run.runId] = cloneSpend(run.rootInference)
+  const top = (runId: string): readonly MutableNode[] => lists.get(runId) ?? []
+  const accounts = new Map<MutableNode, NodeAccount>()
+  const of = (node: MutableNode): NodeAccount => {
+    const known = accounts.get(node)
+    if (known) return known
+    const nestedRun = nestedDriverTreeRoot(node.runId, node.id)
+    const below = [...top(nestedRun), ...(lists.get(nodeKey(node.runId, node.id)) ?? [])]
+    // A malformed history can name a node its own ancestor: it then reads as recorded nothing.
+    accounts.set(node, { below: [] })
+    const parts = below.map(of)
+    const inferenceBelow = sumSpend(parts.map((part) => part.inference))
+    const nestedTurns = (attempts.get(nestedRun) ?? []).map((run) => run.ownInference)
+    // `metered` is the part of the tree's turns that its parent had not received yet. It counts
+    // only in history that kept no turns, where it is all of them.
+    const turns =
+      sumSpend([node.ownInference, ...nestedTurns]) ?? withoutSpend(node.metered, inferenceBelow)
+    const inference = sumSpend([turns, inferenceBelow])
+    const work = sumSpend(parts.map((part) => part.team))
+    const recorded = sumSpend([turns, work])
+    const settled = node.spent && sumSpend([node.spent, inference])
+    const team = settled && !exceeds(recorded, settled) ? settled : recorded
+    let share = team
+    if (work) {
+      share = turns ?? (settled && zeroSpend())
+      if (exceeds(settled, recorded)) share = withoutSpend(settled, work)
+    }
+
+    const turnsKnown = (flag: SpendFlag) => !turns || isKnown(turns, flag)
+    const settledKnown = (flag: SpendFlag) => !!node.spent && isKnown(node.spent, flag)
+    const workKnown = (flag: SpendFlag) =>
+      parts.every((part) => part.team !== undefined && isKnown(part.team, flag))
+    // A settlement marked for a worker below says nothing against its driver's own turns, unless
+    // the driver itself was given up while it might still run.
+    const shareKnown = (flag: SpendFlag) =>
+      settledKnown(flag) || (!!node.spent && !node.retainedExecution && !workKnown(flag))
+    const teamKnown = (flag: SpendFlag) => settledKnown(flag) && workKnown(flag)
+    const account: NodeAccount = {
+      below,
+      own: turns && asFloor(turns, () => node.status !== 'running'),
+      team: team && asFloor(team, (flag) => turnsKnown(flag) && teamKnown(flag)),
+      share: share && asFloor(share, (flag) => turnsKnown(flag) && shareKnown(flag)),
+      inference,
+      reasoning: parts.reduce(
+        (sum, { reasoning }) => (reasoning === undefined ? sum : (sum ?? 0) + reasoning),
+        node.reasoningTokens,
+      ),
+    }
+    accounts.set(node, account)
+    return account
+  }
+  return { of, top }
+}
+
+function sumSpend(spends: readonly (Spend | undefined)[]): Spend | undefined {
+  const present = spends.filter((spend) => spend !== undefined)
+  return present.length > 0 ? present.reduce(addSpend) : undefined
+}
+
+function withoutSpend(spend: Spend | undefined, part: Spend | undefined): Spend | undefined {
+  return spend && part ? subtractSpend(spend, part) : spend
+}
+
+function isKnown(spend: Spend, flag: SpendFlag): boolean {
+  return spend[flag] !== false && (flag === 'usdKnown' || spend.tokens.tokensKnown !== false)
+}
+
+/** The spend, with each channel that is not complete marked as a floor. */
+function asFloor(spend: Spend, complete: (flag: SpendFlag) => boolean): Spend {
+  return {
+    ...spend,
+    ...(complete('tokensKnown') ? {} : { tokensKnown: false }),
+    ...(complete('usdKnown') ? {} : { usdKnown: false }),
+  }
+}
+
+/** Whether `a` records more use than `b`, by tokens and then by dollars beyond rounding. */
+function exceeds(a: Spend | undefined, b: Spend | undefined): boolean {
+  if (a === undefined || b === undefined) return a !== undefined
+  const tokens = a.tokens.input + a.tokens.output - b.tokens.input - b.tokens.output
+  return tokens === 0 ? a.usd - b.usd > 1e-9 : tokens > 0
+}
+
+/** The nodes of one attempt and everything their teams hold, each once. */
+function attemptNodes(run: MutableRun, accounts: RunAccounts): MutableNode[] {
+  const all: MutableNode[] = []
+  const visit = (node: MutableNode): void => {
+    all.push(node)
+    for (const child of accounts.of(node).below) visit(child)
+  }
+  for (const node of accounts.top(run.runId)) {
+    if (node.attemptIndex === run.attemptIndex) visit(node)
+  }
+  return all
+}
+
+/** The run counted once, and the share of every node in it at any depth. */
+function runTotals(
+  run: MutableRun,
+  running: boolean,
+  nodes: readonly MutableNode[],
+  accounts: RunAccounts,
+): PursuitRunTotals {
+  const own = run.ownInference && asFloor(run.ownInference, () => !running)
+  const exclusiveByNode: Record<string, Spend> = own ? { [run.runId]: own } : {}
   for (const node of nodes) {
-    const total = nodeTotal(node)
-    if (total === undefined) continue
-    if (node.parentId === undefined || !present.has(node.parentId)) {
-      inclusive = addSpend(inclusive, total)
-    }
-    let exclusive = total
-    for (const child of children.get(node.id) ?? []) {
-      const childTotal = nodeTotal(child)
-      if (childTotal !== undefined) exclusive = subtractSpend(exclusive, childTotal)
-    }
-    exclusiveByNode[node.id] = exclusive
+    const { share } = accounts.of(node)
+    if (share) exclusiveByNode[node.id] = share
   }
+  const teams = accounts
+    .top(run.runId)
+    .filter((node) => node.attemptIndex === run.attemptIndex)
+    .map((node) => accounts.of(node).team)
+  const total = sumSpend([own, ...teams]) ?? zeroSpend()
+  const complete = !running && !teams.includes(undefined)
   return Object.freeze({
-    inclusive: Object.freeze(inclusive),
+    inclusive: Object.freeze(asFloor(total, () => complete)),
     exclusiveByNode: Object.freeze(exclusiveByNode),
   })
 }
@@ -776,31 +918,22 @@ function subtractSpend(a: Spend, b: Spend): Spend {
   }
 }
 
-/** The nodes of one run whose accounting is incomplete, in the vocabulary the supervisor already
- *  uses: `never-settled` = no terminal record, so every channel is unaccounted; `unreported` = a
- *  record landed with a channel the provider did not report, so that channel is a floor. */
-function runSpendGaps(nodes: readonly MutableNode[]): SpendGap[] {
+/** The nodes of one run, at any depth, whose own accounting is incomplete, in the vocabulary the
+ *  supervisor already uses: `never-settled` = no terminal record, so every channel is unaccounted;
+ *  `unreported` = a record landed with a channel the provider did not report, so it is a floor. */
+function runSpendGaps(nodes: readonly MutableNode[], accounts: RunAccounts): SpendGap[] {
   const gaps: SpendGap[] = []
   for (const node of nodes) {
-    const label = node.label
-    if (node.status === 'running') {
-      gaps.push({
-        id: node.id,
-        ...(label !== undefined ? { label } : {}),
-        kind: 'never-settled',
-        channels: ['tokens', 'usd'],
-      })
-      continue
-    }
-    const total = nodeTotal(node)
+    const { share } = accounts.of(node)
+    const running = node.status === 'running'
     const channels: SpendChannel[] = []
-    if (total === undefined || total.tokensKnown === false) channels.push('tokens')
-    if (total === undefined || total.usdKnown === false) channels.push('usd')
+    if (running || !share || !isKnown(share, 'tokensKnown')) channels.push('tokens')
+    if (running || !share || !isKnown(share, 'usdKnown')) channels.push('usd')
     if (channels.length === 0) continue
     gaps.push({
       id: node.id,
-      ...(label !== undefined ? { label } : {}),
-      kind: 'unreported',
+      ...(node.label !== undefined ? { label: node.label } : {}),
+      kind: running ? 'never-settled' : 'unreported',
       channels,
     })
   }
@@ -811,7 +944,7 @@ function usageOf(total: Spend, reasoning: number | undefined): PursuitNodeUsage 
   return {
     ...cloneTokenUsage(total.tokens),
     ...(reasoning !== undefined ? { reasoning } : {}),
-    tokensKnown: total.tokensKnown !== false && total.tokens.tokensKnown !== false,
+    tokensKnown: isKnown(total, 'tokensKnown'),
   }
 }
 
@@ -858,9 +991,15 @@ function timingOf(node: MutableNode): PursuitNodeTiming | undefined {
   }
 }
 
-function freezeRun(run: MutableRun, nodes: readonly MutableNode[]): PursuitRunProjection {
-  const gaps = runSpendGaps(nodes)
-  const { rootInference: _rootInference, started: _started, segments, ...rest } = run
+/** `status` is the owner's: a nested run has no lifecycle record, it ends with its driver. */
+function freezeRun(
+  run: MutableRun,
+  status: PursuitStatus,
+  accounts: RunAccounts,
+): PursuitRunProjection {
+  const nodes = attemptNodes(run, accounts)
+  const gaps = runSpendGaps(nodes, accounts)
+  const { ownInference: _ownInference, started: _started, segments, ...rest } = run
   return Object.freeze({
     ...rest,
     ...(segments?.length
@@ -868,21 +1007,23 @@ function freezeRun(run: MutableRun, nodes: readonly MutableNode[]): PursuitRunPr
       : {}),
     targets: Object.freeze({ ...run.targets }),
     decisions: Object.freeze({ ...run.decisions }),
-    totals: runTotals(run, nodes),
+    totals: runTotals(run, status === 'running', nodes, accounts),
     ...(gaps.length > 0 ? { spendGaps: Object.freeze(gaps) } : {}),
   })
 }
 
-function freezeNode(node: MutableNode): PursuitNodeProjection {
+function freezeNode(node: MutableNode, account: NodeAccount): PursuitNodeProjection {
   const {
     modelCalls,
     segments,
-    reasoningTokens,
+    reasoningTokens: _reasoningTokens,
     startedAt: _startedAt,
     attemptIndex: _attemptIndex,
+    metered: _metered,
+    ownInference: _ownInference,
     ...rest
   } = node
-  const total = nodeTotal(node)
+  const { own, team: total, reasoning } = account
   const timing = timingOf(node)
   return Object.freeze({
     ...rest,
@@ -890,7 +1031,8 @@ function freezeNode(node: MutableNode): PursuitNodeProjection {
       ? { segments: Object.freeze(segments.map((segment) => Object.freeze(segment))) }
       : {}),
     ...(modelCalls.length > 0 ? { modelCalls: Object.freeze([...modelCalls]) } : {}),
-    ...(total !== undefined ? { usage: usageOf(total, reasoningTokens), cost: costOf(total) } : {}),
+    ...(own ? { ownInference: own } : {}),
+    ...(total !== undefined ? { usage: usageOf(total, reasoning), cost: costOf(total) } : {}),
     ...(total !== undefined && platformOf(total) !== undefined
       ? { platform: platformOf(total) }
       : {}),

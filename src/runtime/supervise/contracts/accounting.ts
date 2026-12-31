@@ -80,7 +80,8 @@ export interface Spend {
 export type SpendChannel = 'tokens' | 'usd' | `resource:${string}`
 
 /** A node with missing usage. Recorded subtotals are lower bounds; never-settled
- * work has no terminal receipt and unreported work has an incomplete one. */
+ * work has no terminal receipt and unreported work has an incomplete one, or a sealed result
+ * names it and the journal no longer holds it. */
 export interface SpendGap {
   readonly id: NodeId
   /** The spawn label, when the node's `spawned` event is in this journal tree. */
@@ -102,7 +103,7 @@ export interface BudgetOverspend {
   readonly spent: number
 }
 
-/** Measured spend past the reservation. The child stays done or down; unverifiable spend fails closed. */
+/** Measured spend past the reservation. The child stays done or down. */
 export interface BudgetViolation {
   /** Every overspent channel, in the order tokens, iterations, usd, then resources. Never empty. */
   readonly overspent: ReadonlyArray<BudgetOverspend>

@@ -26,6 +26,7 @@ import {
   runtimeOwnedScopeOwnerRuntime,
 } from './materialization'
 import type { ExecutorProgress } from './progress'
+import { sumMeasuredSpendFromEvents } from './recover-executors'
 import { RetainedExecutionPendingError, retainedExecutorContext } from './retained-executor'
 import { releaseDestroyMs } from './retained-owner-release'
 import {
@@ -246,14 +247,15 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
     return active.close
   }
   // Keep two journal categories while reconciling their sum against this driver's one parent
-  // reservation: `spent` = settled child WORK, written on this driver's settlement; `metered` =
+  // reservation: `spent` = child WORK, written on this driver's settlement; `metered` =
   // nested driver INFERENCE, re-homed as a separate metered event, on a crash too, so the pool
   // and the journal agree. Answers the child work.
-  const rollUp = (events: readonly SpawnEvent[]): Spend => {
-    const childWork = sumSpend(events.filter(isSettled))
-    const totalMetered = sumMetered(events)
-    const reservation = addSpend(childWork, totalMetered)
-    meteredSpend = nonZeroOrUndef(unreportedSpend(totalMetered, previouslyMetered))
+  const rollUp = (events: SpawnEvent[]): Spend => {
+    // The same sum the parent lease and the settle record read, so a worker still retained pending
+    // counts here at its recorded floor, unknown flag included.
+    const { childWork, driverInference } = sumMeasuredSpendFromEvents(events)
+    const reservation = addSpend(childWork, driverInference)
+    meteredSpend = nonZeroOrUndef(unreportedSpend(driverInference, previouslyMetered))
     accounting = { reported: childWork, reservation }
     return childWork
   }
@@ -306,7 +308,9 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
         throw new ValidationError('driverExecutor: nested tree has no exact owning parent spawn')
       }
       const ownedSpawn = ownedTreeRootSpawn(parentSpawn)
-      previouslyMetered = recovering ? sumMetered(parentEvents) : zeroSpend()
+      previouslyMetered = recovering
+        ? sumMeasuredSpendFromEvents(parentEvents).driverInference
+        : zeroSpend()
       await journal.beginTree(nestedRoot, new Date(0).toISOString())
       let prior = (await journal.loadTree(nestedRoot)) ?? []
       if (prior.length === 0) {
@@ -614,28 +618,6 @@ async function loadTreeEvents(journal: SpawnJournal, nestedRoot: string): Promis
     )
   }
   return events
-}
-
-function isSettled(
-  ev: SpawnEvent,
-): ev is Extract<SpawnEvent, { kind: 'settled' | 'cancelled' }> & { spent: Spend } {
-  return ev.kind === 'settled' || (ev.kind === 'cancelled' && ev.spent !== undefined)
-}
-
-/** Sum the conserved spend over the nested tree's settled events — the honest per-channel
- *  roll-up of the whole sub-tree's child WORK. */
-function sumSpend(settled: ReadonlyArray<{ spent: Spend }>): Spend {
-  return settled.reduce<Spend>((total, ev) => addSpend(total, ev.spent), zeroSpend())
-}
-
-/** Sum the nested tree's `metered` events — the sub-tree's whole driver INFERENCE (this driver's
- *  own turns + any sub-driver inference already re-homed into this tree). Re-homed up to the parent
- *  as one `metered` event; never reconciled (already pool-debited live via `observe`). */
-function sumMetered(events: ReadonlyArray<SpawnEvent>): Spend {
-  return events.reduce<Spend>(
-    (total, ev) => (ev.kind === 'metered' ? addSpend(total, ev.spend) : total),
-    zeroSpend(),
-  )
 }
 
 /** A spend, or `undefined` when it is all-zero — so `metered()` returns undefined for a driver

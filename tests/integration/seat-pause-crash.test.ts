@@ -37,10 +37,11 @@ async function run(directory: string, phase: string, scenario = 'quiescent') {
     child.once('close', (code, signal) => resolve({ code, signal, stdout, stderr }))
   })
 }
-it.each(['quiescent', 'overrun'])(
+it.each(['quiescent', 'overrun', 'unpriced'])(
   'restores an ACKed pause prefix after actual process death without replaying its spend (%s)',
   async (scenario) => {
     const overrun = scenario === 'overrun'
+    const unpriced = scenario === 'unpriced'
     const directory = await mkdtemp(join(tmpdir(), 'seat-crash-'))
     const cold = `${directory}-cold`
     try {
@@ -50,30 +51,34 @@ it.each(['quiescent', 'overrun'])(
       const before = (await context.journal.loadTree('seat-crash'))!
       const prefix = before.findLast((event) => event.kind === 'reconciled')
       expect(prefix).toMatchObject({
-        spent: { iterations: 0 },
+        spent: { iterations: unpriced ? 1 : 0 },
         reservation: {
           maxTokens: overrun ? 60 : 0,
-          maxUsd: overrun ? 6 : 0,
+          // Beside the known dollar, the lead holds its whole limit: nobody can price the rest.
+          maxUsd: overrun ? 6 : unpriced ? 7 : 0,
           resources: { io: { limit: overrun ? 6 : 0 } },
         },
       })
       expect(await readFile(join(directory, 'processes'), 'utf8')).toBe(
         overrun ? 'before\nnested\n' : 'before\n',
       )
-      await cp(directory, cold, { recursive: true })
-      const coldResult = await run(cold, 'cold', scenario)
-      expect(coldResult.code, coldResult.stderr + coldResult.stdout).toBe(0)
+      if (!unpriced) {
+        await cp(directory, cold, { recursive: true })
+        const coldResult = await run(cold, 'cold', scenario)
+        expect(coldResult.code, coldResult.stderr + coldResult.stdout).toBe(0)
+      }
       const resumed = await run(directory, 'resume', scenario)
       expect(resumed.code, resumed.stderr + resumed.stdout).toBe(0)
       const data = JSON.parse(resumed.stdout.trim())
       expect(data.result.spentTotal).toMatchObject({
-        iterations: overrun ? 3 : 2,
-        tokens: { input: overrun ? 70 : 20, output: 0 },
+        iterations: overrun || unpriced ? 3 : 2,
+        tokens: { input: overrun ? 70 : unpriced ? 30 : 20, output: 0 },
         usd: overrun ? 7 : 2,
+        ...(unpriced ? { usdKnown: false } : {}),
       })
       expect(data.result.spentTotal.resources.io).toEqual({
         unit: 'bytes',
-        amount: overrun ? 3 : 2,
+        amount: overrun || unpriced ? 3 : 2,
         known: true,
       })
       expect(data.processes).toBe(overrun ? 'before\nnested\nafter\n' : 'before\nafter\n')

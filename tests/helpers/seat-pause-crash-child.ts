@@ -15,6 +15,7 @@ import { durableRetainedProvider } from './durable-retained-provider'
 
 const [directory, phase, scenario] = process.argv.slice(2)
 const overrun = scenario === 'overrun'
+const unpriced = scenario === 'unpriced'
 if (!directory || !['kill', 'resume', 'cold'].includes(phase))
   throw new Error('expected directory and phase')
 const runId = 'seat-crash'
@@ -120,6 +121,32 @@ const descendant = (): Agent<unknown, unknown> =>
     recoveryFactory,
   )
 
+const small = {
+  maxTokens: 20,
+  maxIterations: 2,
+  resources: { io: { unit: 'bytes', limit: 2 } },
+}
+/** Finishes, and reports a use nobody can price. */
+const unpricedWorker = (): Agent<unknown, unknown> =>
+  driverChild(
+    testAgentProfile('unpriced'),
+    {
+      name: 'unpriced',
+      async act(_task, scope) {
+        await scope.meter({
+          iterations: 1,
+          tokens: { input: 10, output: 0 },
+          usd: 0,
+          usdKnown: false,
+          ms: 0,
+          resources: { io: { unit: 'bytes', amount: 1, known: true } },
+        })
+        return 'unpriced'
+      },
+    },
+    journal,
+  )
+
 const manager = (): Agent<unknown, unknown> =>
   driverChild(
     profile,
@@ -128,6 +155,11 @@ const manager = (): Agent<unknown, unknown> =>
       async act(task, scope) {
         if ((scope.budget.committedTokens ?? 0) === 0) {
           await work(scope, 'before')
+          if (unpriced) {
+            assert.equal(scope.spawn(unpricedWorker(), 'work', { budget: small }).ok, true)
+            assert.equal((await scope.next())?.kind, 'done')
+            assert.equal(scope.budget.usdLeft, 0)
+          }
           if (overrun) {
             assert.equal(
               scope.spawn(descendant(), 'finish original work', {
@@ -241,8 +273,15 @@ const result = await createSupervisor().run(
         const settlement = await scope.next()
         assert.equal(settlement?.kind, 'done')
         assert.equal(scope.budget.reservedTokens, 0)
-        assert.equal(scope.budget.tokensLeft, overrun ? 130 : 80)
-        assert.equal(scope.budget.resources?.io.remaining, overrun ? 17 : 8)
+        assert.equal(scope.budget.tokensLeft, overrun ? 130 : unpriced ? 70 : 80)
+        assert.equal(scope.budget.resources?.io.remaining, overrun ? 17 : unpriced ? 7 : 8)
+        // The lead came back and finished; its unpriced worker still closes the dollar limit.
+        if (unpriced)
+          assert.deepEqual(scope.spawn(manager(), 'more', { budget: { ...small, maxUsd: 1 } }), {
+            ok: false,
+            reason: 'budget-exhausted',
+            shortfalls: [{ channel: 'usd', requested: 1, free: 0, closedByUnknownSpend: true }],
+          })
         await appendFile(join(directory, 'root-finished'), 'finished')
         return 'resumed'
       } catch (error) {

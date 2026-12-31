@@ -1,20 +1,34 @@
+import { once } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FileObserverJournal } from '../../src/durable/observer-journal'
 import { projectPursuit } from '../../src/durable/observer-projection'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
-import type { DriveHarness } from '../../src/runtime/supervise/supervisor-agent'
+import { createSupervisor } from '../../src/runtime'
+import { driverChild } from '../../src/runtime/supervise/driver-executor'
+import { finalizeBestDelivered } from '../../src/runtime/supervise/finalizer'
+import { RetainedExecutionPendingError } from '../../src/runtime/supervise/retained-executor'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import type {
+  DriveHarness,
+  DriveHarnessOwnerContext,
+} from '../../src/runtime/supervise/supervisor-agent'
 import type {
   Agent,
   AgentSpec,
   Budget,
   Executor,
   ExecutorResult,
+  Scope,
+  Settled,
   Spend,
   UsageEvent,
 } from '../../src/runtime/supervise/types'
+import { zeroSpend } from '../../src/runtime/util'
 import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
 
 const budget: Budget = { maxIterations: 100, maxTokens: 100_000 }
@@ -68,6 +82,66 @@ function cachingLeaf(
     unknown,
     unknown
   > & { executorSpec: AgentSpec }
+}
+
+const inputTokens = (input: number): Spend => ({ ...zeroSpend(), tokens: { input, output: 0 } })
+
+/** A worker whose usage arrives over HTTP. `/lost` answers a count, then the connection drops
+ *  before the result, which leaves the worker retained pending with that count as its floor. */
+function httpLeaf(name: string, url: string, usd = 0): Agent<unknown, unknown> {
+  let spent = zeroSpend()
+  const executor: Executor<unknown> = {
+    runtime: 'http-test-worker',
+    async execute(): Promise<ExecutorResult<unknown>> {
+      const response = await fetch(`${url}/${name}`)
+      try {
+        for await (const chunk of response.body!) {
+          spent = inputTokens(Number(new TextDecoder().decode(chunk)))
+          await fetch(`${url}/read/${name}`)
+        }
+      } catch (error) {
+        throw new RetainedExecutionPendingError(error, 'transport')
+      }
+      spent = { ...spent, usd }
+      return { outRef: `http:${name}`, out: name, verdict: { valid: true, score: 1 }, spent }
+    },
+    accounting: () => ({ reported: spent, reservation: spent }),
+    teardown: async () => ({ destroyed: true }),
+  }
+  const spec: AgentSpec = { profile: testAgentProfile(name), harness: null, executor }
+  return { name, act: async () => name, executorSpec: spec } as Agent<unknown, unknown> & {
+    executorSpec: AgentSpec
+  }
+}
+
+/** Serves `httpLeaf`: `/counted` answers whole, `/lost` drops once its count has been read. */
+async function usageServer(): Promise<{ server: Server; url: string }> {
+  let held: ServerResponse | undefined
+  const server = createServer((request, response) => {
+    if (request.url === '/counted') response.end('5000')
+    else if (request.url === '/lost') {
+      held = response
+      response.write('60')
+    } else {
+      // The client has read the count, so the drop loses only the result.
+      if (request.url === '/read/lost') held?.destroy()
+      response.end()
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }
+}
+
+async function hire(
+  scope: Scope<unknown>,
+  agent: Agent<unknown, unknown>,
+  label: string,
+  limits: Budget,
+): Promise<Settled<unknown> | null> {
+  const child = scope.spawn(agent, null, { label, budget: limits })
+  if (!child.ok) throw new Error(child.reason)
+  return await scope.next()
 }
 
 async function jsonRpc(url: string, method: string, params: unknown): Promise<void> {
@@ -180,6 +254,335 @@ describe('pursuit projection usage and totals', () => {
       )
       expect(run?.spendGaps).toBeUndefined()
     } finally {
+      await rm(runDir, { recursive: true, force: true })
+    }
+  })
+  it('charges nested leads with their own turns exactly as the settle record does', async () => {
+    const runDir = await mkdtemp(join(tmpdir(), 'pursuit-nested-'))
+    const identity = { pursuitId: 'pursuit:nested-usage', runId: 'run:nested-usage:1' }
+    // One metered turn per level: the root, the lead it hires, and the lead that one hires.
+    const turns = [
+      { input: 1_000, output: 100, usd: 0.01 },
+      { input: 700, output: 70, usd: 0.007 },
+      { input: 300, output: 30, usd: 0.003 },
+    ]
+    const leads = ['lead', 'sub-lead']
+    const resolveDriveHarness = ({ depth }: DriveHarnessOwnerContext): DriveHarness => {
+      let drives = 0
+      return async ({ coordinationMcpUrl, scope }) => {
+        drives += 1
+        if (drives > 1) return
+        const { usd, ...tokens } = turns[depth]!
+        await scope.meter({ iterations: 1, tokens, usd, ms: 1 })
+        const label = leads[depth]
+        if (label === undefined) return
+        await jsonRpc(coordinationMcpUrl, 'tools/call', {
+          name: 'spawn_worker',
+          arguments: {
+            profile: testAgentProfile(label, {
+              tools: runtimeToolDeclarations('spawn_worker', 'stop'),
+            }),
+            task: `lead as ${label}`,
+            label,
+          },
+        })
+      }
+    }
+    try {
+      const executed = await supervisePursuit(
+        testAgentProfile('nested-root', {
+          prompt: { systemPrompt: 'Delegate once, wait, then stop.' },
+          tools: runtimeToolDeclarations('spawn_worker', 'stop'),
+        }),
+        'measure two nested leads exactly once',
+        {
+          ...identity,
+          runDir,
+          budget,
+          perWorker: { maxIterations: 40, maxTokens: 10_000 },
+          resolveDriveHarness,
+          backend: {
+            backend: 'router',
+            routerBaseUrl: 'http://unused.invalid',
+            routerKey: 'unused',
+            model: 'unused/model',
+          },
+        },
+      )
+      const records = await new FileObserverJournal(
+        executed.observerPath,
+        identity.pursuitId,
+      ).read()
+      const pursuit = projectPursuit(records)
+      const { result } = executed
+      expect(result.spentTotal.tokens).toMatchObject({ input: 2_000, output: 200 })
+
+      const total = pursuit.runs.find((run) => run.runId === identity.runId)?.totals.inclusive
+      expect(total?.tokens).toMatchObject({ input: 2_000, output: 200 })
+      expect(total?.usd).toBeCloseTo(result.spentTotal.usd, 10)
+      expect(total?.tokensKnown).not.toBe(false)
+
+      const lead = pursuit.nodes.find((node) => node.label === 'lead')!
+      const subLead = pursuit.nodes.find((node) => node.label === 'sub-lead')!
+      const settledLead = result.tree.nodes.find((node) => node.id === lead.id)
+      expect(lead.usage).toMatchObject({ input: 1_000, output: 100 })
+      expect(settledLead?.spent.tokens).toMatchObject({ input: 1_000, output: 100 })
+      expect(subLead.usage).toMatchObject({ input: 300, output: 30 })
+      expect([lead.turnCount, subLead.turnCount]).toEqual([1, 1])
+      // Each driver's own turns are counted once over the nodes, however deep the team goes.
+      expect(lead.ownInference?.tokens).toMatchObject({ input: 700, output: 70 })
+      expect(subLead.ownInference?.tokens).toMatchObject({ input: 300, output: 30 })
+
+      // A process killed before either lead settled leaves this prefix. The same turns are charged.
+      const killed = projectPursuit(
+        records.slice(
+          0,
+          records.findIndex((record) => record.event?.target === 'agent.child'),
+        ),
+      )
+      expect(killed.nodes.find((node) => node.id === lead.id)).toMatchObject({
+        status: 'running',
+        usage: { input: 1_000, output: 100, tokensKnown: false },
+      })
+    } finally {
+      await rm(runDir, { recursive: true, force: true })
+    }
+  })
+
+  it('says at any depth what a node and its team used, and which figure is only a floor', async () => {
+    const runDir = await mkdtemp(join(tmpdir(), 'pursuit-floor-'))
+    const { server, url } = await usageServer()
+    const context = createFileRunContext(runDir, { withDriver: true })
+    const observer = new FileObserverJournal(join(runDir, 'observer.jsonl'), 'pursuit:floor')
+    const run = (scope: Scope<unknown>, agent: Agent<unknown, unknown>, label: string) =>
+      hire(scope, agent, label, { maxTokens: 20_000 })
+    const lead = (name: string, act: (scope: Scope<unknown>) => Promise<unknown>) =>
+      driverChild(
+        testAgentProfile(name),
+        { name, act: (_task, scope) => act(scope) },
+        context.journal,
+      )
+    const subLead = lead('sub-lead', async (scope) => {
+      // The provider was never asked: an attempt, not a turn.
+      await scope.meter(zeroSpend(), { telemetry: 'known-zero-before-dispatch' })
+      await scope.meter(inputTokens(300))
+      await run(scope, httpLeaf('counted', url), 'counted')
+      return 'sub-lead'
+    })
+    try {
+      const result = await createSupervisor<unknown, unknown>().run(
+        {
+          name: 'root',
+          async act(_task, scope) {
+            await scope.meter(inputTokens(1_000))
+            const settled = await run(
+              scope,
+              lead('lead', async (team) => {
+                await team.meter(inputTokens(700))
+                await run(team, subLead, 'sub-lead')
+                expect(await run(team, httpLeaf('lost', url), 'lost')).toMatchObject({
+                  kind: 'down',
+                  retainedExecution: 'pending',
+                })
+                return 'lead'
+              }),
+              'lead',
+            )
+            // A live run does settle a lead as done above a worker nobody has a result from.
+            expect(settled?.kind).toBe('done')
+            return 'root'
+          },
+        },
+        null,
+        {
+          ...context,
+          resume: false,
+          runId: 'team',
+          budget: { maxTokens: 100_000 },
+          maxDepth: 4,
+          hooks: observer.hooks(),
+        },
+      )
+      const records = await observer.read()
+      /** Each node's own turns, its team's tokens, its share of the run, and what is a floor. */
+      const read = (history: typeof records) => {
+        const { nodes, runs } = projectPursuit(history)
+        const { totals, spendGaps } = runs.find((entry) => entry.runId === 'team')!
+        const shares = Object.values(totals.exclusiveByNode).map((share) => share.tokens.input)
+        // Every turn is in exactly one share.
+        expect(shares.reduce((sum, share) => sum + share, 0)).toBe(totals.inclusive.tokens.input)
+        const rows = nodes.map(({ id, label, ownInference, usage }) => [
+          label,
+          [
+            ownInference?.tokens.input,
+            usage?.input,
+            usage?.tokensKnown,
+            totals.exclusiveByNode[id]?.tokens.input,
+          ],
+        ])
+        return {
+          ...Object.fromEntries(rows),
+          run: totals.inclusive.tokens.input,
+          open: spendGaps?.map((gap) => `${gap.label} ${gap.kind}`),
+        }
+      }
+      const settledAt = (label: string) => {
+        const { id } = projectPursuit(records).nodes.find((node) => node.label === label)!
+        return records.findIndex(({ event }) => {
+          const payload = event?.payload as { childId?: string } | undefined
+          return event?.target === 'agent.child' && payload?.childId === id
+        })
+      }
+
+      // Killed before the sub-lead settled: its finished worker is in both leads, as a floor.
+      expect(read(records.slice(0, settledAt('sub-lead')))).toEqual({
+        lead: [700, 6_000, false, 700],
+        'sub-lead': [300, 5_300, false, 300],
+        counted: [undefined, 5_000, true, 5_000],
+        run: 7_000,
+        open: ['lead never-settled', 'sub-lead never-settled'],
+      })
+      const whole = {
+        lead: [700, 6_060, false, 700],
+        'sub-lead': [300, 5_300, true, 300],
+        counted: [undefined, 5_000, true, 5_000],
+        lost: [undefined, 60, false, 60],
+        run: 7_060,
+      }
+      expect(read(records.slice(0, settledAt('lead')))).toEqual({
+        ...whole,
+        open: ['lead never-settled', 'lost unreported'],
+      })
+      // Settling the lead does not turn its floor into a total.
+      expect(read(records)).toEqual({ ...whole, open: ['lost unreported'] })
+
+      // The settle record holds the pending worker's floor too, and agrees node by node.
+      expect(result.spentTotal).toMatchObject({ tokens: { input: 7_060 }, tokensKnown: false })
+      const sealed = Object.fromEntries(
+        result.tree.nodes.map((node) => [
+          node.label,
+          [node.spent.tokens.input, node.ownSpent?.tokens.input],
+        ]),
+      )
+      expect(sealed).toEqual({
+        lead: [6_060, 700],
+        'sub-lead': [5_300, 300],
+        counted: [5_000, 5_000],
+        lost: [60, 60],
+      })
+      const leads = projectPursuit(records).nodes.filter((node) => node.label?.endsWith('lead'))
+      expect(leads.map((node) => node.turnCount)).toEqual([1, 1])
+    } finally {
+      server.close()
+      server.closeAllConnections()
+      await rm(runDir, { recursive: true, force: true })
+    }
+  })
+
+  it("keeps a lead's answer above a worker nobody can price, and funds nothing more", async () => {
+    const runDir = await mkdtemp(join(tmpdir(), 'pursuit-unpriced-'))
+    const { server, url } = await usageServer()
+    const context = createFileRunContext(runDir, { withDriver: true })
+    let answered: Settled<unknown> | null = null
+    let next: ReturnType<Scope<unknown>['spawn']> | undefined
+    try {
+      const result = await createSupervisor<unknown, unknown>().run(
+        {
+          name: 'root',
+          async act(_task, scope) {
+            const act = async (_brief: unknown, team: Scope<unknown>) => {
+              await hire(team, httpLeaf('counted', url, 2.5), 'counted', { maxUsd: 5 })
+              await hire(team, httpLeaf('lost', url), 'lost', { maxUsd: 1 })
+              return 'the answer'
+            }
+            const lead = driverChild(
+              testAgentProfile('lead'),
+              { name: 'lead', act },
+              context.journal,
+            )
+            answered = await hire(scope, lead, 'lead', { maxUsd: 10 })
+            next = scope.spawn(httpLeaf('counted', url), null, {
+              label: 'next',
+              budget: { maxUsd: 1 },
+            })
+            if (answered?.kind !== 'done') return undefined
+            const { kind: status, verdict, outRef } = answered
+            return await finalizeBestDelivered(
+              [{ status, valid: verdict?.valid, outRef }],
+              context.blobs,
+            )
+          },
+        },
+        null,
+        { ...context, resume: false, runId: 'unpriced', budget: { maxUsd: 20 }, maxDepth: 4 },
+      )
+      const settled = answered as Settled<unknown> | null
+      expect(settled?.kind === 'down' ? settled.reason : settled?.kind).toBe('done')
+      expect(result).toMatchObject({
+        kind: 'winner',
+        out: 'the answer',
+        spentTotal: { tokens: { input: 5_060 }, usd: 2.5, tokensKnown: false, usdKnown: false },
+      })
+      // The unknown price still closes the limit to new work.
+      expect(next).toMatchObject({
+        ok: false,
+        reason: 'budget-exhausted',
+        shortfalls: [{ channel: 'usd', closedByUnknownSpend: true }],
+      })
+    } finally {
+      server.close()
+      server.closeAllConnections()
+      await rm(runDir, { recursive: true, force: true })
+    }
+  })
+
+  it('lets a lead without a dollar limit hire nobody once the limit above it closes', async () => {
+    const runDir = await mkdtemp(join(tmpdir(), 'pursuit-closed-above-'))
+    const context = createFileRunContext(runDir, { withDriver: true })
+    const agent = (name: string, act: Agent<unknown, unknown>['act']) =>
+      driverChild(testAgentProfile(name), { name, act }, context.journal)
+    let close!: () => void
+    const closed = new Promise<void>((resolve) => {
+      close = resolve
+    })
+    let late: ReturnType<Scope<unknown>['spawn']> | undefined
+    try {
+      const result = await createSupervisor<unknown, unknown>().run(
+        {
+          name: 'root',
+          async act(_task, scope) {
+            const helper = agent('late', async () => 'late')
+            const lead = agent('lead', async (_brief, team) => {
+              await closed
+              late = team.spawn(helper, null, { label: 'late', budget: { maxIterations: 1 } })
+              return 'the answer'
+            })
+            const hired = scope.spawn(lead, null, { label: 'lead', budget: { maxIterations: 9 } })
+            expect(hired.ok).toBe(true)
+            const unpriced = agent('unpriced', async (_brief, own) => {
+              await own.meter({ ...zeroSpend(), usdKnown: false })
+              return 'finished'
+            })
+            const first = await hire(scope, unpriced, 'unpriced', { maxIterations: 1 })
+            expect(first).toMatchObject({ kind: 'done', out: 'finished' })
+            expect(scope.budget).toMatchObject({ usdLeft: 0, usdKnown: false })
+            close()
+            const second = await scope.next()
+            return second?.kind === 'done' ? second.out : undefined
+          },
+        },
+        null,
+        { ...context, resume: false, runId: 'closed-above', budget: { maxUsd: 20 }, maxDepth: 4 },
+      )
+      expect(late).toMatchObject({
+        ok: false,
+        reason: 'budget-exhausted',
+        shortfalls: [{ channel: 'usd', closedByUnknownSpend: true }],
+      })
+      // The lead's own answer costs nothing more, so it stands.
+      expect(result).toMatchObject({ kind: 'winner', out: 'the answer' })
+    } finally {
+      close()
       await rm(runDir, { recursive: true, force: true })
     }
   })

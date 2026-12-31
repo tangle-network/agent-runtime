@@ -324,7 +324,10 @@ export function ledgerShortfalls(
     else if (limit > state.remaining)
       short(`resource:${name}`, limit, state.remaining, state.reserved)
   }
-  if (l.usdCapped && l.usdTainted) short('usd', wantUsd, 0, 0, true)
+  // A pool with no dollar limit of its own spends under the nearest one above it.
+  let dollars = l
+  while (!dollars.usdCapped && dollars.parent) dollars = dollars.parent.ledger
+  if (dollars.usdCapped && dollars.usdTainted) short('usd', wantUsd, 0, 0, true)
   const kept = (share = 0, spent: number) => Math.max(0, share - spent)
   // The active turn consumes the owner's kept share before it consumes unallocated funds.
   const tokensFree =
@@ -366,10 +369,10 @@ export function ledgerTake(l: BudgetLedger, b: Budget): void {
 
 /**
  * The overspends a settlement of `spent` against `held` decides, before any balance moves. An
- * OVERSPEND is measured spend above the reservation; unknown dollars under a dollar cap (a fault
- * the caller reports) are flagged `unknownUnderCap`. `usdBudgeted` is whether the child declared a
- * dollar ceiling: without `maxUsd` it reserved NO dollars, so under a capped root its dollars are
- * OBSERVED spend, committed and debited from `free` like `observe`d inference.
+ * OVERSPEND is measured spend above the reservation; unknown dollars under a dollar cap are flagged
+ * `unknownUnderCap`, on which `ledgerSettle` closes dollar admission. `usdBudgeted` is whether the
+ * child declared a dollar ceiling: without `maxUsd` it reserved NO dollars, so under a capped root
+ * its dollars are OBSERVED spend, committed and debited from `free` like `observe`d inference.
  */
 export function ledgerClassifyOverspend(
   l: BudgetLedger,

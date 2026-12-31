@@ -21,13 +21,24 @@ import type {
   TreeView,
 } from './types'
 
+/** What a settled result says about its run, to hold a later count of the journal against. */
+interface SealedAccount {
+  readonly tree: { readonly nodes?: ReadonlyArray<Pick<NodeSnapshot, 'id' | 'label'>> }
+  readonly spentTotal: Spend
+  readonly spentSplit?: { readonly root: Spend }
+}
+
+const UNREPORTED = { tokensKnown: false, usdKnown: false } as const
+
 /** Terminal usage comes from receipts, never admission's conservative reservation charges.
- * Missing receipts stay named gaps; ms is wall time because parallel executor times overlap. */
+ * Missing receipts stay named gaps; ms is wall time because parallel executor times overlap.
+ * With `sealed`, what that result names and the journal no longer holds is a gap too. */
 export async function terminalAccounting(
   journal: SpawnJournal,
   root: string,
   elapsedMs: number,
   profile?: AgentProfile,
+  sealed?: SealedAccount,
 ): Promise<{
   tree: TreeView
   spentTotal: Spend
@@ -51,9 +62,18 @@ export async function terminalAccounting(
     if (spend !== undefined) assertValidSpend(spend, `settlement ${event.id}/${event.kind}`)
   }
   const measured = sumMeasuredSpendFromEvents([...rootTree.events], root)
-  const { childWork, driverInference, owner } = measured
   // Forest-wide: a nested driver's children live in its owned tree, outside the root view (#1189).
-  const gaps = spendGapsFromEvents(forest.events.map((entry) => entry.event))
+  const recorded = spendGapsFromEvents(forest.events.map((entry) => entry.event))
+  const lost = sealed === undefined ? [] : lostSinceSealed(sealed, forest, measured, recorded)
+  const gaps = mergeGaps(recorded, lost)
+  const rootLost = lost.some((gap) => gap.id === root)
+  const childWork = lost.some((gap) => gap.id !== root)
+    ? { ...measured.childWork, ...UNREPORTED }
+    : measured.childWork
+  const driverInference = rootLost
+    ? { ...measured.driverInference, ...UNREPORTED }
+    : measured.driverInference
+  const owner = rootLost ? { ...(measured.owner ?? zeroSpend()), ...UNREPORTED } : measured.owner
   const providerModel = aggregateProviderModelEvidence(forest)
   const fleetYield = fleetYieldFromForest(forest)
   const summed = addSpend(childWork, driverInference)
@@ -219,6 +239,51 @@ function spendGapsFromEvents(events: SpawnEvent[]): SpendGap[] {
       channels: [...gap.channels],
     }
   })
+}
+
+/**
+ * The nodes whose usage a sealed result had and this journal has not: the file was cut or damaged
+ * after the run settled. A smaller total proves that only against a total sealed as known. One
+ * written before 7.0.0 can hold budgets nobody used, and then it says `tokensKnown: false`.
+ */
+function lostSinceSealed(
+  sealed: SealedAccount,
+  forest: SpawnForest,
+  counted: ReturnType<typeof sumMeasuredSpendFromEvents>,
+  recorded: ReadonlyArray<SpendGap>,
+): SpendGap[] {
+  const present = new Set(forest.nodes.map((node) => node.id))
+  const lost: Array<Pick<SpendGap, 'id' | 'label'>> = (sealed.tree.nodes ?? [])
+    .filter((node) => !present.has(node.id))
+    .map(({ id, label }) => ({ id, label }))
+  const own = counted.owner ?? zeroSpend()
+  const sealedOwn = sealed.spentSplit?.root
+  const ownLost =
+    sealedOwn !== undefined &&
+    (promptAndOutput(sealedOwn) > promptAndOutput(own) ||
+      (unknownChannels(sealedOwn).includes('tokens') && !unknownChannels(own).includes('tokens')))
+  const unexplained =
+    lost.length === 0 &&
+    !recorded.some((gap) => gap.channels.includes('tokens')) &&
+    sealed.spentTotal.tokensKnown === true &&
+    promptAndOutput(sealed.spentTotal) >
+      promptAndOutput(addSpend(counted.childWork, counted.driverInference))
+  if (ownLost || unexplained) lost.push({ id: forest.root })
+  return lost.map((node) => ({ ...node, kind: 'unreported', channels: ['tokens', 'usd'] }))
+}
+
+const promptAndOutput = (spend: Spend): number => spend.tokens.input + spend.tokens.output
+
+/** One gap for each node and cause, with every channel either list names. */
+function mergeGaps(recorded: SpendGap[], lost: SpendGap[]): SpendGap[] {
+  const merged = new Map(recorded.map((gap) => [`${gap.kind}:${gap.id}`, gap]))
+  for (const gap of lost) {
+    const key = `${gap.kind}:${gap.id}`
+    const known = merged.get(key)
+    const channels = [...new Set([...(known?.channels ?? []), ...gap.channels])]
+    merged.set(key, { ...gap, ...known, channels })
+  }
+  return [...merged.values()]
 }
 
 /** The channels a single spend record explicitly marks incomplete. */

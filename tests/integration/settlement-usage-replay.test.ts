@@ -67,6 +67,21 @@ it.each(['incomplete', 'partial', 'complete', 'undispatched'])(
         (await readSettleRecord(dir, { usage: true, requestedProfile: profile }))?.usage,
       ).toEqual(result.usage)
       expect((await readSettleRecord(dir))?.usage).toBeUndefined()
+      // What the old writer sealed stays readable, and a recount replaces it: the incomplete run's
+      // two unfinished drivers were sealed at their whole budget, in tokens and iterations alike.
+      const old = JSON.stringify({
+        kind: 'no-winner',
+        tree: { root: saved.runId, nodes: [] },
+        spentTotal: saved.spentTotal,
+      })
+      await writeFile(join(dir, 'result.json'), old)
+      expect((await readSettleRecord(dir))?.spentTotal).toEqual(saved.spentTotal)
+      expect(await readSettleRecord(dir, { recount: true })).toMatchObject({
+        spentTotal: result.spentTotal,
+        spentSplit: result.spentSplit,
+        spendGaps: result.gaps,
+      })
+      expect(await readFile(join(dir, 'result.json'), 'utf8')).toBe(old)
       await expect(writeSettleRecord(dir, result)).rejects.toThrow('already exists')
       expect(await readFile(path)).toEqual(bytes)
     } finally {
@@ -74,6 +89,69 @@ it.each(['incomplete', 'partial', 'complete', 'undispatched'])(
     }
   },
 )
+
+it('counts a journal that was cut after the run settled as a floor, and names what is gone', async () => {
+  const { runId } = JSON.parse(await readFile(join(fixtures, 'complete.json'), 'utf8'))
+  const lines = gunzipSync(await readFile(join(fixtures, 'complete.jsonl.gz')))
+    .toString('utf8')
+    .trimEnd()
+    .split('\n')
+  const worker = `${runId}:s2`
+  const withoutWorker = lines.flatMap((line) => {
+    const record = JSON.parse(line)
+    if (record.event?.id === worker) return []
+    if (record.events === undefined) return [line]
+    const events = record.events.filter((event: { id: string }) => event.id !== worker)
+    return events.length === 0 ? [] : [JSON.stringify({ ...record, events })]
+  })
+  const rootTurn = lines.findIndex((line) => {
+    const { event } = JSON.parse(line)
+    return event?.kind === 'metered' && event.id === runId && event.spend.tokens.input === 154_060
+  })
+  const dir = await mkdtemp(join(tmpdir(), 'settlement-cut-'))
+  try {
+    const path = join(dir, 'spawn-journal.jsonl')
+    await writeFile(path, `${lines.join('\n')}\n`)
+    const settled = await terminalAccounting(new FileSpawnJournal(path), runId, 0)
+    const { tree, spentTotal, spentSplit } = settled
+    const record = { kind: 'no-winner', tree, spentTotal, spentSplit }
+    const recount = async (sealed: object, kept: string[]) => {
+      await writeFile(join(dir, 'result.json'), JSON.stringify(sealed))
+      await writeFile(path, `${kept.join('\n')}\n`)
+      const result = await readSettleRecord(dir, { recount: true })
+      const missing = (result?.spendGaps ?? []).filter((gap) => gap.channels.includes('tokens'))
+      return [
+        result?.spentTotal.tokens.input,
+        result?.spentTotal.tokensKnown,
+        result?.usage?.tokens.status,
+        missing.map((gap) => gap.id),
+      ]
+    }
+    expect(await recount(record, lines)).toEqual([1_121_216, true, 'known', []])
+    // The root's last turn and its empty correction are the last two lines.
+    const cut = lines.slice(0, -2)
+    const cutFloor = [263_033, false, 'lower-bound', [runId]]
+    expect(await recount(record, cut)).toEqual(cutFloor)
+    expect(await recount({ ...record, spentSplit: undefined }, cut)).toEqual(cutFloor)
+    const damaged = lines.filter((_line, index) => index !== rootTurn)
+    expect(await recount(record, damaged)).toEqual([967_156, false, 'lower-bound', [runId]])
+    expect(await recount(record, withoutWorker)).toEqual([
+      1_085_169,
+      false,
+      'lower-bound',
+      [worker],
+    ])
+    // Before 7.0.0 a total could hold unused budgets. Counting fewer than that loses nothing.
+    const inflated = {
+      ...record,
+      spentSplit: undefined,
+      spentTotal: { ...spentTotal, tokens: { input: 9_000_000, output: 0 }, tokensKnown: false },
+    }
+    expect(await recount(inflated, lines)).toEqual([1_121_216, true, 'known', []])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
 
 it('refuses a malformed receipt on the real journal-to-settlement path', async () => {
   const saved = JSON.parse(await readFile(join(fixtures, 'complete.json'), 'utf8'))

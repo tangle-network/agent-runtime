@@ -61,7 +61,7 @@ describe('cli backend reports unmetered work as unknown, never as measured zero'
     await executor.teardown('brutalKill')
   })
 
-  it('marks unknown dollars so a dollar-capped pool refuses an unmetered CLI result', async () => {
+  it('marks unknown dollars so a dollar-capped pool funds nothing after an unmetered CLI result', async () => {
     const pool = createBudgetPool({ maxIterations: 4, maxTokens: 1_000, maxUsd: 5 }, Date.now())
     const reservation = pool.reserve({ maxIterations: 1, maxTokens: 100, maxUsd: 1 })
     if (!reservation.ok) throw new Error(`reservation rejected: ${reservation.reason}`)
@@ -72,7 +72,11 @@ describe('cli backend reports unmetered work as unknown, never as measured zero'
 
     const { spent } = executor.resultArtifact()
     expect(spent.usdKnown).toBe(false)
-    expect(() => pool.reconcile(reservation.ticket, spent)).toThrow(/unknown dollar cost/)
+    expect(pool.reconcile(reservation.ticket, spent)).toBeUndefined()
+    expect(pool.reserve({ maxIterations: 1, maxTokens: 100, maxUsd: 1 })).toMatchObject({
+      ok: false,
+      shortfalls: [{ channel: 'usd', closedByUnknownSpend: true }],
+    })
     await executor.teardown('brutalKill')
   })
 })

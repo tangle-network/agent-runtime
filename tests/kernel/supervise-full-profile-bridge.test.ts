@@ -3271,40 +3271,72 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     }
   })
 
-  it("preserves a leaf's unknown dollar cost and refuses it under a dollar cap", async () => {
+  it("keeps a bridge manager's result above an unpriced worker under a dollar cap", async () => {
     const requests: BridgeRequest[] = []
     const firstTurn = firstTurnOf()
     server = createBridgeServer(async (req, res) => {
       const body = await readJson(req)
       requests.push(body)
-      const profile = body.agent_profile
+      const { name } = body.agent_profile
       const coordination = body.runtime_attachments?.mcp['agent-runtime-coordination']
-      if (coordination?.url && firstTurn(String(profile.name))) {
+      if (coordination?.url && firstTurn(String(name))) {
         await callCoordination(coordination.url, 'spawn_worker', {
-          profile: {
-            name: 'worker',
-            harness: 'codex',
-            prompt: { systemPrompt: 'Return the result.' },
-            model: { provider: 'openai', default: 'gpt-5.6' },
-          },
+          profile: codexTestProfile('worker', 'Return the result.'),
           task: 'Return RESULT=42.',
         })
       }
       respondWithBridgeStream(
         res,
         body,
-        profile.name === 'worker' ? unknownCostStream('RESULT=42') : successStream('managed'),
+        name === 'worker' ? unknownCostStream('RESULT=42') : successStream('managed'),
       )
     })
     await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as AddressInfo
 
     const result = await supervise(
+      codexTestProfile('pi-leader', 'Lead the pursuit.', ['spawn_worker']),
+      'Choose the next experiment.',
+      {
+        backend: {
+          backend: 'bridge',
+          bridgeUrl: `http://127.0.0.1:${port}`,
+          bridgeBearer: 'test-token',
+        },
+        budget: { maxIterations: 4, maxTokens: 10_000, maxUsd: 1 },
+        deliverable: {
+          check: (out: unknown) => (out as { content?: unknown } | null)?.content === 'RESULT=42',
+          describe: 'the measured result',
+        },
+      },
+    )
+
+    // The worker's unknown cost closes the cap, so the manager gets no second turn.
+    expect(requests.map((request) => request.agent_profile.name)).toEqual(['pi-leader', 'worker'])
+    expect(result).toMatchObject({
+      kind: 'winner',
+      out: { content: 'RESULT=42' },
+      spentTotal: { usd: expect.any(Number), usdKnown: false },
+    })
+  })
+
+  it("keeps a leaf's result and its unknown dollar cost under a dollar cap", async () => {
+    const requests: BridgeRequest[] = []
+    server = createBridgeServer(async (req, res) => {
+      const body = await readJson(req)
+      requests.push(body)
+      respondWithBridgeStream(res, body, unknownCostStream('RESULT=42'))
+    })
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    let turn = 0
+
+    const result = await supervise(
       {
         name: 'pi-leader',
-        harness: 'codex',
+        harness: 'cli-base',
         prompt: { systemPrompt: 'Lead the pursuit.' },
-        model: { provider: 'openai', default: 'gpt-5.6' },
+        model: { provider: 'tangle-router', default: 'safe-model' },
         tools: runtimeToolDeclarations('spawn_worker'),
       },
       'Choose the next experiment.',
@@ -3314,12 +3346,39 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
           bridgeUrl: `http://127.0.0.1:${port}`,
           bridgeBearer: 'test-token',
         },
-        budget: { maxIterations: 4, maxTokens: 10_000, maxUsd: 1 },
+        budget: { maxIterations: 10, maxTokens: 10_000, maxUsd: 1 },
+        perWorker: { maxIterations: 2, maxTokens: 100 },
+        deliverable: {
+          check: (out: unknown) => (out as { content?: unknown } | null)?.content === 'RESULT=42',
+          describe: 'the measured result',
+        },
+        brain: async () => {
+          turn += 1
+          const usage = { usage: { input: 1, output: 1 }, costUsd: 0 }
+          if (turn > 1) return { content: 'done', toolCalls: [], ...usage }
+          const worker = {
+            profile: {
+              name: 'worker',
+              harness: 'codex',
+              prompt: { systemPrompt: 'Return the result.' },
+              model: { provider: 'openai', default: 'gpt-5.6' },
+            },
+            task: 'Return RESULT=42.',
+          }
+          return {
+            toolCalls: [{ id: 'spawn', name: 'spawn_worker', arguments: JSON.stringify(worker) }],
+            ...usage,
+          }
+        },
+        maxTurns: 4,
       },
     )
 
-    expect(requests.map((request) => request.agent_profile.name)).toEqual(['pi-leader', 'worker'])
-    expect(result.kind).toBe('no-winner')
-    expect(result.spentTotal.usdKnown).toBe(false)
+    expect(requests.map((request) => request.agent_profile.name)).toEqual(['worker'])
+    expect(result).toMatchObject({
+      kind: 'winner',
+      out: { content: 'RESULT=42' },
+      spentTotal: { usdKnown: false },
+    })
   })
 })
