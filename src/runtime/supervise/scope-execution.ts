@@ -277,6 +277,9 @@ async function settleThrown<C>(
 ): Promise<PreSeqSettled> {
   const { live, executor, childAbort } = attempt
   let err = cause
+  // A cut stream frees its machine before that copy is settled, and says nothing more about its
+  // cost. A hire that waits for the place reads the dollar limit at once.
+  if (live.acceptedResult === undefined && !refusedBeforeItRan(err)) attempt.countBeforeCleanup()
   // An abort reaches here while a streaming executor still ends its turn: it stops the harness
   // and copies the session after the abort. Everything below reads that transcript or tears the
   // executor down, so wait (bounded) for the copy first.
