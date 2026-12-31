@@ -42,12 +42,13 @@ const decide = (id: () => string, question?: string) => () =>
   })
 
 const oldId = () => 'worker-7:q0'
-const steps = {
+const plans: Record<string, Array<() => ReturnType<typeof call>>> = {
   shown: [ask('Drop the staging database?')],
   unshown: [ask('Drop the staging database?')],
   next: [ask('Publish the package?'), decide(() => firstShown().id)],
   old: [decide(oldId, 'Publish the package?'), decide(oldId, 'Drop the staging database?')],
-}[phase]
+}
+const steps = plans[phase]
 if (steps === undefined) throw new Error(`unknown phase ${phase}`)
 
 const replies: unknown[] = []
