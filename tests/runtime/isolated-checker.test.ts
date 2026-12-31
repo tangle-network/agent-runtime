@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SandboxInstance } from '@tangle-network/sandbox'
 import { describe, expect, it } from 'vitest'
-import { type IsolatedCheckBox, runIsolatedCheck } from '../../src/runtime/isolated-checker'
+import { runIsolatedCheck } from '../../src/runtime/isolated-checker'
 
 describe('isolated checker refusal', () => {
   it('refuses unavailable hosts or invalid protected trees without running the command', async () => {
