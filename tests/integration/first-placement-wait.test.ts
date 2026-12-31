@@ -47,12 +47,13 @@ afterEach(() => vi.unstubAllGlobals())
 
 /**
  * A provider service that has no room for `queued` until `roomAfter`, and rate limits one read. Its
- * `first` answers to `queued` go before that: a refusal for room, or none at all.
+ * `first` answers to `queued` go before that: a refusal for room, none at all, or a machine that
+ * never gets ready.
  */
 async function service(
   roomAfter: number,
   now: () => number,
-  first: ReadonlyArray<'no room' | 'silence'> = [],
+  first: ReadonlyArray<'no room' | 'silence' | 'never ready'> = [],
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'first-placement-'))
   const asked: Array<{ at: number; key: string }> = []
@@ -114,6 +115,11 @@ async function service(
     create: async (input) => {
       const name = typeof input.profile === 'string' ? input.profile : (input.profile.name ?? '')
       await ask('create', { name, key: input.idempotencyKey ?? '' })
+      if (name === 'queued' && first[asked.length - 1] === 'never ready')
+        // As the Tangle provider says it, around the time limit of its own wait.
+        throw new Error('sandbox queued did not reach running: Timed out', {
+          cause: Object.assign(new Error('Timed out'), { name: 'TimeoutError' }),
+        })
       const environment = await base.create(input)
       names.set(environment.id, name)
       return wrap(name, environment)
@@ -201,11 +207,12 @@ it.each([
 )
 
 it.each([
-  { first: ['no room', 'silence', 'silence'], ends: 'done', asks: 4 },
-  { first: ['silence', 'silence'], ends: 'down', asks: 2 },
+  { first: ['no room', 'silence', 'silence'], ends: 'done', asks: 4, says: '' },
+  { first: ['silence', 'silence'], ends: 'down', asks: 2, says: '' },
+  { first: ['no room', 'never ready'], ends: 'down', asks: 2, says: 'did not reach running' },
 ] as const)(
   'a first placement that waits without limit ends $ends after $first',
-  async ({ first, ends, asks }) => {
+  async ({ first, ends, asks, says }) => {
     const { provider, asked } = await service(0, fastClock(), first)
     let settled: Settled<unknown> | null = null
     await createSupervisor<unknown, unknown>().run(
@@ -226,8 +233,10 @@ it.each([
         budget: { maxIterations: 4, maxTokens: 100 },
       },
     )
-    // Runtime's own limit ends each silent create. Only a refusal for room says what it waits for.
+    // Runtime's own limit ends each silent create. Only a refusal for room says what it waits for,
+    // and a machine that was made and never got ready is no such silence.
     expect(settled, JSON.stringify(asked)).toMatchObject({ kind: ends })
+    expect(JSON.stringify(settled)).toContain(says)
     expect(asked).toHaveLength(asks)
     expect(new Set(asked.map(({ key }) => key)).size).toBe(1)
   },

@@ -191,6 +191,51 @@ it.each(['keep', 'release'] as const)(
   },
 )
 
+it.each(['its own limit', 'a cancel'] as const)(
+  'a machine made after a refusal for room is deleted when %s ends the create that made it',
+  async (endedBy) => {
+    const { provider, standing } = await service({})
+    // Longer than the worker waits for room, so it never asks again under its key.
+    const refusal = Object.assign(failure(503, 'no room'), {
+      code: 'CAPACITY_EXHAUSTED',
+      retryAfterMs: 60_000,
+    })
+    let cancel = () => {}
+    let asks = 0
+    // As the Sandbox client does it: refused once, it asks again inside the same create, gets no
+    // answer, and throws its limit or the abort with the refusal as the cause.
+    const silent: AgentEnvironmentProvider = {
+      ...provider,
+      create: async (input) => {
+        const environment = await provider.create(input)
+        if (asks++ > 0) return environment
+        setTimeout(() => cancel(), 20)
+        if (endedBy === 'a cancel')
+          await new Promise((resolve) => input.signal!.addEventListener('abort', resolve))
+        throw Object.assign(new Error('no answer', { cause: refusal }), {
+          name: endedBy === 'a cancel' ? 'AbortError' : 'TimeoutError',
+        })
+      },
+    }
+    const places = createEnvironmentPlaces(1)
+    const { ended } = await team(['next'], provider, places, {}, undefined, (scope) => {
+      const spawned = scope.spawn(worker('silent', silent), 'task', {
+        key: 'silent',
+        label: 'silent',
+        budget: { maxIterations: 1, maxTokens: 10 },
+      })
+      if (!spawned.ok) throw new Error(spawned.reason)
+      cancel = () => spawned.handle.abort('withdrawn')
+    })
+    const story = JSON.stringify(ended)
+    expect(ended.silent, story).toContain('down')
+    expect(ended.next, story).toBe('done')
+    expect(await standing(), 'machines left').toEqual([])
+    // The second ask, under the same key, is what found the machine.
+    expect([places.open, asks]).toEqual([0, 2])
+  },
+)
+
 it.each(['keep', 'release'] as const)(
   'under retainedAtSettlement %s an execution in doubt keeps its environment only for a resume',
   async (retainedAtSettlement) => {

@@ -29,14 +29,12 @@ export function rateLimitRefusal(error: unknown): object | undefined {
   })
 }
 
-/** A request that ended at its client's own time limit or at Runtime's, so no answer says why. */
-const unanswered = (error: unknown): boolean =>
-  causeChain(error).some(
-    (cause) =>
-      cause instanceof Error &&
-      ['RetainedMaterializationTimeoutError', 'TimeoutError'].includes(
-        errorProperty(cause, 'name') ?? '',
-      ),
+/** Whether `error` itself is a client's own time limit or Runtime's, so no answer says why. A limit
+ *  among its causes is another wait's: "did not reach running" names a machine that was made. */
+export const unanswered = (error: unknown): boolean =>
+  error instanceof Error &&
+  ['RetainedMaterializationTimeoutError', 'TimeoutError'].includes(
+    errorProperty(error, 'name') ?? '',
   )
 
 /** A release roll restarts a host agent for about 18 s; past this window the failure stands. */

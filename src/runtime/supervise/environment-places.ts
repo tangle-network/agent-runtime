@@ -40,6 +40,7 @@ import {
 } from '../environment-close-answer'
 import { bindRuntimeLimits } from '../runtime-limits'
 import { causeChain, errMessage } from './error-message'
+import { unanswered } from './host-restart'
 import {
   classifyRetainedPendingCause,
   holdsBox,
@@ -786,7 +787,8 @@ async function sendCreate(
       // the second. A create without a key cannot be asked again, so its one refusal has to do.
       const twice = outright && (entry.refused === true || entry.create === undefined)
       entry.refused = outright && (first || entry.refused === true)
-      if (keyIsSpent(error) || twice || (first && madeNothing(error))) entry.state = 'empty'
+      if (keyIsSpent(error) || twice || (first && madeNothing(error, input.signal)))
+        entry.state = 'empty'
     }
     throw error
   }
@@ -796,12 +798,17 @@ const unmade = (entry: Entry): boolean => entry.state === 'empty'
 
 const keyIsSpent = (error: unknown): boolean => causeChain(error).some(isSpentCreateKeyRefusal)
 
-/** `HOST_SLOT_UNAVAILABLE` names a parked environment that still exists. */
-const madeNothing = (error: unknown): boolean =>
+/** A client asks again inside one create. Cut off by a limit or by `signal`, it throws the earlier
+ *  refusal as the cause, and the request without an answer may have made a machine.
+ *  `HOST_SLOT_UNAVAILABLE` names a parked environment that still exists. */
+const madeNothing = (error: unknown, signal: AbortSignal | undefined): boolean =>
   provesNothingCreated(error) ||
   (refusedForRoom(error) &&
+    signal?.aborted !== true &&
     !causeChain(error).some(
-      (cause) => String(Reflect.get(cause, 'code')).toLowerCase() === 'host_slot_unavailable',
+      (cause) =>
+        unanswered(cause) ||
+        String(Reflect.get(cause, 'code')).toLowerCase() === 'host_slot_unavailable',
     ))
 
 /** A client error the provider answered for good. The refusals that can leave an environment behind,
