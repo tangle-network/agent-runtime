@@ -4,8 +4,7 @@
  * `otel-spans.ts` makes the supervisor's own tree readable by a trace viewer but stops at the
  * process boundary: a worker in a child process or on a remote box opens its OWN trace root, and
  * the viewer shows two unrelated trees for one run. These cases pin the wire that closes it — the
- * `TRACE_ID` / `PARENT_SPAN_ID` env convention this package already reads
- * (`readTraceContextFromEnv`) — and the three properties that make it safe to leave in:
+ * environment a worker starts with — and the three properties that make it safe to leave in:
  *
  *   1. a spawned worker really observes the run's trace id and the SPAWNING node's span id,
  *   2. at depth 2 that is the MIDDLE node's span, not the root's (a flat wire would look identical
