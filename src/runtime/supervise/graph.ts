@@ -721,12 +721,6 @@ export interface GraphResult<Out = unknown> {
   }
 }
 
-/** `RunGraphOptions` with the brain REQUIRED — the shape the `/testing` entry's
- *  `runGraphWithTestBrain` keeps accepting now that `brain` is a production option. */
-export interface RunGraphTestOptions extends RunGraphOptions {
-  readonly brain: ToolLoopChat
-}
-
 // ── Validation ─────────────────────────────────────────────────────────────────
 
 /** Validate the graph and resolve every directive BEFORE any compute is spent — an invalid
@@ -762,16 +756,6 @@ function validateGraph(
  */
 export function runGraph(graph: AgentGraph, opts: RunGraphOptions): Promise<GraphResult> {
   const { brain, ...runtimeOptions } = graphExecutionOptions(opts)
-  return superviseAgentGraph(graph, runtimeOptions, brain)
-}
-
-/** Alias for graph tests written before `RunGraphOptions.brain` was production. The production
- *  entry accepts the same shape; this wrapper only keeps the `/testing` import path working. */
-export function runGraphWithTestBrain(
-  graph: AgentGraph,
-  opts: RunGraphTestOptions,
-): Promise<GraphResult> {
-  const { brain, ...runtimeOptions } = opts
   return superviseAgentGraph(graph, runtimeOptions, brain)
 }
 

@@ -19,8 +19,9 @@ import {
   type AgentGraph,
   type AnalystRegistry,
   promptHandle,
+  type RunGraphOptions,
+  runGraph,
 } from '@tangle-network/agent-runtime/kernel'
-import { type RunGraphTestOptions, runGraphWithTestBrain } from '../../src/testing'
 import { leafSeam, offlineProfile, printLedger, scriptedBrain, seen } from './shared'
 
 const brief = promptHandle('delegates/worker-brief/v1')
@@ -32,7 +33,7 @@ const analysts: AnalystRegistry = {
   run: async () => ({ summary: 'test-suite: see the settled output.' }),
 }
 
-export function shotLoop(): { graph: AgentGraph; opts: RunGraphTestOptions } {
+export function shotLoop(): { graph: AgentGraph; opts: RunGraphOptions } {
   // ── The topology: plain data ──
   const graph: AgentGraph = {
     nodes: [
@@ -59,7 +60,7 @@ export function shotLoop(): { graph: AgentGraph; opts: RunGraphTestOptions } {
   }
 
   const received: AgentProfile[] = []
-  const opts: RunGraphTestOptions = {
+  const opts: RunGraphOptions = {
     runId: 'shots',
     analysts,
     makeLeafAgent: leafSeam(received, {
@@ -104,7 +105,7 @@ export function shotLoop(): { graph: AgentGraph; opts: RunGraphTestOptions } {
 
 export async function main(): Promise<void> {
   const { graph, opts } = shotLoop()
-  const res = await runGraphWithTestBrain(graph, opts)
+  const res = await runGraph(graph, opts)
   printLedger('shot-loop', res)
 }
 

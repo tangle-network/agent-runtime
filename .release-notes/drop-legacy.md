@@ -9,6 +9,7 @@ Removed old spellings, and exports that no Tangle repository used. Runs, journal
 - `resolveSpawnResourcePaths(profile, '/a/directory')`: pass `hostDirectoryReader('/a/directory')`, now exported from `/mcp`. It is the reader a directory string got before: it refuses paths outside the directory and files over the size limit.
 - `hint` when `spawn_worker` refuses a `continuity`: read `reason`, which holds the same sentence.
 - `detachedSessionDelegate`, `runDetachedTurn` and `createInProcessExecutor` from `/mcp`: use `worktreeFanout` (`/kernel`) in a local repository, and `delegate` or `createCoordinationTools` for workers in a sandbox.
+- `runGraphWithTestBrain` and `RunGraphTestOptions` from `/testing`: use `runGraph` and `RunGraphOptions` from `/kernel` with the same `brain`. `runGraph` needs a `backend` or `makeLeafAgent`; with neither, it uses CLI Bridge from the environment or refuses.
 - `createSandboxAct` from `/agent`: stream the profile with `createSandboxPromptBackend` from the root, or run it with `supervise` (`/kernel`).
 
 **Gone without a replacement**

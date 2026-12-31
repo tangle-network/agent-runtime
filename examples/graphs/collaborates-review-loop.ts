@@ -23,8 +23,9 @@ import {
   type AgentGraph,
   type AnalystRegistry,
   promptHandle,
+  type RunGraphOptions,
+  runGraph,
 } from '@tangle-network/agent-runtime/kernel'
-import { type RunGraphTestOptions, runGraphWithTestBrain } from '../../src/testing'
 import { leafSeam, offlineProfile, printLedger, scriptedBrain, seen } from './shared'
 
 const brief = promptHandle('delegates/worker-brief/v1')
@@ -44,7 +45,7 @@ const analysts: AnalystRegistry = {
   }),
 }
 
-export function collaboratesReviewLoop(): { graph: AgentGraph; opts: RunGraphTestOptions } {
+export function collaboratesReviewLoop(): { graph: AgentGraph; opts: RunGraphOptions } {
   // ── The topology: plain data ──
   const graph: AgentGraph = {
     nodes: [
@@ -77,7 +78,7 @@ export function collaboratesReviewLoop(): { graph: AgentGraph; opts: RunGraphTes
   }
 
   const received: AgentProfile[] = []
-  const opts: RunGraphTestOptions = {
+  const opts: RunGraphOptions = {
     runId: 'collab',
     analysts,
     makeLeafAgent: leafSeam(received, {
@@ -139,7 +140,7 @@ export function collaboratesReviewLoop(): { graph: AgentGraph; opts: RunGraphTes
 
 export async function main(): Promise<void> {
   const { graph, opts } = collaboratesReviewLoop()
-  const res = await runGraphWithTestBrain(graph, opts)
+  const res = await runGraph(graph, opts)
   printLedger('collaborates-review-loop', res)
 }
 
