@@ -55,6 +55,7 @@ A node target receives `{ from: { node, result }, evidence }` (a join's target `
 The output is `{ [node]: latest usable result }` over terminal nodes (no outgoing routes or map edge) and finish sources, and the deliverable decides it.
 Every routes cycle, each subcycle included, must cross an edge with an explicit `maxTraversals`: a cap on `a -> b` does not bound a `b <-> c` loop beside it. An edge at its cap is skipped and matching continues, so give a repair loop a fallback edge.
 `continuity: 'resume'` continues the target's latest settled session.
+A worker on a provider's own computer resumes on a new one: its earlier files are gone, and its conversation too unless the provider kept it elsewhere.
 A routes edge into a node that already has a settled worker in this flow (a back edge) spawns it with `successorOf` that latest settled worker; the spawn key does not change.
 A fork lists two or more nodes in `to`: one traversal spawns them all at once, each under key `route:<edge>#<traversal>:<node>`.
 A join lists two or more nodes in `from`: it fires once every member has settled usably since it last fired, its target's task is `{ from: { nodes: <members in declared order> }, evidence }` with each member's latest result in `evidence`, the same whichever member settled last, so a resumed run derives the same task; it carries no `when`, and it is the only routes edge leaving each member.

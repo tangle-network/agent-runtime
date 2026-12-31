@@ -114,9 +114,11 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
           enum: ['fresh', 'resume'],
           description:
             'How this spawn continues the node\'s prior work. "fresh" (the default) starts a ' +
-            'brand-new session. "resume" re-attaches to the node\'s most recent SETTLED ' +
-            'worker: a NEW live worker is spawned whose session continues where that worker ' +
-            'stopped (the backend receives the prior workerId and the resume sequence). ' +
+            'brand-new session. "resume" spawns a NEW live worker that opens the session of the ' +
+            "node's most recent SETTLED worker again. A worker on a provider's own computer gets " +
+            'a new computer: the earlier one and its files are gone, and the earlier ' +
+            'conversation comes back only if the provider kept it outside that computer. So ' +
+            'write what the worker needs into its task. ' +
             'Resume fails closed when the node has no settled prior worker ' +
             '(`error: "resume-no-prior"` — spawn it fresh first), while a prior worker of the ' +
             'node is still live (`error: "resume-while-live"` — steer_agent is the ' +
