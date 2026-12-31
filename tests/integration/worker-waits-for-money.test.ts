@@ -256,7 +256,13 @@ it.each([
   const since = (await pauses(runDir))[0]!.moneySince
   const before = seen.turns.length
   seen.now += 20 * HOUR
-  seen.beforeWake = () => undefined
+  // The restarted Runtime has to wait for a machine before it can wake the computer.
+  let noRoom = true
+  seen.beforeWake = () => {
+    if (!noRoom) return
+    noRoom = false
+    throw Object.assign(new Error('no room on its host'), { code: 'HOST_SLOT_UNAVAILABLE' })
+  }
   seen.money = () => money
   let settled: { kind?: string; reason?: string } = {}
   await run(

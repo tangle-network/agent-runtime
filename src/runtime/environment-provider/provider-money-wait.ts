@@ -93,20 +93,30 @@ export class MoneyWait {
     // An admitted turn was sent to a computer that was awake.
     if (priorSession === undefined || admissions.length > 0) return
     const { state, provider } = this.scope
-    const found = await Promise.resolve(
-      provider.get?.(priorSession.environmentId, { signal: this.signal }),
-    ).catch(() => undefined)
-    const computer = this.computer(found ?? undefined)
-    if (!found || computer === undefined) return
-    state.environment = found
+    const { environmentId } = priorSession
+    let found: SleepingEnvironment | null | undefined
+    const computer: Computer = {
+      at: { provider: provider.name, environmentId },
+      sleep: async () => {},
+      // A provider can start a stopped computer to answer a lookup, so the lookup is the wake.
+      wake: async (signal) => {
+        found = await provider.get?.(environmentId, { signal })
+        await found?.wake?.({ signal })
+        if (found) state.environment = found
+      },
+    }
     state.asleep = true
     try {
       await this.wake(computer, SWITCH_MS)
     } catch (error) {
       this.throwIfAborted()
-      const refused = refusedWake(error, 0)
+      // Without the pair or a refusal by name, this is a lookup that failed, as in any recovery.
+      if (found?.wake === undefined && !refusedByName(error)) {
+        state.asleep = false
+        return
+      }
       const money = retention.refusedForMoney(false)
-      const end = await this.wait(refused, retention, money, computer)
+      const end = await this.wait(refusedWake(error, 0), retention, money, computer)
       // The refused turn's result is the journal's, not this process's, so the end is an error.
       if (end !== undefined) throw new Error(end)
     }
@@ -195,7 +205,11 @@ export class MoneyWait {
           return undefined
         } catch (error) {
           this.throwIfAborted()
-          if (await environmentMissing(provider, computer.at.environmentId, this.signal)) {
+          // Not asked after a refusal by name: a lookup can itself start the computer.
+          if (
+            !refusedByName(error) &&
+            (await environmentMissing(provider, computer.at.environmentId, this.signal))
+          ) {
             state.asleep = false
             return await this.end(
               last,
@@ -338,6 +352,10 @@ export class MoneyWait {
     }
   }
 }
+
+/** Whether the provider said that it has no room for the computer, or its payer no money. */
+const refusedByName = (error: unknown): boolean =>
+  unaffordableSignal(error) !== undefined || placementRefusal(error) !== undefined
 
 /** A computer that was not started again: its host has no room, or its payer still no money. */
 const refusedWake = (error: unknown, attempt: number): RefusedTurn => {

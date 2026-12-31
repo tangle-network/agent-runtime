@@ -224,7 +224,7 @@ export const RUNTIME_LIMITS = Object.freeze([
     'seconds',
     'total',
     86_400,
-    'How long a worker waits for money after its payer could not afford its turn, counted from the ' +
+    'How long a worker waits for money when its payer could not afford its turn, from the ' +
       'first refusal, also over a restart. Its computer sleeps from the third refusal on, and it ' +
       'tries again after 5 minutes, then at growing pauses up to an hour. Reached: it tries once ' +
       'more, then settles down with its computer kept asleep and its files in it. A worker whose ' +
