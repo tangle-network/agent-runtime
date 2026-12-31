@@ -597,6 +597,7 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
         ...(onlyRead(settled)
           ? { resultAfterDeadline: new Date(settled.deadline.atMs).toISOString() }
           : {}),
+        ...closedDollarLimit(pool),
         ...(teardownUnconfirmed.length > 0 ? { teardownUnconfirmed } : {}),
         ...(accounting.secretsLeft.length > 0 ? { secretsLeft: accounting.secretsLeft } : {}),
         ...(accounting.gaps.length > 0 ? { spendGaps: accounting.gaps } : {}),
@@ -618,6 +619,11 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
   // act() rejected: lifecycle state decides first (breaker, then abort, then budget exhaustion);
   // only otherwise is the rejection itself the reason, whatever became of the children.
   return noWinner(settled, { error: actOutcome.error })
+}
+
+function closedDollarLimit(pool: BudgetPool): { readonly dollarLimit?: string } {
+  const { usdStop } = pool.readout()
+  return usdStop === undefined ? {} : { dollarLimit: usdStop }
 }
 
 /** Whether this process took the run over but could only read finished turns, because the deadline
@@ -665,6 +671,7 @@ async function noWinner<Out>(
     spentTotal,
     usage,
     providerModel,
+    ...closedDollarLimit(settled.pool),
     ...(teardownUnconfirmed.length > 0 ? { teardownUnconfirmed } : {}),
     ...(leakedReservations.length > 0 ? { leakedReservations } : {}),
     ...(secretsLeft.length > 0 ? { secretsLeft } : {}),

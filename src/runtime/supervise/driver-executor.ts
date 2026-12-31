@@ -14,6 +14,7 @@ import { addSpend, unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import { type DeliverableSpec, gateFactoryOnDeliverable } from './completion-gate'
 import { armAcceptedResultGrace, lastReportedActivityAt } from './deadline'
+import { noFurtherTurn } from './driver-budget-guards'
 import { driverWorkInDoubt } from './driver-in-doubt'
 import { environmentPlaceOf } from './environment-places'
 import { executableAgentSpecSnapshot } from './executable-spec'
@@ -391,7 +392,9 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
         // instead of requiring an unrelated nested child or running the check again.
         const acceptedSubmission = spec.acceptedSubmission?.() === true
         if (spec.leaf && out === undefined) {
-          throw new Error('The worker ended without a native result for its assignment.')
+          throw new Error(
+            `The worker ended without a native result for its assignment.${noFurtherTurn(nestedScope)}`,
+          )
         }
         const verdict =
           !acceptedSubmission && spec.unassessedOutput?.() === true
