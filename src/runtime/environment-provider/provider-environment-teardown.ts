@@ -109,7 +109,12 @@ async function attemptDestroy(
         isLastAsk &&
         (error instanceof UnprovenCloseError ||
           (await environmentMissing(provider, target.id, cleanupSignal)))
-      return { destroyed: false, detail: unproven, ...(permanent ? { permanent } : {}) }
+      return {
+        destroyed: false,
+        detail: unproven,
+        ...(permanent ? { permanent } : {}),
+        stopUnproven: true,
+      }
     }
     // An earlier delete may have run on the server with its answer lost; every later delete
     // then fails not-found, so the provider's own lookup is what confirms the environment gone.

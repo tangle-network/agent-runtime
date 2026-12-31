@@ -145,13 +145,9 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
   const unconfirmed = oneRowPerNode([
     ...join.teardownUnconfirmed,
     ...unrecovered,
-    // One whose environment was closed again since, with proof, is no longer in the map. The root's
-    // own environment is in its release.
+    // One whose environment was closed again since, with proof, is no longer in the map.
     ...join.unprovenStops.flatMap(({ row, environment }) =>
-      environment === undefined ||
-      (row.id !== join.opts.runId && unprovenCloseOf(environment) !== undefined)
-        ? [row]
-        : [],
+      environment === undefined || unprovenCloseOf(environment) !== undefined ? [row] : [],
     ),
   ])
   if (resumeFrom === undefined || !(join.opts.signal?.reason instanceof RunCancellationReason))

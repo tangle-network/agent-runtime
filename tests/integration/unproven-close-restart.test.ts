@@ -9,10 +9,18 @@ import { join } from 'node:path'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
+  AgentEnvironmentCapabilities,
+  AgentEnvironmentEvent,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Agent, Scope, SpawnEvent, SpawnJournal } from '../../src/runtime/supervise/types'
+import type {
+  Agent,
+  Scope,
+  Settled,
+  SpawnEvent,
+  SpawnJournal,
+} from '../../src/runtime/supervise/types'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
@@ -86,10 +94,24 @@ async function service() {
     /** It builds a closed environment again from its id. */
     rebuilds: false,
     resultLost: false,
+    /** It has no retained control: Runtime only streams a turn and journals no admission. */
+    streams: false,
+    /** The streamed turn breaks off. */
+    breaks: false,
+    /** A close is refused, and the environment stays. */
+    refusesClose: false,
+    creates: 0,
     closes: [] as string[],
   }
   const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
     ...environment,
+    async *stream() {
+      const usage = { inputTokens: 3, outputTokens: 2 }
+      yield { type: 'text', data: { text: 'done' } } as AgentEnvironmentEvent
+      if (state.breaks) throw new Error('the stream broke')
+      const data = { outcome: { type: 'completed' } }
+      yield { type: 'done', data, usage } as AgentEnvironmentEvent
+    },
     session: (...args) => {
       const session = environment.session!(...args)
       return {
@@ -102,13 +124,20 @@ async function service() {
     },
     destroy: async () => {
       state.closes.push(environment.id)
+      if (state.refusesClose) throw new Error('HTTP 503: try again later')
       await environment.destroy!()
       return state.answer as unknown as undefined
     },
   })
   const provider: AgentEnvironmentProvider = {
     ...base,
-    create: async (input) => wrap(await base.create(input)),
+    capabilities: async () =>
+      state.streams ? ({} as AgentEnvironmentCapabilities) : await base.capabilities(),
+    create: async (input) => {
+      // Runtime gives a streamed turn's create no key.
+      const idempotencyKey = input.idempotencyKey ?? `streamed-${++state.creates}`
+      return wrap(await base.create({ ...input, idempotencyKey }))
+    },
     get: async (id) => {
       const environment = await base.get!(id)
       if (environment) return wrap(environment)
@@ -137,6 +166,60 @@ const dyingAt = (journal: SpawnJournal, kind: SpawnEvent['kind']): SpawnJournal 
   },
 })
 
+describe('a streamed worker whose close fails', () => {
+  it.each([
+    ['keeps its result when it had finished', false],
+    ['is down when it had crashed', true],
+  ])('%s, and holds its place until Runtime asks again', async (_name, breaks) => {
+    const { directory, provider, state } = await service()
+    Object.assign(state, { streams: true, breaks, refusesClose: true })
+    const { context, createEnvironmentPlaces, spawn, supervisor } = await startProcess(directory)
+    const places = createEnvironmentPlaces(1)
+    let left: unknown
+    const root: Agent<unknown, unknown> = {
+      name: 'root',
+      async act(_task, scope) {
+        spawn(scope, provider, 'first')
+        const first = await scope.next()
+        const asked = state.closes.length
+        left = { first, open: places.open, rows: scope.workerCapacity.unconfirmed }
+        Object.assign(state, { breaks: false, refusesClose: false })
+        // The run has one place, so this worker starts only when the first one's is free.
+        spawn(scope, provider, 'second')
+        const second = await scope.next()
+        return { second: second?.kind, askedAgain: state.closes.slice(asked) }
+      },
+    }
+    const result = await supervisor.run(root, 'task', {
+      ...RUN,
+      ...context,
+      signal: AbortSignal.timeout(20_000),
+      environmentPlaces: places,
+    })
+    const [environmentId] = state.closes
+    const refused = expect.stringContaining('HTTP 503')
+    expect(left).toMatchObject({
+      first: breaks
+        ? { kind: 'down', reason: expect.stringContaining('the stream broke') }
+        : { kind: 'done', out: { content: 'done' }, unprovenStop: refused },
+      open: 1,
+      rows: [
+        {
+          label: 'first',
+          environments: [{ provider: provider.name, environmentId }],
+          detail: refused,
+        },
+      ],
+    })
+    expect(result).toMatchObject({
+      kind: 'winner',
+      out: { second: 'done', askedAgain: expect.arrayContaining([environmentId]) },
+    })
+    expect(result.teardownUnconfirmed ?? []).toEqual([])
+    expect(places.open).toBe(0)
+  }, 60_000)
+})
+
 describe('an environment closed without proof that its agent stopped, after a restart', () => {
   it('holds the place of a worker that ended, until a close proves the agent stopped', async () => {
     const { directory, provider, state } = await service()
@@ -157,6 +240,7 @@ describe('an environment closed without proof that its agent stopped, after a re
       ...first.context,
       environmentPlaces: first.createEnvironmentPlaces(1),
     })
+    expect(finished).toMatchObject({ kind: 'winner', out: 'done' })
     const [environmentId] = state.closes
     const left = {
       label: 'first',
@@ -178,13 +262,15 @@ describe('an environment closed without proof that its agent stopped, after a re
     ])
     expect(waited.teardownUnconfirmed).toContainEqual(expect.objectContaining(left))
 
-    // The provider builds the environment again and now has proof.
+    // The provider builds the environment again and now has proof. This process has an earlier
+    // clock.
     const third = await startProcess(directory)
     state.rebuilds = true
     state.answer = STOPPED
     const freed = await third.supervisor.run(rootOf(third, 'third'), 'task', {
       ...RUN,
       ...third.context,
+      now: () => Date.now() - 3_600_000,
       environmentPlaces: third.createEnvironmentPlaces(1),
     })
     expect(freed).toMatchObject({ kind: 'winner', out: 'done' })
@@ -195,6 +281,66 @@ describe('an environment closed without proof that its agent stopped, after a re
     expect(freed.teardownUnconfirmed ?? []).not.toContainEqual(
       expect.objectContaining({ label: 'first' }),
     )
+
+    // The proof came after the unproven close, whatever the clocks say.
+    state.rebuilds = false
+    const fourth = await startProcess(directory)
+    const last = await fourth.supervisor.run(rootOf(fourth, 'fourth'), 'task', {
+      ...RUN,
+      ...fourth.context,
+      signal: AbortSignal.timeout(20_000),
+      environmentPlaces: fourth.createEnvironmentPlaces(1),
+    })
+    expect(last).toMatchObject({ kind: 'winner', out: 'done' })
+  }, 60_000)
+
+  it('leaves a streamed worker its result, and its place until a close has proof', async () => {
+    const { directory, provider, state } = await service()
+    state.streams = true
+    const run = async (name: string) => {
+      const process = await startProcess(directory)
+      const places = process.createEnvironmentPlaces(1)
+      const seen = { openAtStart: 0, settled: null as Settled<unknown> | null }
+      const root: Agent<unknown, unknown> = {
+        name: 'root',
+        async act(_task, scope) {
+          seen.openAtStart = places.open
+          process.spawn(scope, provider, name)
+          seen.settled = await scope.next()
+          return 'finished'
+        },
+      }
+      const result = await process.supervisor.run(root, 'task', {
+        ...RUN,
+        ...process.context,
+        signal: AbortSignal.timeout(20_000),
+        environmentPlaces: places,
+      })
+      return { ...seen, result, open: places.open }
+    }
+    const first = await run('first')
+    // The lead reads both: the answer, and that its agent may still work.
+    expect(first.settled).toMatchObject({
+      kind: 'done',
+      out: { content: 'done' },
+      unprovenStop: expect.stringMatching(REASON),
+    })
+    const environments = [{ provider: provider.name, environmentId: state.closes[0] }]
+    expect(first.result).toMatchObject({
+      kind: 'winner',
+      out: 'finished',
+      teardownUnconfirmed: [{ label: 'first', status: 'done', environments, stopUnproven: true }],
+    })
+    expect(first.open).toBe(1)
+
+    state.rebuilds = true
+    state.answer = STOPPED
+    const second = await run('second')
+    expect(second.openAtStart).toBe(1)
+    expect(second.settled).toMatchObject({ kind: 'done', out: { content: 'done' } })
+    expect(second.result.kind).toBe('winner')
+    expect(second.result.teardownUnconfirmed ?? []).toEqual([])
+    expect(second.open).toBe(0)
   }, 60_000)
 
   it('stays unconfirmed when a later process releases the worker that was in doubt', async () => {
@@ -245,7 +391,11 @@ describe('an environment closed without proof that its agent stopped, after a re
     expect(state.closes).toHaveLength(asked)
   }, 60_000)
 
-  it('stays unproven when the root looks for its environment, and when its run ends', async () => {
+  // A resumed run keeps what is retained unless it is told otherwise, and then releases nothing.
+  it.each([
+    ['keeps', {}],
+    ['releases', { retainedAtSettlement: 'release' }],
+  ] as const)('stays unproven when the root looks for it and its run %s', async (ends, policy) => {
     const { directory, provider, state } = await service()
     const environment = await provider.create({
       profile: testAgentProfile('root'),
@@ -299,7 +449,7 @@ describe('an environment closed without proof that its agent stopped, after a re
         },
       },
       'task',
-      { ...RUN, ...second.context, retainedAtSettlement: 'release' },
+      { ...RUN, ...second.context, ...policy },
     )
     expect(resumed).toMatchObject({
       kind: 'winner',
@@ -310,7 +460,7 @@ describe('an environment closed without proof that its agent stopped, after a re
     expect(closes).toMatchObject([
       { destroyed: false, stopUnproven: true },
       { destroyed: false, retired: true },
-      { destroyed: false, stopUnproven: true },
+      ...(ends === 'releases' ? [{ destroyed: false, stopUnproven: true }] : []),
     ])
     expect(state.closes).toHaveLength(1)
   }, 60_000)

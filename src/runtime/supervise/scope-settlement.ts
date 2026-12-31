@@ -292,6 +292,7 @@ export async function finalizeSettlement<Out>(
     }
   }
 
+  const unprovenStop = child.teardownDetail
   await args.journal.appendEvent(args.root, {
     kind: 'settled',
     id: child.id,
@@ -300,6 +301,7 @@ export async function finalizeSettlement<Out>(
     ...(settlement.traceRoot === undefined ? {} : { traceRoot: settlement.traceRoot }),
     ...(settlement.verdict ? { verdict: settlement.verdict } : {}),
     ...(settlement.judgement === undefined ? {} : { judgement: settlement.judgement }),
+    ...(unprovenStop === undefined ? {} : { unprovenStop }),
     spent: settlement.spent,
     ...(settlement.providerModel ? { providerModel: settlement.providerModel } : {}),
     ...(child.budgetViolation ? { budgetViolation: child.budgetViolation } : {}),
@@ -340,6 +342,7 @@ export async function finalizeSettlement<Out>(
         outRef: settlement.outRef,
         score: settlement.verdict?.score,
         valid: settlement.verdict?.valid,
+        ...(unprovenStop === undefined ? {} : { unprovenStop }),
         spent: settlement.spent,
         budget,
         ...(subtree === undefined ? {} : { subtree }),
@@ -355,6 +358,7 @@ export async function finalizeSettlement<Out>(
     outRef: settlement.outRef,
     ...(settlement.verdict ? { verdict: settlement.verdict } : {}),
     ...(settlement.judgement === undefined ? {} : { judgement: settlement.judgement }),
+    ...(unprovenStop === undefined ? {} : { unprovenStop }),
     spent: settlement.spent,
     ...(settlement.providerModel ? { providerModel: settlement.providerModel } : {}),
     ...(child.budgetViolation ? { budgetViolation: child.budgetViolation } : {}),

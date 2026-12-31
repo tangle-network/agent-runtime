@@ -462,7 +462,7 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
           ({ id }) =>
             !unconfirmed.some((above) => above.id !== nodeId && id.startsWith(`${above.id}:`)),
         )
-        .map(({ id, detail, stopUnproven }) => (stopUnproven === true ? `${id} (${detail})` : id))
+        .map(({ id, detail }) => (detail === undefined ? id : `${id} (${detail})`))
       return {
         destroyed: false,
         detail: `Nested executor cleanup is unconfirmed: ${reasons.join(', ')}`,

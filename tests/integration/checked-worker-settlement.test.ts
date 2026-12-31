@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type {
   AgentEnvironment,
+  AgentEnvironmentEvent,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -18,9 +19,16 @@ import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-
  * A worker with a product tool of its own runs as a driver on its own machine, and the check of its
  * assignment wraps that driver. Its harness calls every result valid here; its check refuses it.
  */
-it.each(['finishes', 'finishes after a restart'] as const)(
-  'a checked worker with its own machine %s: its check decides, and the machine is gone',
+it.each([
+  'finishes',
+  'finishes after a restart',
+  'finishes, and its machine closes without proof',
+  'finishes, and its machine refuses to close',
+] as const)(
+  'a checked worker with its own machine %s: its check decides, and one machine is all it takes',
   async (end) => {
+    const unproven = end === 'finishes, and its machine closes without proof'
+    const refused = end === 'finishes, and its machine refuses to close'
     const directory = await mkdtemp(join(tmpdir(), 'checked-worker-'))
     onTestFinished(() => rm(directory, { recursive: true, force: true }))
     const runId = 'checked-worker'
@@ -57,8 +65,22 @@ it.each(['finishes', 'finishes after a restart'] as const)(
       })
     }
     const native = nativeSeatProvider(directory, { recordOutput: true })
+    const made = new Set<string>()
     const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
       ...environment,
+      // Without retained control, the worker's turn streams and closes the machine at its end.
+      async *stream() {
+        yield { type: 'text', data: { text: 'the answer' } } as AgentEnvironmentEvent
+        const data = { outcome: { type: 'completed' } }
+        const usage = { inputTokens: 5, outputTokens: 0 }
+        yield { type: 'done', data, usage } as AgentEnvironmentEvent
+      },
+      destroy: async () => {
+        if (refused) throw new Error('HTTP 503: try again later')
+        await environment.destroy!()
+        const answer = unproven ? { agentMayStillBeRunning: [{ runId: 'run-7' }] } : undefined
+        return answer as unknown as undefined
+      },
       session: (id, options) => {
         const session = environment.session!(id, options)
         return {
@@ -77,12 +99,19 @@ it.each(['finishes', 'finishes after a restart'] as const)(
     const provider: AgentEnvironmentProvider = {
       ...native,
       secrets,
-      capabilities: async () => ({
-        ...(await native.capabilities()),
-        create: { runtimeAttachments: { mcp: true } },
-      }),
+      capabilities: async () => {
+        const { retainedControl, ...rest } = await native.capabilities()
+        return {
+          ...rest,
+          ...(unproven || refused ? {} : { retainedControl }),
+          create: { runtimeAttachments: { mcp: true } },
+        }
+      },
       create: async (input) => {
-        const environment = await native.create(input)
+        // Runtime gives a streamed turn's create no key.
+        const idempotencyKey = input.idempotencyKey ?? `streamed-${made.size}`
+        const environment = await native.create({ ...input, idempotencyKey })
+        made.add(environment.id)
         pin(environment.id, input)
         return wrap(environment)
       },
@@ -202,15 +231,30 @@ it.each(['finishes', 'finishes after a restart'] as const)(
     expect({
       kind: result.kind,
       workers: events.flatMap((event) =>
-        event.kind === 'settled' ? [{ status: event.status, valid: event.verdict?.valid }] : [],
+        event.kind === 'settled'
+          ? [{ status: event.status, valid: event.verdict?.valid, left: event.unprovenStop }]
+          : [],
       ),
       machinesAtCheck,
       machines: await machines(),
+      made: made.size,
     }).toEqual({
       kind: 'no-winner',
-      workers: [{ status: 'done', valid: false }],
-      machinesAtCheck: [1],
-      machines: 0,
+      workers: [
+        {
+          status: 'done',
+          valid: false,
+          left: unproven
+            ? expect.stringContaining('run-7')
+            : refused
+              ? expect.stringContaining('HTTP 503')
+              : undefined,
+        },
+      ],
+      machinesAtCheck: [unproven ? 0 : 1],
+      machines: refused ? 1 : 0,
+      // A close is no reason to pay for the turn again.
+      made: 1,
     })
   },
   60_000,

@@ -371,7 +371,12 @@ it('keeps nested cleanup uncertainty after the driver scope closes', async () =>
         expect(scope.spawn(child, 'work', { budget: { maxIterations: 1, maxTokens: 10 } }).ok).toBe(
           true,
         )
-        expect((await scope.next())?.kind).toBe('down')
+        // The provider did not delete the machine. The work was done all the same.
+        expect(await scope.next()).toMatchObject({
+          kind: 'done',
+          out: 'completed child',
+          unprovenStop: expect.stringContaining('provider did not acknowledge deletion'),
+        })
         return 'finalized manager'
       },
     },
@@ -384,8 +389,7 @@ it('keeps nested cleanup uncertainty after the driver scope closes', async () =>
         expect(
           scope.spawn(manager, 'manage', { budget: { maxIterations: 2, maxTokens: 20 } }).ok,
         ).toBe(true)
-        const settled = await scope.next()
-        expect(settled?.kind).toBe('down')
+        expect(await scope.next()).toMatchObject({ kind: 'done', out: 'finalized manager' })
         // The cleanup uncertainty is still recorded — that is what this test is for, and it
         // survives on its own channel rather than on the live-worker counter.
         expect(scope.workerCapacity.unconfirmed.map((node) => node.id)).toContain('root:s0')

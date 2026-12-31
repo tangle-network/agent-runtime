@@ -21,6 +21,8 @@ export interface RetainedNativeStop {
    *  other effect leaves the native process unconfirmed. */
   readonly effect: RetainedRunEffect
   readonly at: string
+  /** With `not_live`: the provider found no environment. Its close says if the agent stopped. */
+  readonly environmentMissing?: boolean
   readonly error?: string
 }
 
@@ -54,12 +56,16 @@ export async function stopRetainedNativeExecution(options: {
   }).slice('sha256:'.length)}`
   // The last effect the provider confirmed, kept when the deadline cuts the stop short.
   let effect: RetainedRunEffect = 'unknown'
+  let environmentMissing = false
   const stop = async (): Promise<RetainedRunEffect> => {
     const handle =
       options.handle ??
       (await reconnectRetainedRun({ provider: options.provider, controlRef: options.controlRef }))
-    // The provider no longer holds the environment, so nothing inside it can still run.
-    if (handle === null) return 'not_live'
+    // Nothing is left to cancel. Whether the agent stopped with its environment is not known here.
+    if (handle === null) {
+      environmentMissing = true
+      return 'not_live'
+    }
     if (!sameControlCoordinates(options.controlRef, handle.controlRef)) return 'unknown'
     options.signal.throwIfAborted()
     const cancellation = await handle.cancel({
@@ -75,7 +81,8 @@ export async function stopRetainedNativeExecution(options: {
     // The deadline covers the reconnect too: its capability and environment reads are provider
     // calls, and a release that awaits this stop must not wait on a stalled one.
     effect = await awaitAbortable(stop(), options.signal)
-    return { executionId, effect, at: new Date(now()).toISOString() }
+    const at = new Date(now()).toISOString()
+    return { executionId, effect, at, ...(environmentMissing ? { environmentMissing } : {}) }
   } catch (error) {
     return {
       executionId,
@@ -96,6 +103,9 @@ export function describeRetainedNativeStops(stops: ReadonlyArray<RetainedNativeS
     .map((stop) => {
       if (stop.effect === 'cancelled') {
         return `native execution ${stop.executionId} stopped at ${stop.at}; usage unknown: killed at ${stop.at}`
+      }
+      if (stop.environmentMissing === true) {
+        return `native execution ${stop.executionId}: its environment was no longer found at ${stop.at}`
       }
       if (stop.effect === 'not_live') {
         return `native execution ${stop.executionId} was not live at ${stop.at}`
