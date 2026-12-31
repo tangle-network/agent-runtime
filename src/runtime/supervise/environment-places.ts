@@ -39,6 +39,7 @@ import {
   unprovenCloseIsFinal,
   unprovenCloseOf,
 } from '../environment-close-answer'
+import { awaitAbortable } from '../retained-run-binding'
 import { bindRuntimeLimits } from '../runtime-limits'
 import { causeChain, errMessage } from './error-message'
 import { unanswered } from './host-restart'
@@ -387,6 +388,8 @@ interface Entry {
   adoptedAt?: number
   /** When asking again was refused for room too. Its environment is only looked for since. */
   leftAt?: number
+  /** Its environment came to light after the caller of its create gave up, so no work ran in it. */
+  unused?: boolean
 }
 
 const wrappedBy = new WeakMap<EnvironmentPlace, WeakMap<object, AgentEnvironmentProvider>>()
@@ -558,6 +561,8 @@ export class EnvironmentPlace {
         state: id === undefined ? 'asked' : 'open',
         provider,
         adoptedAt: Date.now(),
+        // The resume may work in it.
+        unused: false,
         ...(id === undefined ? {} : { environmentId: id }),
       })
     }
@@ -687,13 +692,22 @@ export class EnvironmentPlace {
   /** Look once for what cut creates made: without a waiting worker, nobody asks after the run. */
   private async deleteUnanswered(): Promise<void> {
     for (const [key, entry] of [...this.entries]) {
-      if (entry.state !== 'asked' || entry.create === undefined) continue
+      if (entry.create === undefined || (entry.state !== 'asked' && !entry.unused)) continue
       const { provider } = entry.create
       try {
-        const made = await this.findMade(key, entry, provider)
-        if (made !== undefined) await this.destroyExact(made, provider)
+        if (entry.environmentId === undefined) await this.findMade(key, entry, provider)
+        if (entry.environmentId === undefined) continue
+        const signal = AbortSignal.timeout(LOOKUP_MS)
+        const at = { provider: provider.name, environmentId: entry.environmentId }
+        const made = await awaitAbortable(
+          Promise.resolve(provider.get?.(at.environmentId, { signal })),
+          signal,
+        )
+        if (made === null) this.missing(at)
+        else if (made !== undefined) await this.destroyExact(made, provider)
       } catch {
-        // Its place stays held, and whoever waits for it next asks again.
+        // Its place stays held. For the next worker that waits, the machine is asked for again, or
+        // deleted when it is known, because its entry says that it is unused.
       }
     }
   }
@@ -706,11 +720,15 @@ export class EnvironmentPlace {
   ): Promise<AgentEnvironment | undefined> {
     const signal = AbortSignal.timeout(LOOKUP_MS)
     const query = { metadata: { retainedIdempotencyKey: key } }
-    for (const { id } of (await provider.list?.(query, { signal })) ?? []) {
-      const environment = await provider.get?.(id, { signal })
+    // A provider that ignores the signal must not hold the end of a run.
+    const listed = await awaitAbortable(Promise.resolve(provider.list?.(query, { signal })), signal)
+    for (const { id } of listed ?? []) {
+      const found = Promise.resolve(provider.get?.(id, { signal }))
+      const environment = await awaitAbortable(found, signal)
       // A provider may apply the filter loosely, and only this key's environment is ours.
       if (!environment || environment.metadata?.retainedIdempotencyKey !== key) continue
-      Object.assign(entry, { state: 'open', environmentId: id, provider: provider.name })
+      const at = { environmentId: id, provider: provider.name }
+      Object.assign(entry, { state: 'open', unused: true, ...at })
       return environment
     }
     return undefined
@@ -722,7 +740,8 @@ export class EnvironmentPlace {
    * environment, or makes the one that never existed, and either is deleted at once. Once that ask
    * is refused for room, the environment is only looked for: each further ask could itself be cut
    * off and leave one. An environment that `named` knows did work, so only its own executor deletes
-   * it. `kept` ends the tries when something is left. `ask` false asks for nothing.
+   * it, unless the entry says that it is `unused`. `kept` ends the tries when something is left.
+   * `ask` false asks for nothing and leaves what it finds.
    */
   async releaseUnnamed(
     kept?: string,
@@ -743,7 +762,8 @@ export class EnvironmentPlace {
         } else if (
           environment !== undefined &&
           entry.create &&
-          !named({ provider: entry.create.provider.name, environmentId: entry.environmentId })
+          ((ask && entry.unused) ||
+            !named({ provider: entry.create.provider.name, environmentId: entry.environmentId }))
         )
           await this.destroyExact(environment, entry.create.provider)
         continue
@@ -754,14 +774,18 @@ export class EnvironmentPlace {
       if (entry.leftAt === undefined) {
         try {
           environment = await sendCreate(entry, asked, { ...input, signal })
+          entry.unused = true
         } catch (error) {
           // `sendCreate` read this refusal as proof that nothing exists under the key.
           if (unmade(entry)) continue
           if (!refusedForRoom(error)) throw error
-          entry.leftAt = Date.now()
+          // What is parked still exists, however long nothing lists it, so it is asked for again.
+          const parked = namesParked(error)
+          if (!parked) entry.leftAt = Date.now()
+          environment = await this.findMade(key, entry, asked)
+          if (environment === undefined && parked) throw error
         }
-      }
-      environment ??= await this.findMade(key, entry, asked)
+      } else environment = await this.findMade(key, entry, asked)
       if (environment !== undefined) {
         await this.destroyExact(environment, asked)
         continue
@@ -835,10 +859,15 @@ export class EnvironmentPlace {
     const signal = AbortSignal.timeout(LOOKUP_MS)
     try {
       if (environment.destroy === undefined) throw new Error('the environment cannot be destroyed')
-      assertProvenClose(environment, await environment.destroy({ signal }))
+      // Read inside the awaited work: an answer that comes after this wait still counts.
+      const closed = Promise.resolve(environment.destroy({ signal })).then((answer: unknown) =>
+        assertProvenClose(environment, answer),
+      )
+      await awaitAbortable(closed, signal)
     } catch (error) {
       if (unprovenCloseOf(environment) !== undefined) throw error
-      if ((await provider.get?.(environment.id, { signal })) !== null) throw error
+      const left = Promise.resolve(provider.get?.(environment.id, { signal }))
+      if ((await awaitAbortable(left, signal)) !== null) throw error
     }
     this.gone({ provider: provider.name, environmentId: environment.id })
   }
@@ -861,6 +890,8 @@ async function sendCreate(
       state: 'open',
       environmentId: environment.id,
       provider: provider.name,
+      // An answer after the caller gave up is one that nobody takes.
+      unused: input.signal?.aborted === true,
     })
     return environment
   } catch (error) {
@@ -881,18 +912,20 @@ const unmade = (entry: Entry): boolean => entry.state === 'empty'
 
 const keyIsSpent = (error: unknown): boolean => causeChain(error).some(isSpentCreateKeyRefusal)
 
+/** `HOST_SLOT_UNAVAILABLE` names a parked environment that still exists. */
+const namesParked = (error: unknown): boolean =>
+  causeChain(error).some(
+    (cause) => String(Reflect.get(cause, 'code')).toLowerCase() === 'host_slot_unavailable',
+  )
+
 /** A client asks again inside one create. Cut off by a limit or by `signal`, it throws the earlier
- *  refusal as the cause, and the request without an answer may have made a machine.
- *  `HOST_SLOT_UNAVAILABLE` names a parked environment that still exists. */
+ *  refusal as the cause, and the request without an answer may have made a machine. */
 const madeNothing = (error: unknown, signal: AbortSignal | undefined): boolean =>
   provesNothingCreated(error) ||
   (refusedForRoom(error) &&
     signal?.aborted !== true &&
-    !causeChain(error).some(
-      (cause) =>
-        unanswered(cause) ||
-        String(Reflect.get(cause, 'code')).toLowerCase() === 'host_slot_unavailable',
-    ))
+    !namesParked(error) &&
+    !causeChain(error).some(unanswered))
 
 /** A client error the provider answered for good. The refusals that can leave an environment behind,
  *  or that say only "not now", are none, nor is one that ended several creates of one request. */

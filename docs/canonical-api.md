@@ -519,6 +519,7 @@ The same rules keep it as at release: an unresolved checkpoint request, or a wor
 A request that the provider does not know of counts as never made after ten times `workspace-checkpoint-seconds`; until then its place is waited for, and `waitsFor` of the allocator says so, as does `environmentWait` in `observe_agent` and in a manager's wake.
 A create that was cut off, and whose key is then refused for room, is not asked for again: Runtime looks for its machine in the provider's `list` and deletes it, and counts the create as never made after ten minutes without one.
 A provider without `list` cannot show such a machine, so there is a small risk that one runs on, uncounted.
+A machine that is listed later than that, or without its create key, runs on uncounted.
 When a run that cannot be resumed ends, Runtime looks once more for the machines of such creates.
 An environment that the provider closed without proof that its agent stopped keeps its place even when it is deleted; resume with a larger `environmentPlaces` to make room.
 Keep a provider's `name` while a run can still resume: the resume asks for what is left by that name, so after a rename the place stays held although the machine is deleted.

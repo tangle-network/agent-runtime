@@ -200,8 +200,8 @@ const noRoom = () =>
 /**
  * A worker that is cancelled once its first create was cut off as the Sandbox client's is: refused
  * once, that asks again inside the same create, gets no answer, and throws its limit or the abort
- * with the refusal as the cause. `made` is what the service did without an answer, and `later`
- * answers every later ask.
+ * with the refusal as the cause. `made` is what the service did without an answer, or what it
+ * answers after the cancel (`a late answer`), and `later` answers every later ask.
  */
 function cutWorker(
   provider: AgentEnvironmentProvider,
@@ -213,10 +213,11 @@ function cutWorker(
   let asks = 0
   const create: Create = async (input) => {
     if (asks++ > 0) return later(input)
-    await made(input)
+    const environment = await made(input)
     setTimeout(() => cancel(), 20)
-    if (endedBy === 'a cancel')
+    if (endedBy !== 'its own limit')
       await new Promise((resolve) => input.signal!.addEventListener('abort', resolve))
+    if (endedBy === 'a late answer') return environment as Awaited<ReturnType<Create>>
     throw Object.assign(new Error('no answer', { cause: noRoom() }), {
       name: endedBy === 'a cancel' ? 'AbortError' : 'TimeoutError',
     })
@@ -241,6 +242,7 @@ it.each([
   { endedBy: 'a cancel', next: 'done', asks: 2 },
   // No worker waits for the place, so the end of the run looks for the machine.
   { endedBy: 'a cancel', next: undefined, asks: 1 },
+  { endedBy: 'a late answer', next: undefined, asks: 1 },
 ])(
   'a machine made after a refusal for room is deleted when $endedBy ends its create (next worker: $next)',
   async ({ endedBy, next, asks }) => {
@@ -296,6 +298,59 @@ it.each([
     expect([places.open, await standing()]).toEqual([0, []])
   },
 )
+
+it('a machine that the end of a run finds and cannot delete is deleted for the next run', async () => {
+  const failures = [failure(503, 'try again')]
+  const { provider, standing } = await service({
+    destroy: () => {
+      const thrown = failures.shift()
+      if (thrown !== undefined) throw thrown
+    },
+  })
+  const places = createEnvironmentPlaces(1)
+  const cut = cutWorker(provider, provider.create, provider.create)
+  await team([], provider, places, {}, undefined, cut.start)
+  expect([places.open, (await standing()).length, failures.length]).toEqual([1, 1, 0])
+  const { ended } = await team(['next'], (await service({})).provider, places)
+  expect(await standing(), 'machines left').toEqual([])
+  expect([ended.next, places.open]).toEqual(['done', 0])
+})
+
+it('a provider whose list never answers does not hold the end of a run', async () => {
+  const { provider } = await service({})
+  // Runtime gives a lookup 30 s. Here that is a tenth of a second.
+  const timeout = AbortSignal.timeout.bind(AbortSignal)
+  const lookups = vi
+    .spyOn(AbortSignal, 'timeout')
+    .mockImplementation((ms) => timeout(ms === 30_000 ? 100 : ms))
+  onTestFinished(() => {
+    lookups.mockRestore()
+  })
+  const silent = { ...provider, list: () => new Promise<never>(() => {}) }
+  const cut = cutWorker(silent, provider.create, provider.create)
+  const places = createEnvironmentPlaces(1)
+  const held = new Promise((resolve) => setTimeout(resolve, 5_000, 'held'))
+  const run = team([], provider, places, {}, undefined, cut.start).then(({ kind }) => kind)
+  expect(await Promise.race([run, held])).toBe('winner')
+  // Whether a machine was made is still not known.
+  expect(places.open).toBe(1)
+})
+
+it('a parked machine that its provider cannot list keeps its place until it is deleted', async () => {
+  const now = fastClock()
+  const { provider, standing } = await service({})
+  const parkedUntil = now() + 11 * 60_000
+  const cut = cutWorker({ ...provider, list: undefined }, provider.create, (input) => {
+    if (now() < parkedUntil)
+      throw Object.assign(failure(503, 'parked'), { code: 'HOST_SLOT_UNAVAILABLE' })
+    return provider.create(input)
+  })
+  const places = createEnvironmentPlaces(1)
+  const options = { teardownConfirmMs: 60_000, signal: AbortSignal.timeout(30_000) }
+  const { ended } = await team(['next'], provider, places, options, undefined, cut.start)
+  expect(await standing(), 'machines left').toEqual([])
+  expect([ended.next, places.open]).toEqual(['done', 0])
+})
 
 it('an environment whose agent may still run does not keep Runtime from deleting the next one', async () => {
   // Only the first close leaves its agent in doubt.
