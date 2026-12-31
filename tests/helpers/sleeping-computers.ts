@@ -1,11 +1,13 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/agent-interface'
-import type {
-  AgentEnvironment,
-  AgentEnvironmentProvider,
-  AgentTurnInput,
+import {
+  type AgentEnvironment,
+  type AgentEnvironmentProvider,
+  type AgentTurnInput,
+  EnvironmentProviderError,
 } from '@tangle-network/agent-interface/environment-provider'
+import type { SleepingEnvironment } from '../../src/runtime/environment-provider/kept-computer'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
@@ -23,7 +25,12 @@ export interface Turn {
   readonly after: string | undefined
 }
 
-type Computers = Record<string, { readonly name: string; state: 'running' | 'asleep' }>
+interface StubComputer {
+  readonly name: string
+  state: 'running' | 'asleep'
+  files: string
+}
+type Computers = Record<string, StubComputer>
 
 /** A provider whose computers stop and start again with their files. Its whole state is on disk, so
  *  that a second process finds what a killed one left. */
@@ -47,6 +54,10 @@ export function sleepingComputers(directory: string) {
     beforeSleep: (_name: string): unknown => undefined,
     beforeWake: (_name: string): unknown => undefined,
     beforeTurn: (_name: string): unknown => undefined,
+    /** What a start finds instead of the files that the computer had. */
+    comesBack: (): 'backup' | 'empty disk' | undefined => undefined,
+    /** The files that each start had to find. */
+    wanted: [] as string[],
     asked: [] as string[],
     mostRunning: 0,
     computers,
@@ -62,20 +73,28 @@ export function sleepingComputers(directory: string) {
     const { id } = environment
     const { name } = computers()[id]!
     const declared = await base.capabilities()
-    const pair = {
+    const pair: Pick<SleepingEnvironment, 'sleep' | 'wake'> = {
       sleep: async () => {
         service.asked.push(`sleep ${name}`)
         await service.beforeSleep(name)
         change((all) => {
           if (all[id] !== undefined) all[id].state = 'asleep'
         })
+        return { filesystemId: computers()[id]?.files ?? '' }
       },
-      wake: async () => {
+      wake: async ({ filesystemId }) => {
         service.asked.push(`wake ${name}`)
+        service.wanted.push(filesystemId)
         await service.beforeWake(name)
+        const found = service.comesBack()
         change((all) => {
           all[id]!.state = 'running'
+          all[id]!.files = found ?? all[id]!.files
         })
+        const { files } = computers()[id]!
+        if (files === filesystemId) return { files: 'same', filesystemId }
+        if (files === 'backup') return { files: 'restored', filesystemId: files }
+        throw new EnvironmentProviderError('conflict', `it came back with an ${files}`)
       },
     }
     return {
@@ -129,7 +148,7 @@ export function sleepingComputers(directory: string) {
       const environment = await base.create(input)
       const name = typeof input.profile === 'string' ? '' : input.profile.name!
       change((all) => {
-        all[environment.id] ??= { name, state: 'running' }
+        all[environment.id] ??= { name, state: 'running', files: 'first files' }
       })
       return await wrap(environment)
     },

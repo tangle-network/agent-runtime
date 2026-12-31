@@ -4,11 +4,12 @@ import { perWorker, sleepingComputers, workerProfile } from './sleeping-computer
 /**
  * A manager process with one worker. It dies once the journal says that the worker finished: while
  * its computer still runs (`running`), once it sleeps (`asleep`), or after the worker was called
- * back and as its computer is asked to start (`called-back`). `resume` is the next process.
+ * back and as its computer is asked to start (`called-back`), or as the turn is sent to a computer
+ * that was rebuilt (`rebuilt`). `resume` is the next process.
  */
 const [directory, phase] = process.argv.slice(2) as [
   string,
-  'running' | 'asleep' | 'called-back' | 'resume',
+  'running' | 'asleep' | 'called-back' | 'rebuilt' | 'resume',
 ]
 const { service, context, makeWorkerAgent, run } = sleepingComputers(directory)
 const die = (): never => {
@@ -18,6 +19,10 @@ const die = (): never => {
 const never = new Promise<never>(() => {})
 if (phase === 'running') service.beforeSleep = () => never
 if (phase === 'called-back') service.beforeWake = die
+if (phase === 'rebuilt') {
+  service.comesBack = () => 'backup'
+  service.beforeTurn = () => service.wanted.length > 0 && die()
+}
 
 const ended: string[] = []
 const result = await run(

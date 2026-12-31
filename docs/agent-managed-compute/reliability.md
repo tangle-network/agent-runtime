@@ -144,10 +144,14 @@ The next turn after a restart runs on the model that was chosen during the wait,
 
 A manager can give a finished worker its work back: `steer_agent` to that worker, or `spawn_worker` with `continuity: 'resume'`, starts a new worker in the same environment, with its files and its conversation, a new budget and its own result (`SpawnOpts.returnable`, `SpawnOpts.returnTo`).
 The manager gets the finished worker's result first; then the computer sleeps, if the provider's environment offers `sleep` and `wake`, and gives its environment place to another worker.
-A wake waits for a place, for room and for money as a new worker does. If the computer does not start again, the new worker settles down with the reason, its environment is deleted, and the earlier result stays readable.
+A wake waits for a place, for room and for money as a new worker does. If the computer does not start again, or comes back with other files, the new worker gets no turn: it settles down with the reason, its environment is deleted, and the earlier result stays readable.
+If the provider rebuilt the computer from a backup, the new worker's task begins by saying so.
 The computer is deleted when the manager ends, on `cancel_worker`, after `returned-worker-seconds` (a day), and at once when the provider does not confirm the stop or the run has no budget left for another round.
 Where the provider has no such pair, the environment is deleted when the worker finishes.
 Only leaf workers of the running manager process can be called back: not one that holds Runtime tools, such as a manager, not the items of a map or the nodes of a route, and none that finished before a restart.
+The first confirmed stop names the files of the computer (`filesystemId`), and `files` in every later row of the wait keeps that name for the next `wake`.
+If the provider rebuilt the computer from a backup, the row has `files.restored`, and the next turn begins by telling the leaf that files outside its home directory may be missing.
+If the computer comes back with other files, or the provider cannot say which, the leaf gets no further turn: its computer is stopped and kept, it settles down at once, and the reason says why.
 
 A shared-box worker (`sharedBoxPlacement`) takes the same pause inside its own turn.
 Its refused `opencode run` ends, and the worker waits by the same rule in its own directory.

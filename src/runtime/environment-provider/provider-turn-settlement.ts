@@ -9,7 +9,7 @@ import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
 import { unaffordableSignal, unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
 import { budgetUsd, usdLimitHolds } from '../util'
-import { KeptComputer } from './kept-computer'
+import { computerOf } from './kept-computer'
 import { destroyExecutorEnvironment } from './provider-environment-teardown'
 import {
   failedTurnOutcome,
@@ -344,16 +344,12 @@ export class ProviderTurnSettlement {
 
   private returnable(): boolean {
     const { retention, scope } = this.args
-    const { state, provider } = scope
-    if (
-      retention?.holdForReturn?.() !== true ||
-      this.settled?.outcome !== undefined ||
-      state.sourcePreservationRequired
+    return (
+      retention?.holdForReturn?.() === true &&
+      this.settled?.outcome === undefined &&
+      !scope.state.sourcePreservationRequired &&
+      computerOf(scope, this.environment)?.state === 'awake'
     )
-      return false
-    if (state.kept?.at.environmentId !== this.environment.id)
-      state.kept = KeptComputer.of(provider.name, this.environment)
-    return state.kept?.state === 'awake'
   }
 
   private destroys(held: boolean): boolean {

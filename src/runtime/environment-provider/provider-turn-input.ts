@@ -167,7 +167,8 @@ export function taskToTurnInput(task: unknown, signal: AbortSignal): AgentTurnIn
   return { prompt: taskToPrompt(task), signal }
 }
 
-function taskToPrompt(task: unknown): string {
+/** The text of a task that no mapping of the caller's own turns into a turn. */
+export function taskToPrompt(task: unknown): string {
   if (typeof task === 'string') return task
   if (task && typeof task === 'object') {
     const record = task as Record<string, unknown>

@@ -58,6 +58,8 @@ export interface CarriedModelSelection {
 export interface ContinuedEnvironment {
   readonly environment?: AgentEnvironment
   readonly computer?: KeptComputer
+  /** After a restart: the files that its computer has to come back with, where a stop named them. */
+  readonly files?: RetainedExecutorPause['files']
 }
 
 export interface RetainedExecutorContext extends Partial<CarriedModelSelection> {
@@ -136,6 +138,7 @@ export interface RetainedExecutorContext extends Partial<CarriedModelSelection> 
   /** Journal the input of this invocation, with the model it runs on, and return the context that
    *  runs it. Set while that input is missing (`RetainedMoneyWait.refusedRun`). */
   readonly startInvocation?: (
+    task: unknown,
     selection: CarriedModelSelection | undefined,
   ) => Promise<RetainedExecutorContext>
   /** Journal a pause of this node on an unavailable upstream: infrastructure time. */
@@ -728,6 +731,8 @@ export interface RetainedMoneyWait {
     readonly environmentId: string
     readonly stopped: boolean
   }
+  /** The files that its next wake has to find. `restored` until an input tells the worker. */
+  readonly files?: RetainedExecutorPause['files']
   /** The refused turn, when no input followed it. The next one is journaled only once the computer
    *  runs, with the model that was chosen meanwhile in that turn's session. */
   readonly refusedRun?: AgentExactRunControlRef

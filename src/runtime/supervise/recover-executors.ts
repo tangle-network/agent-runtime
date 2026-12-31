@@ -27,7 +27,7 @@ import {
 } from './budget'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { notJudgedBeforeSettlement } from './judgement'
-import { LEAF_CONTINUATION_TASK } from './leaf-continuation'
+import { afterRebuild, LEAF_CONTINUATION_TASK } from './leaf-continuation'
 import { addResourceSpend, withBudgetResources } from './resources'
 import {
   BUDGET_CONTINUATION_TASK,
@@ -572,7 +572,9 @@ async function leafContinuation(
   }
   await assertRecordedResult(node, priorResult, owned, opts)
   // A pause before that result is one that this invocation's own turn ended.
-  const moneyWait = moneyWaitOf(owned.slice(owned.indexOf(priorResult)), priorSession)
+  // An input that is not journaled yet told the worker nothing.
+  const journaled = refusedRun === undefined ? owned : before
+  const moneyWait = moneyWaitOf(journaled.slice(owned.indexOf(priorResult)), priorSession)
   const task = await opts.blobs.get(latestInput.taskRef)
   if (task === undefined || contentAddress(task) !== latestInput.taskRef) {
     throw new RuntimeRunStateError(`continuation task for '${node.id}' is missing or corrupt`)
@@ -597,11 +599,15 @@ function moneyWaitOf(
 ): RetainedMoneyWait | undefined {
   const pause = events.filter((event) => event.kind === 'paused').at(-1)
   if (pause?.kind !== 'paused' || pause.moneySince === undefined) return undefined
+  const later = events.slice(events.indexOf(pause))
   // Only a computer that runs again gets a turn.
-  const runs = events.slice(events.indexOf(pause)).some(({ kind }) => kind === 'execution-admitted')
+  const runs = later.some(({ kind }) => kind === 'execution-admitted')
+  const told = later.some(({ kind }) => kind === 'execution-input')
   const stopped = pause.keptEnvironment?.state === 'stopped'
+  const { files } = pause
   return {
     since: pause.moneySince,
+    ...(files && { files: told ? { filesystemId: files.filesystemId } : files }),
     ...(session !== undefined &&
       !runs && {
         keptEnvironment: {
@@ -637,7 +643,8 @@ async function continuationInput(
  * A node that continues a settled node's held environment, recovered in its first invocation: it
  * runs in the environment and session of its predecessor's last environment admission, so the
  * recovery neither creates a second environment nor leaves the held one behind. After a budget stop
- * the node has a key; without one, its manager called a finished worker back with this task.
+ * the node has a key; without one, its manager called a finished worker back with this task. Its
+ * input was journaled before its computer started, so a rebuild since then is added to it here.
  */
 function heldContinuation(
   node: Spawned,
@@ -663,17 +670,21 @@ function heldContinuation(
   }
   const own = events.filter((event) => event.id === node.id)
   const moneyWait = moneyWaitOf(own, priorSession)
+  const named = own.flatMap((event) => (event.kind === 'paused' ? (event.files ?? []) : []))
+  const back = named.at(-1) ?? continues.files
+  const files = back && { files: { filesystemId: back.filesystemId } }
+  const first = node.key === undefined ? task : BUDGET_CONTINUATION_TASK
   // Its computer can sleep until its first turn is sent.
   const unsent = !admissions.some((admission) => admission.phase === 'dispatched')
   return {
-    task: node.key === undefined ? task : BUDGET_CONTINUATION_TASK,
+    task: back?.restored ? afterRebuild(first) : first,
     inputSeq: latestInput.seq,
     executionId: node.id,
     priorSession,
     ...(latestInput.modelSelection && { modelSelection: latestInput.modelSelection }),
     ...(latestInput.previousRun && { previousRun: latestInput.previousRun }),
-    ...(unsent && { continued: {} }),
-    ...(moneyWait && { moneyWait }),
+    ...(unsent && { continued: { ...files } }),
+    ...(moneyWait && { moneyWait: { ...moneyWait, ...files } }),
   }
 }
 

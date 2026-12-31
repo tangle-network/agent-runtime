@@ -23,7 +23,7 @@ import {
   unavailableResumeAt,
 } from '../supervise/upstream-unavailable'
 import { budgetUsd, errorMessage, sleep, usdLimitHolds } from '../util'
-import { computerHolder, SWITCH_MS } from './kept-computer'
+import { computerHolder, hasOtherFiles, SWITCH_MS } from './kept-computer'
 import type { ProviderExecutorScope } from './provider-executor-state'
 import { formatCorrection, isFormatCorrection } from './provider-format-correction'
 import {
@@ -31,7 +31,7 @@ import {
   type StreamProviderExecutorArgs,
   streamProviderExecutor,
 } from './provider-invocation'
-import { MoneyWait } from './provider-money-wait'
+import { MoneyWait, REBUILT } from './provider-money-wait'
 import { profileOnModel } from './provider-turn-input'
 import { ValidationError } from './provider-validation-error'
 
@@ -235,7 +235,21 @@ async function wakeContinued(
       state.waitingNote = 'its computer starts again with its files'
       try {
         const left = deadlineMs > 0 ? deadlineMs - Date.now() : Number.POSITIVE_INFINITY
-        return await kept.wake(computerHolder(ctx), signal, Math.max(SWITCH_MS, left))
+        await kept.wake(computerHolder(ctx), signal, Math.max(SWITCH_MS, left))
+        // Journaled before the turn, so that a resume sends the same one.
+        if (kept.files?.restored)
+          await money.keptOnStop(async () =>
+            retention.onPause?.({
+              attempt: 0,
+              signal: 'computer-rebuilt',
+              cause: REBUILT,
+              attemptMs: 0,
+              pauseMs: 0,
+              madeProgress: false,
+              files: kept.files,
+            }),
+          )
+        return
       } catch (error) {
         signal.throwIfAborted()
         if (unaffordableSignal(error) !== undefined && retention.refusedForMoney)
@@ -248,8 +262,11 @@ async function wakeContinued(
     // Its own turn was not sent, so nothing of it is left to reconcile.
     if (retention.admissions.length > 0) throw error
     state.pending = false
+    const what = hasOtherFiles(error)
+      ? 'did not come back with the files it had when it stopped'
+      : 'did not start again'
     throw new TurnNotStartedError(
-      `the computer it was to go on in did not start again: ${errorMessage(error)}`,
+      `the computer it was to go on in ${what}: ${errorMessage(error)}`,
       true,
     )
   } finally {
@@ -285,14 +302,20 @@ export async function* runProviderExecution(
       await money.afterRestart(retention, retention.moneyWait)
       // Its next turn is not admitted yet, so nothing is left to reconcile.
       if (retention.admissions.length === 0) state.pending = false
+      invocation.task = money.nextTask(task)
       const { startInvocation } = retention
       if (startInvocation !== undefined)
         invocation.retention = await money.keptOnStop(async () =>
-          startInvocation(await nextInvocationModel(scope, retention, linked.signal)),
+          startInvocation(
+            invocation.task,
+            await nextInvocationModel(scope, retention, linked.signal),
+          ),
         )
     }
-    if (retention?.continued !== undefined)
+    if (retention?.continued !== undefined) {
       await wakeContinued(scope, retention, money, linked.signal)
+      invocation.task = money.nextTask(invocation.task)
+    }
     for (let attempt = 1; ; attempt += 1) {
       const continued = attempt > 1
       state.transcriptTask = invocation.task
@@ -457,8 +480,9 @@ async function pauseForContinuation(
   // Cancelled or past its deadline during the pause: the refused turn's committed result is
   // the execution's outcome, and the kept environment is released by teardown.
   signal.throwIfAborted()
+  const task = money.nextTask(scope.continuationTask)
   const start = async (): Promise<RetainedExecutorContext> =>
-    continueInvocation(scope.continuationTask, await nextInvocationModel(scope, retention, signal))
+    continueInvocation(task, await nextInvocationModel(scope, retention, signal))
   const next = await (refusal.money ? money.keptOnStop(start) : start())
   if (next.executionId === undefined) {
     throw new ValidationError(
@@ -468,7 +492,7 @@ async function pauseForContinuation(
   return {
     idle,
     invocation: {
-      task: scope.continuationTask,
+      task,
       retention: next,
       executionId: next.executionId,
       recovering: false,

@@ -5,11 +5,14 @@
  * keeps its environment place and its worker slot. Only a confirmed stop lends them, and only after
  * `confirmed`, in which the owner journals it. A start that is refused for money or for room is
  * clear: it still sleeps.
+ *
+ * The first confirmed stop names the files of the computer, and every wake has to find those again.
  */
 
-import type {
-  AgentEnvironment,
-  AgentEnvironmentProvider,
+import {
+  type AgentEnvironment,
+  type AgentEnvironmentProvider,
+  isEnvironmentProviderError,
 } from '@tangle-network/agent-interface/environment-provider'
 import { runAbortable } from '../supervise/abortable'
 import {
@@ -17,18 +20,38 @@ import {
   type EnvironmentRef,
   environmentPlaceOf,
 } from '../supervise/environment-places'
+import type { RetainedExecutorPause } from '../supervise/retained-executor'
 import type { ExecutorContext } from '../supervise/types'
 import { refusedForRoom, unaffordableSignal } from '../supervise/upstream-unavailable'
 import { type WorkerSlotYield, workerSlotSeamKey } from '../supervise/worker-slots'
+import type { ProviderExecutorScope } from './provider-executor-state'
 
 /** How long the provider may take to stop a computer or to start it. */
 export const SWITCH_MS = 5 * 60_000
 
-/** The optional pair of an environment whose computer can stop and start again with its files. */
+/** The optional pair of an environment whose computer can stop and start again with its files, as
+ *  `AgentEnvironment` declares it from agent-interface 5.11.0 on. No earlier release has it. */
 export type SleepingEnvironment = AgentEnvironment & {
-  sleep?(options?: { readonly signal?: AbortSignal }): Promise<void>
-  wake?(options?: { readonly signal?: AbortSignal }): Promise<void>
+  sleep?(options?: { signal?: AbortSignal }): Promise<{ filesystemId: string }>
+  wake?(options: {
+    filesystemId: string
+    signal?: AbortSignal
+  }): Promise<{ files: 'same' | 'restored'; filesystemId: string }>
 }
+
+type SleepingPair = Required<Pick<SleepingEnvironment, 'sleep' | 'wake'>>
+
+/** The environment, when it offers the whole pair. */
+export const sleepingPair = (
+  environment: SleepingEnvironment | undefined,
+): SleepingPair | undefined =>
+  environment?.sleep === undefined || environment.wake === undefined
+    ? undefined
+    : (environment as SleepingPair)
+
+/** The files that a wake has to find, by the first confirmed stop or the last rebuild. `restored`
+ *  until a turn tells the worker. */
+type ComputerFiles = RetainedExecutorPause['files']
 
 /** What the computer's worker holds while it runs, and lends while it is stopped. */
 export interface ComputerHolder {
@@ -42,70 +65,54 @@ export const computerHolder = (ctx: ExecutorContext): ComputerHolder => ({
   slot: ctx.seams?.[workerSlotSeamKey] as WorkerSlotYield | undefined,
 })
 
-interface Switches {
-  sleep(signal: AbortSignal): Promise<unknown>
-  wake(signal: AbortSignal): Promise<unknown>
-}
-
 export class KeptComputer {
   private stopping: Promise<unknown> | undefined
 
   private constructor(
     readonly at: EnvironmentRef,
-    private readonly switches: Switches,
+    /** Its environment's pair. A wake asks for a fresh one. */
+    private readonly pair: (
+      signal: AbortSignal,
+      fresh?: boolean,
+    ) => Promise<SleepingPair | undefined>,
     /** `unsure`: a stop or a start was asked for and not confirmed. */
     public state: 'awake' | 'unsure' | 'stopped',
+    public files: ComputerFiles,
   ) {}
 
   /** The running computer behind an environment, when it offers the whole pair. */
   static of(
     provider: string,
     environment: SleepingEnvironment | undefined,
+    files?: ComputerFiles,
   ): KeptComputer | undefined {
-    if (environment?.sleep === undefined || environment.wake === undefined) return undefined
-    const pair = { sleep: environment.sleep, wake: environment.wake }
-    return new KeptComputer(
-      { provider, environmentId: environment.id },
-      {
-        sleep: (signal) => pair.sleep.call(environment, { signal }),
-        wake: (signal) => pair.wake.call(environment, { signal }),
-      },
-      'awake',
-    )
+    const pair = sleepingPair(environment)
+    if (environment === undefined || pair === undefined) return undefined
+    const at = { provider, environmentId: environment.id }
+    return new KeptComputer(at, async () => pair, 'awake', files)
   }
 
   /** One that an earlier process kept. A provider can start a stopped computer to answer a lookup,
    *  so only a stop or a wake looks for it. `found` gets each environment a lookup returns. */
   static named(
     provider: AgentEnvironmentProvider,
-    at: EnvironmentRef,
+    { provider: name, environmentId }: EnvironmentRef,
     state: 'unsure' | 'stopped',
+    files: ComputerFiles,
     found: (environment: AgentEnvironment) => void,
   ): KeptComputer {
     let known: SleepingEnvironment | undefined
-    const lookup = async (signal: AbortSignal): Promise<SleepingEnvironment | undefined> => {
-      known = (await provider.get?.(at.environmentId, { signal })) ?? undefined
-      if (known !== undefined) found(known)
-      return known
-    }
     return new KeptComputer(
-      { provider: at.provider, environmentId: at.environmentId },
-      {
-        sleep: async (signal) => {
-          let environment = known
-          try {
-            environment ??= await lookup(signal)
-          } catch (error) {
-            // Its provider would have to start it to answer, and refused: it is stopped.
-            if (refusedToStart(error)) return
-            throw error
-          }
-          if (environment?.sleep === undefined) throw new Error('its provider cannot stop it')
-          await environment.sleep({ signal })
-        },
-        wake: async (signal) => (await lookup(signal))?.wake?.({ signal }),
+      { provider: name, environmentId },
+      async (signal, fresh) => {
+        if (known === undefined || fresh) {
+          known = (await provider.get?.(environmentId, { signal })) ?? undefined
+          if (known !== undefined) found(known)
+        }
+        return sleepingPair(known)
       },
       state,
+      files,
     )
   }
 
@@ -128,7 +135,7 @@ export class KeptComputer {
     if (this.state === 'stopped') return true
     this.state = 'unsure'
     try {
-      await within(SWITCH_MS, signal, this.switches.sleep)
+      await within(SWITCH_MS, signal, (bound) => this.askToStop(bound))
     } catch {
       signal.throwIfAborted()
       return false
@@ -165,7 +172,7 @@ export class KeptComputer {
       await starting?.()
     }
     try {
-      await within(SWITCH_MS, signal, this.switches.wake)
+      await within(SWITCH_MS, signal, (bound) => this.askToStart(bound))
     } catch (error) {
       if (slept && refusedToStart(error) && !signal.aborted) {
         this.state = 'stopped'
@@ -176,6 +183,36 @@ export class KeptComputer {
     this.state = 'awake'
   }
 
+  private async askToStop(signal: AbortSignal): Promise<void> {
+    let pair: SleepingPair | undefined
+    try {
+      pair = await this.pair(signal)
+    } catch (error) {
+      // Its provider would have to start it to answer, and refused: it is stopped.
+      if (refusedToStart(error)) return
+      throw error
+    }
+    if (pair === undefined) throw new Error('its provider cannot stop it')
+    await this.nameFiles(pair, signal)
+  }
+
+  private async askToStart(signal: AbortSignal): Promise<void> {
+    const pair = await this.pair(signal, true)
+    if (pair === undefined) return
+    // No stop has named its files yet, as when the answer of one was lost.
+    const { filesystemId } = this.files ?? (await this.nameFiles(pair, signal))
+    const back = await pair.wake({ filesystemId, signal })
+    if (back.files === 'restored') this.files = { filesystemId: back.filesystemId, restored: true }
+  }
+
+  /** Stop the computer. The first stop names its files: a later one could name those of a wake that
+   *  failed. */
+  private async nameFiles(pair: SleepingPair, signal: AbortSignal) {
+    const { filesystemId } = await pair.sleep({ signal })
+    this.files ??= { filesystemId }
+    return this.files
+  }
+
   /** Give the place and the slot of the stopped computer to another worker. */
   lend({ place, slot }: ComputerHolder): void {
     place?.sleep(this.at)
@@ -183,9 +220,27 @@ export class KeptComputer {
   }
 }
 
+/** The computer of the environment that this executor's worker runs in now. One whose machine was
+ *  lost goes on in another environment. */
+export function computerOf(
+  { state, provider, retention }: ProviderExecutorScope,
+  environment: AgentEnvironment | undefined,
+): KeptComputer | undefined {
+  if (state.kept === undefined || state.kept.at.environmentId !== environment?.id) {
+    const { moneyWait, priorSession } = retention ?? {}
+    const files = priorSession?.environmentId === environment?.id ? moneyWait?.files : undefined
+    state.kept = KeptComputer.of(provider.name, environment, files)
+  }
+  return state.kept
+}
+
 /** Refused for money or for room, a computer was not started. One that runs needs neither. */
 const refusedToStart = (error: unknown): boolean =>
   unaffordableSignal(error) !== undefined || refusedForRoom(error)
+
+/** A wake that found other files than the last stop left, or a provider that names none. */
+export const hasOtherFiles = (error: unknown): boolean =>
+  isEnvironmentProviderError(error) && error.code === 'conflict'
 
 async function within(
   ms: number,

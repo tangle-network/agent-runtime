@@ -1,0 +1,3 @@
+type: patch
+---
+A worker that waited for its payer's money now goes on only when its computer has the files it went to sleep with. The `paused` row names them in `files.filesystemId`, also for a resume, and every `wake` compares. When the provider rebuilt the computer from a backup, the next turn begins by telling the worker that files outside its home directory may be missing. When the computer comes back with other files, the worker gets no further turn: its computer is stopped and kept, and the reason says why. A provider of your own that offers `sleep` and `wake` has to return `{ filesystemId }` from `sleep` and `{ files, filesystemId }` from `wake`, as `AgentEnvironment` declares them in agent-interface 5.11.0.

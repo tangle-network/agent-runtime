@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
 import type { SettledWorker } from '../../src/mcp/tools/coordination-contracts'
 import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
+import { REBUILT_COMPUTER_NOTICE } from '../../src/runtime/supervise/leaf-continuation'
 import type { SupervisorOpts } from '../../src/runtime/supervise/types'
 import { compileFixture } from '../helpers/compile-fixture'
 import { perWorker, sleepingComputers, workerProfile } from '../helpers/sleeping-computers'
@@ -223,11 +224,45 @@ it('waits for room when its computer cannot start at once', async () => {
   expect(new Set(service.turns().map(({ environmentId }) => environmentId)).size).toBe(1)
 })
 
-it('says so when its computer does not start again, and keeps the earlier result', async () => {
+it('tells a returned worker once that its computer was rebuilt from a backup', async () => {
   const { service, manage } = await manager()
-  service.beforeWake = () => {
-    throw new Error('its disk is broken')
-  }
+  service.comesBack = () => (service.wanted.length === 1 ? 'backup' : undefined)
+  await manage(async (call, next) => {
+    const profile = workerProfile('writer')
+    let { workerId } = await call('spawn_worker', { profile, task: 'Write it.' })
+    await next()
+    for (const instruction of ['Shorten it.', 'Once more.']) {
+      await until(() => states(service)[0] === 'writer asleep')
+      workerId = (await call('steer_agent', { workerId, instruction })).workerId
+      expect(await next()).toMatchObject({ status: 'done', id: workerId })
+    }
+    return 'finished'
+  })
+  expect(service.turns().map(({ prompt }) => prompt)).toEqual([
+    'Write it.',
+    `${REBUILT_COMPUTER_NOTICE} Shorten it.`,
+    'Once more.',
+  ])
+  expect(service.wanted).toEqual(['first files', 'backup'])
+})
+
+it.each([
+  {
+    why: 'does not start again',
+    beforeWake: () => {
+      throw new Error('its disk is broken')
+    },
+    reason: ['did not start again', 'its disk is broken'],
+  },
+  {
+    why: 'has other files',
+    comesBack: () => 'empty disk' as const,
+    reason: ['did not come back with the files it had', 'it came back with an empty disk'],
+  },
+])('says so when its computer $why, and keeps the earlier result', async (row) => {
+  const { service, manage } = await manager()
+  service.beforeWake = row.beforeWake ?? service.beforeWake
+  service.comesBack = row.comesBack ?? service.comesBack
   await manage(async (call, next) => {
     const profile = workerProfile('writer')
     const { workerId } = await call('spawn_worker', { profile, task: 'Write it.' })
@@ -236,8 +271,7 @@ it('says so when its computer does not start again, and keeps the earlier result
     await call('steer_agent', { workerId, instruction: 'Shorten it.' })
     const ended = await next()
     expect(ended.status).toBe('down')
-    expect(ended.reason).toContain('did not start again')
-    expect(ended.reason).toContain('its disk is broken')
+    for (const part of row.reason) expect(ended.reason).toContain(part)
     expect(states(service)).toEqual([])
     const read = await call('observe_agent', { workerId })
     expect(JSON.stringify(read)).toContain('durable result')
@@ -299,6 +333,16 @@ it.each([
   { left: 'asleep', state: ['writer asleep'], turns: ['Write it.'] },
   // The later worker is in the journal, so the next process goes on with it in the same computer.
   { left: 'called-back', state: ['writer asleep'], turns: ['Write it.', 'Shorten it.'] },
+  // Its turn was on the way, so the next process sends the same one, which tells of the rebuild.
+  {
+    left: 'rebuilt',
+    state: ['writer running'],
+    turns: [
+      'Write it.',
+      `${REBUILT_COMPUTER_NOTICE} Shorten it.`,
+      `${REBUILT_COMPUTER_NOTICE} Shorten it.`,
+    ],
+  },
 ])(
   'a manager process that dies leaves no computer of its finished worker ($left)',
   { timeout: 90_000 },
@@ -317,6 +361,10 @@ it.each([
     expect(states(service), next.out).toEqual([])
     const sent = service.turns()
     expect(sent.map(({ prompt }) => prompt)).toEqual(turns)
+    // The next process knows which files the computer has to come back with.
+    const called = before.find((event) => event.kind === 'spawned' && event.continues)
+    const files = called?.kind === 'spawned' ? called.continues?.files : undefined
+    expect(files).toEqual(turns.length > 1 ? { filesystemId: 'first files' } : undefined)
     expect(new Set(sent.map(({ environmentId }) => environmentId)).size).toBe(1)
   },
 )

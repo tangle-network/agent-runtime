@@ -473,6 +473,7 @@ function spawnedEvent<C>(
   now: () => number,
 ): SpawnEvent {
   const { id, opts, identity, successorOf, continuing, modelSubstitution } = child
+  const from = continuing?.held.continuation.continued as ContinuedEnvironment | undefined
   return {
     kind: 'spawned',
     attemptId: child.attemptId,
@@ -490,6 +491,7 @@ function spawnedEvent<C>(
           continues: {
             ofWorker: continuing.from.id,
             environmentId: continuing.admission.environmentId,
+            ...(from?.computer?.files && { files: from.computer.files }),
           },
         }),
     budget: opts.budget,

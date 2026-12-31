@@ -162,8 +162,8 @@ export function createProviderExecutor(
   const state = new ProviderExecutorState(ctx.signal, executionId)
   state.fileOutputRequired = options.outputFile !== undefined
   state.pending = admittedEnvironmentId(retention) !== undefined
-  const kept = retention?.moneyWait?.keptEnvironment
-  const { continued, priorSession } = retention ?? {}
+  const { continued, moneyWait, priorSession } = retention ?? {}
+  const kept = moneyWait?.keptEnvironment
   if (continued?.environment !== undefined) {
     const { environment, computer } = continued
     state.environment = place?.environment(environment, provider.name) ?? environment
@@ -175,6 +175,7 @@ export function createProviderExecutor(
         provider,
         known,
         kept?.stopped ? 'stopped' : 'unsure',
+        moneyWait?.files ?? continued?.files,
         (environment) => {
           state.environment = environment
         },
