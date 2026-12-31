@@ -36,6 +36,7 @@ import {
   retainedReleasers,
   retryUnconfirmedTeardowns,
   runtimeOwnedProviderMeters,
+  secretLeftRecorders,
   subtreeReaders,
   unconfirmedTeardownOf,
   waitForScopeChildren,
@@ -392,6 +393,16 @@ function bindOwnerJournalRecorders(scope: Scope<unknown>, args: ScopeArgs, now: 
       id: args.parentId,
       ...pause,
       seq: pauseSeq++,
+      at: new Date(now()).toISOString(),
+    })
+  })
+  secretLeftRecorders.set(scope, async (secret) => {
+    const events = await loadNodeEvents(args.journal, args.root, args.parentId)
+    await args.journal.appendEvent(args.root, {
+      kind: 'secret-left',
+      id: args.parentId,
+      ...secret,
+      seq: events.filter((event) => event.kind === 'secret-left').length,
       at: new Date(now()).toISOString(),
     })
   })

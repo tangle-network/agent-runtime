@@ -1010,6 +1010,18 @@ export type SpawnEvent =
       at: string
     }
   | {
+      /** See `LeftoverSecret`: written at the manager's end, against the manager. A later
+       *  `driver-attempt` of the same manager stored a new value under the same name, so the row
+       *  no longer counts. Informational: replay, `materializeTreeView`, and cost readers skip it. */
+      kind: 'secret-left'
+      id: NodeId
+      provider: string
+      name: string
+      detail: string
+      seq: number
+      at: string
+    }
+  | {
       /** A manager's re-entered drives completed without progress `streak` times in a row, at or
        *  past its `continuation.maxBarren`, and the driver paused before the next continuation
        *  instead of ending the run. One row per pause, for an operator alarm. Informational:

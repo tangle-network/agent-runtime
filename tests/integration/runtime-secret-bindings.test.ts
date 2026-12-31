@@ -137,6 +137,18 @@ it('preserves unknown custody when persistence has no acknowledged receipt', asy
     metadataGets: 2,
   })
 })
+it('starts the lead on its next attempt when the answer to its first bearer was lost', async () => {
+  expect(await run('create-unanswered')).toMatchObject({
+    resultKind: 'winner',
+    settled: true,
+    mcpAccepted: true,
+    creates: 1,
+    updates: 1,
+    // One bearer in all: the second attempt offers the one that the store may already have.
+    distinctStoredRenewals: 1,
+    stored: 0,
+  })
+})
 it('refuses stale takeover without acquiring cleanup authority over the prior revision', async () => {
   expect(await run('rekey-conflict')).toMatchObject({
     resultKind: 'no-winner',
@@ -151,11 +163,11 @@ it('refuses stale takeover without acquiring cleanup authority over the prior re
 })
 it('preserves a newer holder when conditional cleanup detects a changed revision', async () => {
   expect(await run('delete-conflict')).toMatchObject({
-    resultKind: 'no-winner',
-    resultReason: 'driver-failed',
-    rejected: true,
+    resultKind: 'winner',
+    settled: true,
     mcpAccepted: true,
     noRawCreate: true,
+    secretsLeft: [{ detail: expect.stringContaining('revision changed') }],
     stored: 1,
     deleteCalls: 1,
   })
@@ -176,16 +188,29 @@ it('leaves conflicting raw-consent issuer rows untouched without claiming cleanu
       protocolFailures: [],
     })
 })
-it('reports failed revocation without claiming the stored value was deleted', async () => {
-  expect(await run('delete-refused')).toMatchObject({
-    resultKind: 'no-winner',
-    resultReason: 'driver-failed',
-    rejected: true,
+it('keeps the answer of a finished run and names the secret that its store did not delete', async () => {
+  const left = (detail: string) => ({
+    resultKind: 'winner',
+    settled: true,
     mcpAccepted: true,
     noRawCreate: true,
+    secretsLeft: [
+      {
+        name: expect.stringMatching(/^AGENT_RUNTIME_COORDINATION_TOKEN_[A-F0-9]{24}$/),
+        detail: expect.stringContaining(detail),
+      },
+    ],
+    resultNamesNoValue: true,
     stored: 1,
+  })
+  // A refusal is final; a store that restarts is asked again for a short while.
+  expect(await run('delete-refused')).toMatchObject({
+    ...left('fixture refuses revocation'),
     deleteCalls: 1,
   })
+  const unavailable = await run('delete-unavailable')
+  expect(unavailable).toMatchObject(left('fixture store restarts'))
+  expect(unavailable.deleteCalls).toBeGreaterThan(1)
 })
 it('uses the SDK isolated preparation transport for loopback coordination without create-time secrets', async () => {
   expect(await run('fallback')).toMatchObject({

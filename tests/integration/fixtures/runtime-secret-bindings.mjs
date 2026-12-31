@@ -457,6 +457,8 @@ const api = createServer(async (request, response) => {
     }
     if (path.startsWith('/v1/secrets/') && request.method === 'DELETE') {
       deleteCalls++
+      if (mode === 'delete-unavailable')
+        return answer(response, 503, { code: 'UNAVAILABLE', message: 'fixture store restarts' })
       if (mode === 'delete-refused')
         return answer(response, 403, { code: 'FORBIDDEN', message: 'fixture refuses revocation' })
       const name = decodeURIComponent(path.slice('/v1/secrets/'.length))
@@ -724,6 +726,17 @@ try {
     }),
     capabilities,
   })
+  if (mode === 'create-unanswered') {
+    // The store has the row, and its answer is lost behind the client's own retries.
+    const create = provider.secrets.create.bind(provider.secrets)
+    let lost = false
+    provider.secrets.create = async (...args) => {
+      const receipt = await create(...args)
+      if (lost) return receipt
+      lost = true
+      throw Object.assign(new Error('the answer of the store was lost'), { status: 503 })
+    }
+  }
   if (restarts) {
     let firstDiagnostic = ''
     const directory = await mkdtemp(join(tmpdir(), 'runtime-custody-resume-'))
@@ -799,6 +812,8 @@ try {
       resultKind,
       resultReason,
       stopReason,
+      secretsLeft,
+      resultNamesNoValue,
       failureText
     try {
       for (let run = 0; run < (mode === 'namespace' ? 2 : 1); run++) {
@@ -824,10 +839,9 @@ try {
                 : { deadlineMs: 10000 }),
             },
             perWorker: { maxIterations: 1, maxTokens: 100 },
-            driverRetry:
-              mode === 'file-turns'
-                ? { maxAttempts: 3, initialBackoffMs: 10, maxBackoffMs: 10 }
-                : { enabled: false },
+            driverRetry: ['file-turns', 'create-unanswered'].includes(mode)
+              ? { maxAttempts: 3, initialBackoffMs: 10, maxBackoffMs: 10 }
+              : { enabled: false },
             ...(mode === 'file-turns' ? fileOutputLead(provider) : {}),
             finalizer: () => (mcpAccepted ? { custody: 'complete' } : undefined),
             coordination: {
@@ -867,6 +881,10 @@ try {
         resultKind = result.kind
         resultReason = result.reason
         stopReason = result.continuation?.stopReason
+        secretsLeft = result.secretsLeft
+        resultNamesNoValue = [...secretValues].every(
+          (value) => !JSON.stringify(result).includes(value),
+        )
         failureText = safeFailure(result.error?.message)
         settled = result.kind === 'winner' && result.out?.custody === 'complete'
         rejected = result.kind === 'no-winner' && result.reason === 'driver-failed'
@@ -928,6 +946,8 @@ try {
         resultKind,
         resultReason,
         stopReason,
+        secretsLeft,
+        resultNamesNoValue,
         failureText,
         protocolFailures,
         mcpAccepted,

@@ -457,8 +457,8 @@ async function settledWorkers(
 /**
  * What releases the environment of a worker that ended with a saved result. Its process died before
  * its teardown, and no later process runs the worker again. Undefined when no environment is left,
- * when a later worker continues in it, or when it is kept on purpose: with its files, for its
- * owner, or as the only copy of a workspace.
+ * when a later worker continues in it, or when it is kept on purpose: for a worker that waits for
+ * money, with its files for the run's owner, or as the only copy of a workspace.
  */
 async function finishedWorker(
   node: Spawned,
@@ -481,6 +481,10 @@ async function finishedWorker(
         event.environmentId === environment?.environmentId),
   )
   const paused = current.flatMap((event) => (event.kind === 'paused' ? [event] : [])).at(-1)
+  // One that waited for money and then finished has its result after that wait.
+  const waits =
+    !current.some(closesCursorSlot) &&
+    moneyWaitOf(current.slice(current.indexOf(recorded))) !== undefined
   const kept = current.some(
     (event) =>
       // The provider closed it, and only its own record still says that its agent may run.
@@ -505,7 +509,8 @@ async function finishedWorker(
     gone ||
     continued ||
     kept ||
-    paused?.keptEnvironment !== undefined
+    waits ||
+    paused?.keptEnvironment?.state === 'left'
   )
     return undefined
   const { provider, environmentId } = environment
