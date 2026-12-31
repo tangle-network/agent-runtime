@@ -172,7 +172,10 @@ export function unconfirmedTeardownOf(child: LiveChild, releasing: boolean): Unc
     label: child.label,
     runtime: child.runtime,
     status: child.status,
-    ...(child.stopUnproven === true ? { stopUnproven: true } : {}),
+    // A row that names an environment has something left to decide, so it never says otherwise.
+    ...(child.stopUnproven === true && environments.length + kept.length === 0
+      ? { stopUnproven: true }
+      : {}),
     ...(environments.length === 0 ? {} : { environments: Object.freeze(environments) }),
     ...(kept.length === 0 ? {} : { kept: Object.freeze(kept) }),
     ...(child.teardownAttempts > 0 ? { attempts: child.teardownAttempts } : {}),

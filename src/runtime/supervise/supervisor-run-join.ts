@@ -172,7 +172,7 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
         attempts: 0,
       }),
       ...((prior?.kept?.length ?? 0) + missing.length > 0
-        ? { kept: [...(prior?.kept ?? []), ...missing] }
+        ? { kept: [...(prior?.kept ?? []), ...missing], stopUnproven: undefined }
         : {}),
       detail:
         prior?.detail ??

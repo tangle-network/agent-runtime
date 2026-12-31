@@ -3,8 +3,11 @@
  * That is never a stop. It is also the Bridge's last word, so it is asked for once, and it takes
  * nothing from a turn that had completed.
  */
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import {
   InMemoryResultBlobStore,
   InMemorySpawnJournal,
@@ -13,6 +16,7 @@ import { NATIVE_STOP_UNCONFIRMED } from '../../src/runtime/environment-close-ans
 import type { BridgeSeam } from '../../src/runtime/supervise/bridge-config'
 import { bridgeExecutor } from '../../src/runtime/supervise/bridge-executor'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
 import { supervise } from '../../src/runtime/supervise/supervise'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
@@ -25,13 +29,14 @@ import type {
   UsageEvent,
 } from '../../src/runtime/supervise/types'
 import {
+  callCoordinationTool,
   type FakeBridge,
   type FakeBridgeTurn,
   openTurn,
   startFakeBridge,
   streamTurn,
 } from '../helpers/fake-cli-bridge'
-import { testAgentProfile } from '../kernel/test-agent-profile'
+import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
 
 let bridge: FakeBridge | undefined
 afterEach(async () => {
@@ -216,6 +221,54 @@ describe('a Bridge run that ended as unknown', () => {
     expect(result.teardownUnconfirmed).toMatchObject([
       { label: 'scope owner', detail: unproven(turns[0]?.run_id) },
     ])
+  })
+
+  it('leaves a nested manager its answer, and journals its unproven stop', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'unproven-lead-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const runDir = join(directory, 'run')
+    const lead = { ...planProfile, tools: runtimeToolDeclarations('spawn_worker') }
+    const turns: FakeBridgeTurn[] = []
+    bridge = await startFakeBridge(
+      async (body, res) => {
+        turns.push(body)
+        if (turns.length === 1) {
+          await callCoordinationTool(body, 'spawn_worker', {
+            profile: lead,
+            task: 'Lead one part.',
+            label: 'lead',
+            budget: { maxIterations: 4, maxTokens: 10_000, maxUsd: CROSSED_BY_ONE_TURN },
+          })
+        }
+        streamTurn(res, body, 'managed')
+      },
+      () => 'unknown',
+    )
+    const result = await supervise({ ...lead, name: 'root' }, 'Lead the work.', {
+      runDir,
+      runId: 'unproven-lead',
+      backend: { backend: 'bridge', bridgeUrl: bridge.url, bridgeBearer: 'test' },
+      budget: { maxIterations: 20, maxTokens: 100_000, maxUsd: 1 },
+      perWorker: { maxIterations: 4, maxTokens: 10_000 },
+      maxDepth: 3,
+    })
+    const led = turns.filter((turn) => turn.agent_profile.name === lead.name)
+    expect(led).toHaveLength(1)
+    expect(bridge.cancelled).toEqual([led[0]?.run_id])
+    expect(result.tree.nodes.filter((node) => node.label === 'lead')).toMatchObject([
+      { status: 'done' },
+    ])
+    const row = {
+      label: 'lead',
+      status: 'done',
+      stopUnproven: true,
+      detail: expect.stringContaining(unproven(led[0]?.run_id)),
+    }
+    expect(result.teardownUnconfirmed).toMatchObject([row])
+    // What a later process reads.
+    const { journal } = createFileRunContext(runDir, { withDriver: true })
+    const events = (await journal.loadTree('unproven-lead')) ?? []
+    expect(events.filter((event) => event.kind === 'teardown-unconfirmed')).toMatchObject([row])
   })
 
   it('answers every cancel with unknown', async () => {
