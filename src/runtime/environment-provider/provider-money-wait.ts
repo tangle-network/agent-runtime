@@ -21,7 +21,7 @@ import { environmentMissing } from '../retained-interactive-lifecycle'
 import { runtimeLimitMs } from '../runtime-limits'
 import { runAbortable } from '../supervise/abortable'
 import { endsWithItsRun } from '../supervise/deadline'
-import { environmentPlaceOf, type EnvironmentRef } from '../supervise/environment-places'
+import { type EnvironmentRef, environmentPlaceOf } from '../supervise/environment-places'
 import { errMessage, errorText } from '../supervise/error-message'
 import type {
   RetainedExecutorContext,

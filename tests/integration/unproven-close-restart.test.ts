@@ -49,9 +49,7 @@ async function startProcess(directory: string) {
   const { providerAsExecutor } = await import(
     '../../src/runtime/environment-provider/provider-executor-admission'
   )
-  const { createEnvironmentPlaces } = await import(
-    '../../src/runtime/supervise/environment-places'
-  )
+  const { createEnvironmentPlaces } = await import('../../src/runtime/supervise/environment-places')
   const owner = await import('../../src/runtime/supervise/retained-scope-owner')
   const { createFileRunContext } = await import('../../src/runtime/supervise/run-context')
   const { createSupervisor } = await import('../../src/runtime/supervise/supervisor')
@@ -170,54 +168,58 @@ describe('a streamed worker whose close fails', () => {
   it.each([
     ['keeps its result when it had finished', false],
     ['is down when it had crashed', true],
-  ])('%s, and holds its place until Runtime asks again', async (_name, breaks) => {
-    const { directory, provider, state } = await service()
-    Object.assign(state, { streams: true, breaks, refusesClose: true, answer: STOPPED })
-    const { context, createEnvironmentPlaces, spawn, supervisor } = await startProcess(directory)
-    const places = createEnvironmentPlaces(1)
-    let left: unknown
-    const root: Agent<unknown, unknown> = {
-      name: 'root',
-      async act(_task, scope) {
-        spawn(scope, provider, 'first')
-        const first = await scope.next()
-        const asked = state.closes.length
-        left = { first, open: places.open, rows: scope.workerCapacity.unconfirmed }
-        Object.assign(state, { breaks: false, refusesClose: false })
-        // The run has one place, so this worker starts only when the first one's is free.
-        spawn(scope, provider, 'second')
-        const second = await scope.next()
-        return { second: second?.kind, askedAgain: state.closes.slice(asked) }
-      },
-    }
-    const result = await supervisor.run(root, 'task', {
-      ...RUN,
-      ...context,
-      signal: AbortSignal.timeout(20_000),
-      environmentPlaces: places,
-    })
-    const [environmentId] = state.closes
-    const refused = expect.stringContaining('HTTP 503')
-    expect(left).toMatchObject({
-      first: breaks
-        ? { kind: 'down', reason: expect.stringContaining('the stream broke') }
-        : { kind: 'done', out: { content: 'done' }, unprovenStop: refused },
-      open: 1,
-      rows: [
-        {
-          label: 'first',
-          environments: [{ provider: provider.name, environmentId }],
-          detail: refused,
+  ])(
+    '%s, and holds its place until Runtime asks again',
+    async (_name, breaks) => {
+      const { directory, provider, state } = await service()
+      Object.assign(state, { streams: true, breaks, refusesClose: true, answer: STOPPED })
+      const { context, createEnvironmentPlaces, spawn, supervisor } = await startProcess(directory)
+      const places = createEnvironmentPlaces(1)
+      let left: unknown
+      const root: Agent<unknown, unknown> = {
+        name: 'root',
+        async act(_task, scope) {
+          spawn(scope, provider, 'first')
+          const first = await scope.next()
+          const asked = state.closes.length
+          left = { first, open: places.open, rows: scope.workerCapacity.unconfirmed }
+          Object.assign(state, { breaks: false, refusesClose: false })
+          // The run has one place, so this worker starts only when the first one's is free.
+          spawn(scope, provider, 'second')
+          const second = await scope.next()
+          return { second: second?.kind, askedAgain: state.closes.slice(asked) }
         },
-      ],
-    })
-    expect(result).toMatchObject({
-      kind: 'winner',
-      out: { second: 'done', askedAgain: expect.arrayContaining([environmentId]) },
-    })
-    expect(result.teardownUnconfirmed ?? []).toEqual([])
-    expect(places.open).toBe(0)
-  }, 60_000)
+      }
+      const result = await supervisor.run(root, 'task', {
+        ...RUN,
+        ...context,
+        signal: AbortSignal.timeout(20_000),
+        environmentPlaces: places,
+      })
+      const [environmentId] = state.closes
+      const refused = expect.stringContaining('HTTP 503')
+      expect(left).toMatchObject({
+        first: breaks
+          ? { kind: 'down', reason: expect.stringContaining('the stream broke') }
+          : { kind: 'done', out: { content: 'done' }, unprovenStop: refused },
+        open: 1,
+        rows: [
+          {
+            label: 'first',
+            environments: [{ provider: provider.name, environmentId }],
+            detail: refused,
+          },
+        ],
+      })
+      expect(result).toMatchObject({
+        kind: 'winner',
+        out: { second: 'done', askedAgain: expect.arrayContaining([environmentId]) },
+      })
+      expect(result.teardownUnconfirmed ?? []).toEqual([])
+      expect(places.open).toBe(0)
+    },
+    60_000,
+  )
 })
 
 describe('an environment closed without proof that its agent stopped, after a restart', () => {
@@ -299,82 +301,90 @@ describe('an environment closed without proof that its agent stopped, after a re
   it.each([
     ['one of two machines, while the other create may still make one', false],
     ['a machine that only a list of its provider names', true],
-  ])('is recorded for %s', async (_name, listed) => {
-    const { directory, provider, state } = await service()
-    const key = 'lost-key'
-    const run = async (name: string, journalOf = (journal: SpawnJournal) => journal) => {
-      const process = await startProcess(directory)
-      const root: Agent<unknown, unknown> = {
-        name: 'root',
-        async act(_task, scope) {
-          process.spawn(scope, provider, name)
-          return (await scope.next())?.kind
-        },
-      }
-      const result = await process.supervisor.run(root, 'task', {
-        ...RUN,
-        ...process.context,
-        journal: journalOf(process.context.journal),
-        signal: AbortSignal.timeout(5_000),
-        environmentPlaces: process.createEnvironmentPlaces(2),
-      })
-      return { result, closes: closesOf(await process.events(), 'first') }
-    }
-    state.refusesClose = true
-    const requestDigest = canonicalCandidateDigest('request')
-    const first = await run('first', (journal) => ({
-      beginTree: journal.beginTree.bind(journal),
-      loadTree: journal.loadTree.bind(journal),
-      appendEvents: journal.appendEvents!.bind(journal),
-      appendEvent: async (tree, event) => {
-        if (event.kind === 'settled') {
-          const events = (await journal.loadTree(tree)) ?? []
-          const input = events.find((row) => row.kind === 'execution-input')!
-          await journal.appendEvent(tree, { ...input, seq: 99 })
-          await journal.appendEvent(tree, {
-            kind: 'execution-admitted',
-            id: event.id,
-            admission: {
-              phase: 'intent',
-              provider: provider.name,
-              idempotencyKey: key,
-              runId: RUN_ID,
-              turnId: 'lost-turn',
-              sessionId: 'lost-session',
-              executionId: 'lost-execution',
-              requestedProfileDigest: requestDigest,
-              requestDigest,
-            },
-            seq: 99,
-            at: event.at,
-          })
+  ])(
+    'is recorded for %s',
+    async (_name, listed) => {
+      const { directory, provider, state } = await service()
+      const key = 'lost-key'
+      const run = async (name: string, journalOf = (journal: SpawnJournal) => journal) => {
+        const process = await startProcess(directory)
+        const root: Agent<unknown, unknown> = {
+          name: 'root',
+          async act(_task, scope) {
+            process.spawn(scope, provider, name)
+            return (await scope.next())?.kind
+          },
         }
-        await journal.appendEvent(tree, event)
-      },
-    }))
-    expect(first).toMatchObject({ result: { kind: 'winner', out: 'done' }, closes: [] })
-    const [known] = state.closes
-    const metadata = { retainedIdempotencyKey: key }
-    const made = listed
-      ? await provider.create({ profile: testAgentProfile('first'), idempotencyKey: key, metadata })
-      : undefined
+        const result = await process.supervisor.run(root, 'task', {
+          ...RUN,
+          ...process.context,
+          journal: journalOf(process.context.journal),
+          signal: AbortSignal.timeout(5_000),
+          environmentPlaces: process.createEnvironmentPlaces(2),
+        })
+        return { result, closes: closesOf(await process.events(), 'first') }
+      }
+      state.refusesClose = true
+      const requestDigest = canonicalCandidateDigest('request')
+      const first = await run('first', (journal) => ({
+        beginTree: journal.beginTree.bind(journal),
+        loadTree: journal.loadTree.bind(journal),
+        appendEvents: journal.appendEvents!.bind(journal),
+        appendEvent: async (tree, event) => {
+          if (event.kind === 'settled') {
+            const events = (await journal.loadTree(tree)) ?? []
+            const input = events.find((row) => row.kind === 'execution-input')!
+            await journal.appendEvent(tree, { ...input, seq: 99 })
+            await journal.appendEvent(tree, {
+              kind: 'execution-admitted',
+              id: event.id,
+              admission: {
+                phase: 'intent',
+                provider: provider.name,
+                idempotencyKey: key,
+                runId: RUN_ID,
+                turnId: 'lost-turn',
+                sessionId: 'lost-session',
+                executionId: 'lost-execution',
+                requestedProfileDigest: requestDigest,
+                requestDigest,
+              },
+              seq: 99,
+              at: event.at,
+            })
+          }
+          await journal.appendEvent(tree, event)
+        },
+      }))
+      expect(first).toMatchObject({ result: { kind: 'winner', out: 'done' }, closes: [] })
+      const [known] = state.closes
+      const metadata = { retainedIdempotencyKey: key }
+      const made = listed
+        ? await provider.create({
+            profile: testAgentProfile('first'),
+            idempotencyKey: key,
+            metadata,
+          })
+        : undefined
 
-    // The next worker needs a place, so the provider is asked. It closes what it has.
-    state.refusesClose = false
-    const second = await run('second')
-    const doubts = [known, ...(made === undefined ? [] : [made.id])].map((environmentId) => ({
-      environmentId,
-      destroyed: false,
-      stopUnproven: true,
-      detail: expect.stringMatching(REASON),
-    }))
-    expect(second.closes).toMatchObject(doubts)
+      // The next worker needs a place, so the provider is asked. It closes what it has.
+      state.refusesClose = false
+      const second = await run('second')
+      const doubts = [known, ...(made === undefined ? [] : [made.id])].map((environmentId) => ({
+        environmentId,
+        destroyed: false,
+        stopUnproven: true,
+        detail: expect.stringMatching(REASON),
+      }))
+      expect(second.closes).toMatchObject(doubts)
 
-    // Now it finds nothing, and only the record says that an agent may still work.
-    const third = await run('third')
-    expect(third.closes).toEqual(second.closes)
-    expect(third.result).not.toMatchObject({ kind: 'winner', out: 'done' })
-  }, 60_000)
+      // Now it finds nothing, and only the record says that an agent may still work.
+      const third = await run('third')
+      expect(third.closes).toEqual(second.closes)
+      expect(third.result).not.toMatchObject({ kind: 'winner', out: 'done' })
+    },
+    60_000,
+  )
 
   it('leaves a streamed worker its result, and its place until a close has proof', async () => {
     const { directory, provider, state } = await service()
@@ -477,73 +487,79 @@ describe('an environment closed without proof that its agent stopped, after a re
   it.each([
     ['keeps', {}],
     ['releases', { retainedAtSettlement: 'release' }],
-  ] as const)('stays unproven when the root looks for it and its run %s', async (ends, policy) => {
-    const { directory, provider, state } = await service()
-    const environment = await provider.create({
-      profile: testAgentProfile('root'),
-      idempotencyKey: 'root-key',
-    })
-    const admitted = {
-      provider: provider.name,
-      idempotencyKey: 'root-key',
-      turnId: 'root-turn',
-      sessionId: 'root-session',
-      executionId: 'root-execution',
-    }
-    const requestDigest = canonicalCandidateDigest('request')
-    const first = await startProcess(directory)
-    const released = await first.supervisor.run(
-      {
-        name: 'root',
-        async act(task, scope) {
-          first.bindScopeRetainedOwnerProvider(scope, provider)
-          await first.prepareScopeRetainedOwnerTask(scope, task)
-          const { onAdmission } = first.scopeRetainedOwnerContext(scope)!
-          await onAdmission({
-            ...admitted,
-            phase: 'intent',
-            runId: RUN_ID,
-            requestedProfileDigest: requestDigest,
-            requestDigest,
-          })
-          await onAdmission({ ...admitted, phase: 'environment', environmentId: environment.id })
-          return 'finished'
+  ] as const)(
+    'stays unproven when the root looks for it and its run %s',
+    async (ends, policy) => {
+      const { directory, provider, state } = await service()
+      const environment = await provider.create({
+        profile: testAgentProfile('root'),
+        idempotencyKey: 'root-key',
+      })
+      const admitted = {
+        provider: provider.name,
+        idempotencyKey: 'root-key',
+        turnId: 'root-turn',
+        sessionId: 'root-session',
+        executionId: 'root-execution',
+      }
+      const requestDigest = canonicalCandidateDigest('request')
+      const first = await startProcess(directory)
+      const released = await first.supervisor.run(
+        {
+          name: 'root',
+          async act(task, scope) {
+            first.bindScopeRetainedOwnerProvider(scope, provider)
+            await first.prepareScopeRetainedOwnerTask(scope, task)
+            const { onAdmission } = first.scopeRetainedOwnerContext(scope)!
+            await onAdmission({
+              ...admitted,
+              phase: 'intent',
+              runId: RUN_ID,
+              requestedProfileDigest: requestDigest,
+              requestDigest,
+            })
+            await onAdmission({ ...admitted, phase: 'environment', environmentId: environment.id })
+            return 'finished'
+          },
         },
-      },
-      'task',
-      { ...RUN, ...first.context, retainedAtSettlement: 'release' },
-    )
-    const row = {
-      id: RUN_ID,
-      environments: [{ provider: provider.name, environmentId: environment.id }],
-      detail: expect.stringMatching(REASON),
-    }
-    expect(released.teardownUnconfirmed).toMatchObject([row])
+        'task',
+        { ...RUN, ...first.context, retainedAtSettlement: 'release' },
+      )
+      const row = {
+        id: RUN_ID,
+        environments: [{ provider: provider.name, environmentId: environment.id }],
+        detail: expect.stringMatching(REASON),
+      }
+      expect(released.teardownUnconfirmed).toMatchObject([row])
 
-    const second = await startProcess(directory)
-    const resumed = await second.supervisor.run(
-      {
-        name: 'root',
-        async act(_task, scope) {
-          second.bindScopeRetainedOwnerProvider(scope, provider)
-          // Where the next turn would run: not there, which is all that this lookup proves.
-          return await second.reconcileScopeRetainedOwnerEnvironment(scope)
+      const second = await startProcess(directory)
+      const resumed = await second.supervisor.run(
+        {
+          name: 'root',
+          async act(_task, scope) {
+            second.bindScopeRetainedOwnerProvider(scope, provider)
+            // Where the next turn would run: not there, which is all that this lookup proves.
+            return await second.reconcileScopeRetainedOwnerEnvironment(scope)
+          },
         },
-      },
-      'task',
-      { ...RUN, ...second.context, ...policy },
-    )
-    expect(resumed).toMatchObject({
-      kind: 'winner',
-      out: { state: 'lost', environmentId: environment.id },
-      teardownUnconfirmed: [row],
-    })
-    const closes = (await second.events()).filter((event) => event.kind === 'environment-teardown')
-    expect(closes).toMatchObject([
-      { destroyed: false, stopUnproven: true },
-      { destroyed: false, retired: true },
-      ...(ends === 'releases' ? [{ destroyed: false, stopUnproven: true }] : []),
-    ])
-    expect(state.closes).toHaveLength(1)
-  }, 60_000)
+        'task',
+        { ...RUN, ...second.context, ...policy },
+      )
+      expect(resumed).toMatchObject({
+        kind: 'winner',
+        out: { state: 'lost', environmentId: environment.id },
+        teardownUnconfirmed: [row],
+      })
+      const closes = (await second.events()).filter(
+        (event) => event.kind === 'environment-teardown',
+      )
+      expect(closes).toMatchObject([
+        { destroyed: false, stopUnproven: true },
+        { destroyed: false, retired: true },
+        ...(ends === 'releases' ? [{ destroyed: false, stopUnproven: true }] : []),
+      ])
+      expect(state.closes).toHaveLength(1)
+    },
+    60_000,
+  )
 })

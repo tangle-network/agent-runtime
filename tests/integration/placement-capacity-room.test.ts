@@ -40,103 +40,102 @@ it.concurrent.for(['capacity', 'keyed', 'starting'] as const)(
 // #3341: the service said once that no host had room, then answered nothing. The run ended although
 // it had time left. The client here gives up on a silent create before Runtime's own limit does, as
 // it does by default.
-it.concurrent(
-  'a worker refused for room waits on through two creates without an answer',
-  async ({ expect, onTestFinished }) => {
-    const { bundle, executables } = await prepareExecutables()
-    onTestFinished(() => rm(bundle, { recursive: true, force: true }))
-    const fixture = await ProcessFixture.start(
-      'json-observation-long-create-capacity-success',
-      executables,
-      { coordinator: false, onTestFinished },
-    )
-    await fixture.control({
-      finish: true,
-      capacityOutage: {
-        ms: 60_000,
-        retryAfterSeconds: 1,
-        phases: ['acquisition'],
-        refusal: 'silent',
+it.concurrent('a worker refused for room waits on through two creates without an answer', async ({
+  expect,
+  onTestFinished,
+}) => {
+  const { bundle, executables } = await prepareExecutables()
+  onTestFinished(() => rm(bundle, { recursive: true, force: true }))
+  const fixture = await ProcessFixture.start(
+    'json-observation-long-create-capacity-success',
+    executables,
+    { coordinator: false, onTestFinished },
+  )
+  await fixture.control({
+    finish: true,
+    capacityOutage: {
+      ms: 60_000,
+      retryAfterSeconds: 1,
+      phases: ['acquisition'],
+      refusal: 'silent',
+    },
+  })
+  const provider = createTangleProvider({
+    readyTimeoutMs: 5_000,
+    client: new Sandbox({
+      apiKey: 'offline-not-a-secret',
+      baseUrl: fixture.url,
+      platformUrl: fixture.url,
+      trustLocalCliAuth: false,
+      directExec: false,
+    }),
+  })
+  const worker: Agent<unknown, unknown> = Object.assign(
+    { name: 'placed-late', act: async () => 'unused' },
+    {
+      executorSpec: {
+        profile: testAgentProfile('placed-late', {
+          model: { provider: 'openai', default: 'fixture-model' },
+        }),
+        harness: null,
+        executorFactory: providerAsExecutor(provider),
       },
-    })
-    const provider = createTangleProvider({
-      readyTimeoutMs: 5_000,
-      client: new Sandbox({
-        apiKey: 'offline-not-a-secret',
-        baseUrl: fixture.url,
-        platformUrl: fixture.url,
-        trustLocalCliAuth: false,
-        directExec: false,
-      }),
-    })
-    const worker: Agent<unknown, unknown> = Object.assign(
-      { name: 'placed-late', act: async () => 'unused' },
-      {
-        executorSpec: {
-          profile: testAgentProfile('placed-late', {
-            model: { provider: 'openai', default: 'fixture-model' },
-          }),
-          harness: null,
-          executorFactory: providerAsExecutor(provider),
-        },
+    },
+  )
+  // What its lead can read while it waits, one entry per announced next request.
+  const waits = new Map<number, { status: string; refusals: number; reason?: string }>()
+  let settled: Settled<unknown> | null = null
+  await createSupervisor<unknown, unknown>().run(
+    {
+      name: 'root',
+      async act(_task, scope) {
+        const spawned = scope.spawn(worker, 'Report the offline native result.', {
+          budget: { maxIterations: 1, maxTokens: 100 },
+        })
+        if (!spawned.ok) throw new Error(spawned.reason)
+        const reading = setInterval(() => {
+          const node = scope.view.nodes.find(({ id }) => id === spawned.handle.id)
+          const wait = node?.machineWait
+          if (node === undefined || wait?.nextAttemptAt === undefined) return
+          const { refusals, reason } = wait
+          waits.set(wait.nextAttemptAt, { status: node.status, refusals, reason })
+        }, 50)
+        try {
+          settled = await scope.next()
+        } finally {
+          clearInterval(reading)
+        }
+        return 'finished'
       },
-    )
-    // What its lead can read while it waits, one entry per announced next request.
-    const waits = new Map<number, { status: string; refusals: number; reason?: string }>()
-    let settled: Settled<unknown> | null = null
-    await createSupervisor<unknown, unknown>().run(
-      {
-        name: 'root',
-        async act(_task, scope) {
-          const spawned = scope.spawn(worker, 'Report the offline native result.', {
-            budget: { maxIterations: 1, maxTokens: 100 },
-          })
-          if (!spawned.ok) throw new Error(spawned.reason)
-          const reading = setInterval(() => {
-            const node = scope.view.nodes.find(({ id }) => id === spawned.handle.id)
-            const wait = node?.machineWait
-            if (node === undefined || wait?.nextAttemptAt === undefined) return
-            const { refusals, reason } = wait
-            waits.set(wait.nextAttemptAt, { status: node.status, refusals, reason })
-          }, 50)
-          try {
-            settled = await scope.next()
-          } finally {
-            clearInterval(reading)
-          }
-          return 'finished'
-        },
-      },
-      'task',
-      {
-        ...createInMemoryRunContext(),
-        runId: 'placement-through-silence',
-        budget: { maxIterations: 4, maxTokens: 1_000 },
-        signal: AbortSignal.timeout(90_000),
-      },
-    )
-    const { requests, provisions } = await fixture.state()
-    const story = JSON.stringify([settled, [...waits], capacityTimeline(requests)])
-    expect(settled, story).toMatchObject({ kind: 'done' })
-    const creates = requests.filter(({ kind }) =>
-      ['capacity-create-refused', 'capacity-create-unanswered', 'create'].includes(kind),
-    )
-    const kinds = creates.map(({ kind }) => kind)
-    expect(kinds, story).toEqual([
-      'capacity-create-refused',
-      'capacity-create-unanswered',
-      'capacity-create-unanswered',
-      'create',
-    ])
-    expect(new Set(creates.map(({ key }) => key)).size, 'create keys').toBe(1)
-    expect(provisions, 'machines').toHaveLength(1)
-    // One wait after the refusal and one after the silence, both for the room it was refused.
-    const wait = expect.objectContaining({
-      status: 'acquiring',
-      refusals: 1,
-      reason: expect.stringContaining('No host has room'),
-    })
-    expect([...waits.values()], story).toEqual([wait, wait])
-  },
-  120_000,
-)
+    },
+    'task',
+    {
+      ...createInMemoryRunContext(),
+      runId: 'placement-through-silence',
+      budget: { maxIterations: 4, maxTokens: 1_000 },
+      signal: AbortSignal.timeout(90_000),
+    },
+  )
+  const { requests, provisions } = await fixture.state()
+  const story = JSON.stringify([settled, [...waits], capacityTimeline(requests)])
+  expect(settled, story).toMatchObject({ kind: 'done' })
+  const creates = requests.filter(({ kind }) =>
+    ['capacity-create-refused', 'capacity-create-unanswered', 'create'].includes(kind),
+  )
+  const kinds = creates.map(({ kind }) => kind)
+  expect(kinds, story).toEqual([
+    'capacity-create-refused',
+    'capacity-create-unanswered',
+    'capacity-create-unanswered',
+    'create',
+  ])
+  expect(new Set(creates.map(({ key }) => key)).size, 'create keys').toBe(1)
+  expect(provisions, 'machines').toHaveLength(1)
+  // One wait after the refusal and one after the silence, both for the room it was refused.
+  const wait = expect.objectContaining({
+    status: 'acquiring',
+    refusals: 1,
+    reason: expect.stringContaining('No host has room'),
+  })
+  expect([...waits.values()], story).toEqual([wait, wait])
+}, 120_000)
