@@ -314,6 +314,7 @@ function respondWithTerminalCancellation(res: ServerResponse, runId: string): vo
         id: runId,
         requestDigest: TEST_RUN_DIGEST,
         terminal: true,
+        status: 'cancelled',
       },
     }),
   )

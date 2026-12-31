@@ -381,7 +381,21 @@ export interface ActiveBridgeRun {
   transportAttempts: number
   lastEventId: number
   terminal: boolean
-  cancelInFlight?: Promise<boolean>
+  /** The Bridge closed the run without proof that its agent stopped. The end of the stream does
+   *  not settle that; only a proven status in a later cancel answer does. */
+  stopUnproven?: boolean
+  cancelInFlight?: Promise<BridgeRunEnding>
+}
+
+/** What a cancel answer proves. `unknown`: the Bridge closed the run, but its agent may still run. */
+export type BridgeRunEnding = 'stopped' | 'unknown' | 'live'
+
+/** The statuses with which the Bridge says that nothing of a closed run is left. `terminal: true`
+ *  alone does not say it: the Bridge also closes a run as `unknown`. */
+const BRIDGE_STOPPED_STATUSES: ReadonlySet<unknown> = new Set(['done', 'error', 'cancelled'])
+
+export function bridgeRunStopped(run: ActiveBridgeRun): boolean {
+  return run.terminal && run.stopUnproven !== true
 }
 
 export const BRIDGE_CANCEL_LONG_POLL_MS = 30_000
@@ -834,10 +848,10 @@ export async function requestBridgeRunCancellation(
   seam: BridgeSeam,
   run: ActiveBridgeRun,
   waitMs: number,
-): Promise<boolean> {
-  if (run.terminal) return true
+): Promise<BridgeRunEnding> {
+  if (bridgeRunStopped(run)) return 'stopped'
   if (run.cancelInFlight) return run.cancelInFlight
-  const work = (async (): Promise<boolean> => {
+  const work = (async (): Promise<BridgeRunEnding> => {
     const response = await bridgeCancelPost(seam, run, waitMs)
     if (response.status === 404) {
       throw new ValidationError(
@@ -852,7 +866,7 @@ export async function requestBridgeRunCancellation(
     assertBridgeIdentityHeaders(response.headers, run)
     let parsed: {
       terminal?: unknown
-      run?: { id?: unknown; requestDigest?: unknown; terminal?: unknown }
+      run?: { id?: unknown; requestDigest?: unknown; terminal?: unknown; status?: unknown }
     }
     try {
       parsed = JSON.parse(response.text) as typeof parsed
@@ -871,10 +885,12 @@ export async function requestBridgeRunCancellation(
       )
     }
     if (response.status === 200 && parsed.terminal === true) {
+      run.stopUnproven = !BRIDGE_STOPPED_STATUSES.has(parsed.run.status)
+      if (run.stopUnproven) return 'unknown'
       run.terminal = true
-      return true
+      return 'stopped'
     }
-    if (response.status === 202 && parsed.terminal === false) return false
+    if (response.status === 202 && parsed.terminal === false) return 'live'
     throw new ValidationError(
       `bridgeExecutor: cancel ${run.id} status ${response.status} disagreed with terminal=${String(parsed.terminal)}`,
     )
@@ -887,13 +903,16 @@ export async function requestBridgeRunCancellation(
   }
 }
 
+/** Ask until the Bridge closes the run or the grace ends. An `unknown` ending is returned at once:
+ *  the run is closed, so waiting longer cannot prove more. A caller that asks again later sees a
+ *  proof the Bridge has gained since. */
 export async function cancelBridgeRunToTerminal(
   seam: BridgeSeam,
   run: ActiveBridgeRun,
   grace: number | 'brutalKill' | 'infinity',
   stopSignal?: AbortSignal,
-): Promise<boolean> {
-  if (run.terminal) return true
+): Promise<BridgeRunEnding> {
+  if (bridgeRunStopped(run)) return 'stopped'
   const deadline =
     grace === 'infinity'
       ? undefined
@@ -901,8 +920,8 @@ export async function cancelBridgeRunToTerminal(
   let first = true
   for (;;) {
     const remaining = deadline === undefined ? BRIDGE_CANCEL_LONG_POLL_MS : deadline - Date.now()
-    if (!first && remaining <= 0) return false
-    if (!first && stopSignal?.aborted) return false
+    if (!first && remaining <= 0) return 'live'
+    if (!first && stopSignal?.aborted) return 'live'
     const waitMs = Math.max(
       0,
       Math.min(
@@ -910,10 +929,10 @@ export async function cancelBridgeRunToTerminal(
         deadline === undefined ? remaining : Math.max(0, remaining),
       ),
     )
-    const terminal = await requestBridgeRunCancellation(seam, run, waitMs)
-    if (terminal) return true
+    const ending = await requestBridgeRunCancellation(seam, run, waitMs)
+    if (ending !== 'live') return ending
     first = false
-    if (deadline !== undefined && Date.now() >= deadline) return false
+    if (deadline !== undefined && Date.now() >= deadline) return 'live'
     await new Promise<void>((resolve) => setTimeout(resolve, 10))
   }
 }

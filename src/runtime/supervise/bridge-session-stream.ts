@@ -3,6 +3,7 @@ import type { AgentProfile, AgentProfileMcpServer } from '@tangle-network/agent-
 import { BackendTransportError, ValidationError } from '../../errors'
 import { subscriptionPricingRefusal } from '../../pricing/router-prices'
 import { defaultRedactor } from '../../redact'
+import { NATIVE_STOP_UNCONFIRMED } from '../environment-close-answer'
 import { mergeObservedModelIdentity, reportedServedModel } from '../model-identity'
 import { linkAbort, runAbortable } from './abortable'
 import {
@@ -20,6 +21,7 @@ import {
 import {
   type ActiveBridgeRun,
   assertBridgeExecutionCapabilities,
+  bridgeRunStopped,
   cancelBridgeRunToTerminal,
   requestBridgeRunCancellation,
   streamDurableBridgeRun,
@@ -253,7 +255,7 @@ async function* settleBridgeUsage(
   const credentialSource = args.profile.model?.metadata?.credentialSource
   const codexTerminalMatched =
     args.profile.harness === 'codex' && credentialSource === 'subscription'
-      ? activeRun.terminal &&
+      ? bridgeRunStopped(activeRun) &&
         inference !== undefined &&
         inference.accountingMatched &&
         inference.inFlightRequests === 0 &&
@@ -414,14 +416,16 @@ async function settleFailedTurn(
   external: AbortSignal,
 ): Promise<void> {
   const { seam } = args
-  // Wait for terminal proof before resume, or two processes share one session.
+  // Wait for proof that the agent stopped before resume, or two processes share one session.
   const interruptAbort =
     signals.interrupt.aborted && !args.signal.aborted && !args.controller.signal.aborted
   if (interruptAbort) {
-    const terminal = await cancelBridgeRunToTerminal(seam, activeRun, 'infinity', external)
-    if (!terminal) {
+    const ending = await cancelBridgeRunToTerminal(seam, activeRun, 'infinity', external)
+    if (ending !== 'stopped') {
       throw new ValidationError(
-        `bridgeExecutor: interrupted run ${activeRun.id} did not reach terminal state`,
+        ending === 'unknown'
+          ? `bridgeExecutor: the Bridge closed interrupted run ${activeRun.id} without proof that its agent stopped, so its session was not continued; ${NATIVE_STOP_UNCONFIRMED}`
+          : `bridgeExecutor: interrupted run ${activeRun.id} did not reach terminal state`,
       )
     }
     return

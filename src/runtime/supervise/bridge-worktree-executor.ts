@@ -231,17 +231,13 @@ export function bridgeWorktreeExecutor(
         }
       })()
     },
-    async teardown(grace): Promise<{ destroyed: boolean }> {
+    async teardown(grace) {
       controller.abort()
-      let destroyed = true
       try {
-        if (inner) {
-          destroyed = (await inner.teardown(grace)).destroyed
-        }
+        return inner ? await inner.teardown(grace) : { destroyed: true }
       } finally {
         await cleanupWorktree()
       }
-      return { destroyed }
     },
     resultArtifact() {
       if (!artifact) {

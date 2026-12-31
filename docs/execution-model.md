@@ -61,7 +61,7 @@ Bridge code follows these internal boundaries:
 - `bridge-config.ts` captures transport configuration and resolves protected credential references at dispatch.
 - `bridge-executor.ts` owns the executor lifecycle and materialization.
 - `bridge-session-stream.ts` owns the resumable session turn loop, steering, and measured usage.
-- `bridge-transport.ts` owns admission checks, HTTP requests, ordered reconnect, and acknowledged cancellation.
+- `bridge-transport.ts` owns admission checks, HTTP requests, ordered reconnect, and acknowledged cancellation. A cancel answer proves that the agent stopped only with the status `done`, `error` or `cancelled`. After `unknown`, or no status, teardown reports the run as unconfirmed, and settlement asks again within `teardownConfirmMs`.
 - `bridge-protocol.ts` decodes streams and validates receipts without owning network or executor state.
 
 Dependencies flow from the executor through transport to protocol validation.

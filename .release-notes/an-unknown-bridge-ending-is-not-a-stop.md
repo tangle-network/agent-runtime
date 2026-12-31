@@ -1,0 +1,3 @@
+type: patch
+---
+A Bridge run that ended as `unknown` no longer counts as stopped. The Bridge closes a run with that status when it has no proof that the agent stopped; Runtime read only `terminal: true` and reported the agent as destroyed. Such an agent now stays in `teardownUnconfirmed` with the reason, Runtime asks again within `teardownConfirmMs`, and an answer with proof ends the wait. A cancel answers `unknown` instead of `cancelled`, a steer that interrupts a turn does not start a second agent in the same session, and a subscription's use is not called final. The agent's own record is still saved.
