@@ -4,11 +4,14 @@
  *
  * `first` starts the worker, defers a question from it and never stops it: its provider does not
  * answer a cancel. `restarted` is the process that comes after the first one was killed.
+ * An `unconfirmed` worker is no cloud worker: Runtime stops waiting for it when it is cancelled,
+ * and nothing ever confirms that it stopped.
  *
- * Usage: `node --import tsx operator-restart-child.ts <directory> <first|restarted>`
+ * Usage: `node --import tsx operator-restart-child.ts <directory> <first|restarted> [unconfirmed]`
  * Prints one JSON line with the operator's access and the worker's id, then lives until killed.
  */
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -28,7 +31,7 @@ import type { Agent, AgentSpec, ExecutorFactory, Scope } from '../../src/runtime
 import { testAgentProfile } from '../kernel/test-agent-profile'
 import { durableRetainedProvider } from './durable-retained-provider'
 
-const [directory, phase] = process.argv.slice(2)
+const [directory, phase, kind] = process.argv.slice(2)
 if (directory === undefined || (phase !== 'first' && phase !== 'restarted'))
   throw new Error('usage: operator-restart-child.ts <directory> <first|restarted>')
 // A test that dies leaves nothing behind.
@@ -41,6 +44,12 @@ process.on('SIGTERM', () => { fs.writeFileSync('worker.ended', ''); process.exit
 fs.writeFileSync('worker.pid', String(process.pid))
 setTimeout(() => process.exit(), 120000)
 `
+const startWorker = (): void =>
+  spawn(process.execPath, ['-e', workerProgram], {
+    cwd: directory,
+    detached: true,
+    stdio: 'ignore',
+  }).unref()
 const workerEnds = async (signal?: AbortSignal): Promise<void> => {
   while (!existsSync(join(directory, 'worker.ended'))) {
     signal?.throwIfAborted()
@@ -52,11 +61,7 @@ const base = durableRetainedProvider(join(directory, 'provider.json'))
 const machine = (environment: AgentEnvironment): AgentEnvironment => ({
   ...environment,
   async dispatch(turn) {
-    spawn(process.execPath, ['-e', workerProgram], {
-      cwd: directory,
-      detached: true,
-      stdio: 'ignore',
-    }).unref()
+    startWorker()
     return await environment.dispatch!(turn)
   },
   session(id, options) {
@@ -96,6 +101,23 @@ const cloudWorker: ExecutorFactory<unknown> = (spec, context) =>
     },
   })
 
+const unconfirmedWorker: ExecutorFactory<unknown> = () => ({
+  runtime: 'unconfirmed-machine',
+  async execute(_task, signal) {
+    startWorker()
+    if (!signal.aborted) await once(signal, 'abort')
+    throw signal.reason
+  },
+  teardown: async () => ({
+    destroyed: false,
+    detail: 'the machine did not answer',
+    permanent: true,
+  }),
+  resultArtifact() {
+    throw new Error('the worker made no result')
+  },
+})
+
 const context = createFileRunContext(join(directory, 'run'))
 const log = context.coordinationLog!
 
@@ -106,7 +128,11 @@ const operate = async (scope: Scope<unknown>): Promise<never> => {
     scope,
     blobs: context.blobs,
     makeWorkerAgent: (profile) => {
-      const executorSpec: AgentSpec = { profile, harness: null, executorFactory: cloudWorker }
+      const executorSpec: AgentSpec = {
+        profile,
+        harness: null,
+        executorFactory: kind === 'unconfirmed' ? unconfirmedWorker : cloudWorker,
+      }
       return {
         name: 'worker',
         act: async () => {
@@ -140,7 +166,10 @@ const operate = async (scope: Scope<unknown>): Promise<never> => {
     if (tool === undefined) throw new Error(`no tool ${name}`)
     return await tool.handler(args)
   }
-  let workerId = scope.view.nodes[0]?.id
+  // A worker that had settled before the restart is only in the recorded tree.
+  let workerId = [...scope.view.nodes, ...(scope.resume?.view.nodes ?? [])].find(
+    (node) => node.parent === scope.view.root,
+  )?.id
   if (phase === 'first') {
     const spawned = await call('spawn_worker', {
       profile: testAgentProfile('worker'),
@@ -155,9 +184,11 @@ const operate = async (scope: Scope<unknown>): Promise<never> => {
         node?.status === 'running' &&
         node.machineWait === undefined &&
         existsSync(join(directory, 'worker.pid')) &&
-        events.some(
-          (event) => event.kind === 'execution-admitted' && event.admission.phase === 'dispatched',
-        )
+        (kind === 'unconfirmed' ||
+          events.some(
+            (event) =>
+              event.kind === 'execution-admitted' && event.admission.phase === 'dispatched',
+          ))
       )
     }
     while (!(await atWork())) await sleep(20)

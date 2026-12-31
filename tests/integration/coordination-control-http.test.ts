@@ -56,8 +56,9 @@ async function rpc(
 interface WorkerHold {
   readonly placed: Promise<void>
   readonly ended: Promise<void>
-  /** The worker's process does its work and exits, instead of running until it is stopped. */
-  readonly finishes?: boolean
+  /** The worker's process exits by itself, instead of running until it is stopped. A `failed`
+   *  worker is lost with its machine, and nothing confirms that it stopped. */
+  readonly ends?: 'done' | 'failed'
 }
 
 /** An actual OS process admitted through the public custom worker seam. No model or native
@@ -86,7 +87,7 @@ function processWorker(directory: string, inbox = false, hold?: WorkerHold): Mak
           command: process.execPath,
           args: [
             '-e',
-            `require('node:fs').writeFileSync('worker.pid',String(process.pid));${hold?.finishes ? '' : 'setInterval(()=>{},100)'}`,
+            `require('node:fs').writeFileSync('worker.pid',String(process.pid));${hold?.ends ? '' : 'setInterval(()=>{},100)'}`,
           ],
           cwd: directory,
           timeoutMs: 10000,
@@ -154,10 +155,15 @@ function processWorker(directory: string, inbox = false, hold?: WorkerHold): Mak
         await hold?.placed
         signal.throwIfAborted()
         observation?.machine({ state: 'ready' })
-        return (await executor.execute(task, signal)) as ExecutorResult<unknown>
+        const result = (await executor.execute(task, signal)) as ExecutorResult<unknown>
+        if (hold?.ends === 'failed') throw new Error('the machine was lost')
+        return result
       },
+      ...(hold?.ends === 'failed' ? { teardownTimeoutMs: 10_000 } : {}),
       async teardown(grace) {
         await hold?.ended
+        if (hold?.ends === 'failed')
+          return { destroyed: false, detail: 'the machine did not answer', permanent: true }
         return await executor.teardown(grace)
       },
     })
@@ -760,13 +766,17 @@ it.each([
   )
 })
 
-it('does not call a worker cancelled that had finished its work first', async () => {
+it.each([
+  ['done', { state: 'refused', outcome: 'not-live' }],
+  // It may still run on the lost machine, so nobody may read that it had ended.
+  ['failed', { state: 'requested', outcome: 'cancel-requested' }],
+] as const)('answers a cancel that came after the worker was %s', async (ends, after) => {
   const ended = Promise.withResolvers<void>()
   await withControl(
     async ({ mcp, access, scope, directory }) => {
       const workerId = await spawnProcess(mcp)
       await workerPid(directory)
-      // Its result is in, and its machine is still being released.
+      // Its work is over, and its machine is still being released.
       await expect.poll(() => scope.progress(workerId)?.steerable, { timeout: 5000 }).toBe(false)
       const client = await connectOperator(access, workerId)
       try {
@@ -775,17 +785,17 @@ it('does not call a worker cancelled that had finished its work first', async ()
         ended.resolve()
         await expect
           .poll(() => scope.view.nodes.find(({ id }) => id === workerId)?.status, { timeout: 5000 })
-          .toBe('done')
+          .toBe(ends)
         expect({ asked, after: await client.operations.apply(cancel) }).toMatchObject({
           asked: { state: 'requested', outcome: 'cancel-requested' },
-          after: { state: 'refused', outcome: 'not-live' },
+          after,
         })
       } finally {
         ended.resolve()
         await client.close()
       }
     },
-    { inbox: true, hold: { placed: Promise.resolve(), ended: ended.promise, finishes: true } },
+    { inbox: true, hold: { placed: Promise.resolve(), ended: ended.promise, ends } },
   )
 })
 
@@ -836,9 +846,13 @@ it('shows a revision only for the workers an operator can act on', async () => {
 })
 
 /** One Runtime process over the run's directory. It lives until it is killed. */
-async function runtimeProcess(directory: string, phase: 'first' | 'restarted') {
+async function runtimeProcess(
+  directory: string,
+  phase: 'first' | 'restarted',
+  ...kind: 'unconfirmed'[]
+) {
   const script = new URL('../helpers/operator-restart-child.ts', import.meta.url).pathname
-  const runtime = spawn(process.execPath, ['--import', 'tsx', script, directory, phase], {
+  const runtime = spawn(process.execPath, ['--import', 'tsx', script, directory, phase, ...kind], {
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   const kill = async () => {
@@ -871,18 +885,24 @@ async function eventually<T>(read: () => T | Promise<T>, wanted: T): Promise<T |
   return value
 }
 
+/** The directory of a run whose worker outlives its Runtime processes. */
+async function restartDirectory(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), 'operator-restart-'))
+  onTestFinished(async () => {
+    const pid = Number(await readFile(join(directory, 'worker.pid'), 'utf8').catch(() => ''))
+    try {
+      if (pid > 0 && !existsSync(join(directory, 'worker.ended'))) process.kill(pid, 'SIGKILL')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+  return directory
+}
+
 it.each(['cancelled before', 'cancelled after'] as const)(
   'stops a worker %s its Runtime was killed',
   async (when) => {
-    const directory = await mkdtemp(join(tmpdir(), 'operator-restart-'))
-    onTestFinished(async () => {
-      const pid = Number(await readFile(join(directory, 'worker.pid'), 'utf8').catch(() => ''))
-      try {
-        if (pid > 0 && !existsSync(join(directory, 'worker.ended'))) process.kill(pid, 'SIGKILL')
-      } finally {
-        await rm(directory, { recursive: true, force: true })
-      }
-    })
+    const directory = await restartDirectory()
     const workerEnded = () => existsSync(join(directory, 'worker.ended'))
     const first = await runtimeProcess(directory, 'first')
     const { workerId } = first
@@ -904,13 +924,21 @@ it.each(['cancelled before', 'cancelled after'] as const)(
       expect(workerEnded()).toBe(false)
       const second = await runtimeProcess(directory, 'restarted')
       const ended = await eventually(workerEnded, true)
-      const after = await second.operations.receipt('stop-1')
-      const requested = { state: 'requested', outcome: 'cancel-requested' }
-      // Runtime does not call it cancelled before the worker's machine is confirmed gone.
+      const receipt = () => second.operations.receipt('stop-1')
+      await eventually(async () => (await receipt())?.state, 'applied')
+      const after = await receipt()
+      // The provider confirmed the stop while the run goes on and keeps the machine.
       expect({ asked, ended, after }).toMatchObject({
-        asked: requested,
+        asked: { state: 'requested', outcome: 'cancel-requested' },
         ended: true,
-        after: requested,
+        after: { state: 'applied', outcome: 'cancelled', machineMayRemain: true },
+      })
+      await second.kill()
+      const third = await runtimeProcess(directory, 'restarted')
+      expect(await third.operations.receipt('stop-1')).toMatchObject({
+        state: 'applied',
+        outcome: 'cancelled',
+        at: after?.at,
       })
       return
     }
@@ -932,6 +960,30 @@ it.each(['cancelled before', 'cancelled after'] as const)(
   },
   90_000,
 )
+
+it('needs proof of the stop after a restart as before it', async () => {
+  const directory = await restartDirectory()
+  const first = await runtimeProcess(directory, 'first', 'unconfirmed')
+  const { workerId, operator } = first
+  const cancel = { kind: 'cancel', operationId: 'stop-1', workerId } as const
+  await first.operations.apply(cancel)
+  const status = async () =>
+    (await operator.tree()).nodes.find(({ id }) => id === workerId)?.status
+  expect(await eventually(status, 'cancelled')).toBe('cancelled')
+  const before = await first.operations.receipt('stop-1')
+  await first.kill()
+  const second = await runtimeProcess(directory, 'restarted', 'unconfirmed')
+  // The worker still runs: no Runtime process may say that it was cancelled.
+  expect({
+    before,
+    after: await second.operations.receipt('stop-1'),
+    ended: existsSync(join(directory, 'worker.ended')),
+  }).toMatchObject({
+    before: { state: 'requested', outcome: 'cancel-requested' },
+    after: { state: 'unknown', outcome: 'not-recorded' },
+    ended: false,
+  })
+}, 90_000)
 
 it('offers no operations to a client of a Runtime that ignores operation ids', async () => {
   await withControl(async ({ access }) => {
