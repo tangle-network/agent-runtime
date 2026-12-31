@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { InMemoryResultBlobStore } from '../durable/in-memory-spawn-stores'
 import {
   captureHarnessTranscript,
+  environmentNativeSession,
   HARNESS_TRANSCRIPT_READ_LIMITS,
   harnessTranscriptArtifact,
   persistHarnessTranscript,
@@ -265,6 +266,74 @@ describe('enumeration omissions are reported, never folded into no-transcript', 
 })
 
 describe('native opencode sessions in a Tangle box', () => {
+  it('proves no whole session from a listing that was cut before a subagent', async () => {
+    // A subagent its parent never recorded: only its own export says that it exists.
+    const session = (id: string, parentID?: string) =>
+      JSON.stringify({
+        info: {
+          id,
+          ...(parentID ? { parentID } : {}),
+          directory: '/work',
+          time: { created: 1, updated: 2 },
+        },
+        messages: [
+          {
+            info: {
+              id: `msg_${id}`,
+              sessionID: id,
+              role: 'assistant',
+              providerID: 'native',
+              modelID: 'native-model',
+              time: { created: 1, completed: 2 },
+            },
+            parts: [
+              {
+                id: `prt_${id}`,
+                sessionID: id,
+                messageID: `msg_${id}`,
+                type: 'text',
+                text: `${id} work`,
+              },
+            ],
+          },
+        ],
+      })
+    const exports = '/root/.local/share/opencode/export'
+    const full: Record<string, string> = {
+      '/root/.opencode/sessions/session-1.json': JSON.stringify({
+        id: 'session-1',
+        providerSessionId: 'ses_root',
+      }),
+      [`${exports}/ses_root.json`]: session('ses_root'),
+    }
+    for (let i = 0; Object.keys(full).length < 1000; i += 1)
+      full[`/root/.opencode/messages/session-2/${i}.json`] = '{}'
+    const native = async (files: Record<string, string>) => {
+      const box = environment(files)
+      const capture = await captureHarnessTranscript(
+        {
+          ...box,
+          exec: async (command: string) =>
+            command.includes('opencode export')
+              ? { stdout: 'done\n', exitCode: 0 }
+              : { stdout: Object.keys(files).join('\n'), exitCode: 0 },
+        },
+        'opencode',
+      )
+      if (capture.status !== 'captured') throw new Error(`capture is ${capture.status}`)
+      expect(capture.fileCount).toBe(1000)
+      return environmentNativeSession(capture.artifact, 'session-1')
+    }
+    // A listing that ends exactly at the bound left nothing out.
+    expect(await native(full)).toMatchObject({
+      nativeSessionId: 'ses_root',
+      capture: { coverageComplete: true },
+    })
+    // The subagent is file 1,001, so nothing the capture carries names it.
+    const cut = { ...full, [`${exports}/ses_child.json`]: session('ses_child', 'ses_root') }
+    expect(await native(cut)).toBeUndefined()
+  })
+
   it('names each subagent session the export could not write, and carries the ones it did', async () => {
     const commands: string[] = []
     const evidence = await captureHarnessTranscript(

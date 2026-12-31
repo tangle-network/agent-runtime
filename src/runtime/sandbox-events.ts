@@ -289,7 +289,8 @@ function canonicalUsageData(event: SandboxEvent): Record<string, unknown> | unde
  * Claude Code opens a response with a few output tokens and reports what it wrote only when that
  * response closes. The turn is counted when its terminal event carries counts, or when the harness
  * reports its own turn receipt; a terminal event without counts says nothing about them. A turn
- * that ends uncounted keeps its last running count as a floor, marked `tokensKnown: false`.
+ * that ends uncounted keeps its last running count as a floor, marked `tokensKnown: false`. Its
+ * price is a separate fact: a terminal event that bills the turn prices it, counted or not.
  *
  * The Sandbox sidecar's own running count (`{ usageMode: 'cumulative', tokenUsage }`) is held, not
  * answered: it restates the turn so far, so a stream that published it would count the turn again
@@ -329,6 +330,8 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
   // Whether credited counts are still running, and whether the turn itself reported its total.
   let running = false
   let final = false
+  // Whether the turn's own end billed the whole of it, which holds without a token count.
+  let priced = false
   let sidecarCount: SandboxEvent | undefined
   const credit = (event: SandboxEvent, call: LlmCallEvent): LlmCallEvent | undefined =>
     creditCanonicalUsage(event, call, credited, receipts, (receipt, mode) => {
@@ -361,13 +364,17 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       if (call) {
         sawCanonical = true
         const receipt = credit(event, call)
+        const cumulative = canonicalSandboxUsageMode(event) === 'cumulative'
+        const ends = event.type === 'error' || isSandboxTerminalEvent(event.type)
+        if (ends && cumulative && receipt?.costUsd !== undefined && receipt.usdKnown !== false)
+          priced = true
         if (receipt?.tokensKnown === false) {
           turnTokens.tokensKnown = false
           turnUsageUnknown = true
         } else if (call.tokensIn !== undefined && call.tokensOut !== undefined) {
           // A failure that carries counts reports the turn's total, as its terminal event would.
-          if (event.type === 'error' || isSandboxTerminalEvent(event.type)) final = true
-          else if (perResponse || canonicalSandboxUsageMode(event) === 'cumulative') running = true
+          if (ends) final = true
+          else if (perResponse || cumulative) running = true
         }
         return receipt
       }
@@ -409,8 +416,10 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       sawCanonical = false
       const count = final ? undefined : sidecarCount
       const uncounted = count !== undefined || (running && !final && !turnUsageUnknown)
+      const billed = priced
       running = false
       final = false
+      priced = false
       sidecarCount = undefined
       let receipt: LlmCallEvent | undefined
       if (uncounted) {
@@ -423,6 +432,12 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
           tokensKnown: false,
           usdKnown: false,
           tokensUnknownReason: 'the turn ended before its harness reported a final count',
+        }
+        // The bill is already credited, so this count adds tokens and no dollars. A running cost
+        // above the bill contradicts it: the difference stays, and the price is unknown.
+        if (billed && !receipt.costUsd) {
+          receipt.costUsd = 0
+          delete receipt.usdKnown
         }
         turnTokens.tokensKnown = false
         turnUsageUnknown = true
@@ -627,8 +642,14 @@ function creditCanonicalUsage(
   ) {
     delete result.tokensKnown
   }
-  let reason =
+  // Tokens and dollars are doubted apart: a count that disagrees says nothing about the bill.
+  let tokensReason =
     mode === undefined ? 'usage receipt has no declared delta or cumulative semantics' : undefined
+  let usdDoubted = mode === undefined
+  const doubt = (key: string, reason: string): void => {
+    if (key === 'costUsd' || key === 'estimatedCostUsd') usdDoubted = true
+    else tokensReason = reason
+  }
   if (event.id) {
     const signature = JSON.stringify({ mode, call, supplemental })
     const previous = receipts.get(event.id)
@@ -647,14 +668,14 @@ function creditCanonicalUsage(
   const credit = (key: string, value: number): number => {
     const previous = credited[key] ?? 0
     if (!Number.isFinite(value) || value < 0) {
-      reason = `usage receipt has an invalid ${key}`
+      doubt(key, `usage receipt has an invalid ${key}`)
       return 0
     }
     if (mode === 'delta') {
       credited[key] = previous + value
       return value
     }
-    if (value < previous) reason = `cumulative usage ${key} is below already credited usage`
+    if (value < previous) doubt(key, `cumulative usage ${key} is below already credited usage`)
     credited[key] = Math.max(previous, value)
     return Math.max(0, value - previous)
   }
@@ -662,7 +683,7 @@ function creditCanonicalUsage(
     if (call[key] !== undefined) result[key] = credit(key, call[key])
   }
   for (const [key, value] of Object.entries(supplemental)) {
-    if (typeof value !== 'number') reason = `usage receipt has an invalid ${key}`
+    if (typeof value !== 'number') doubt(key, `usage receipt has an invalid ${key}`)
     else {
       const delta = credit(key, value)
       if (key === 'reasoningTokens') result.reasoningTokens = delta
@@ -676,12 +697,10 @@ function creditCanonicalUsage(
       ]),
     )
   }
-  if (reason !== undefined) {
-    result.usdKnown = false
-    if (call.tokensIn !== undefined || call.tokensOut !== undefined) {
-      result.tokensKnown = false
-      result.tokensUnknownReason = reason
-    }
+  if (usdDoubted) result.usdKnown = false
+  if (tokensReason !== undefined && (call.tokensIn !== undefined || call.tokensOut !== undefined)) {
+    result.tokensKnown = false
+    result.tokensUnknownReason = tokensReason
   }
   onCredit(result, mode)
   return result
