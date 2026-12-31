@@ -64,7 +64,13 @@ describe('streamAgentTurn: box backend', () => {
     // credited for `message.completed` while the text lift accepted only `result`/`done`/`final`.
     // A backend whose terminal frame is `message.completed` was therefore billed for the turn and
     // recorded no answer.
+    // The sidecar's running count comes first. It restates the turn so far, so the public stream
+    // must still add up to the turn's own total.
     const box = await makeBox([
+      {
+        type: 'usage',
+        data: { usageMode: 'cumulative', tokenUsage: { inputTokens: 90, outputTokens: 1 } },
+      },
       {
         type: 'message.completed',
         data: {
@@ -82,8 +88,12 @@ describe('streamAgentTurn: box backend', () => {
     expect(turn.finalText).toBe('the answer')
     expect(finalOf(turn.events).metadata).toMatchObject({
       tokenUsage: { input: 100, output: 40 },
+      costUsd: 0.02,
       model: 'kimi-k2',
     })
+    const calls = turn.events.flatMap((event) => (event.type === 'llm_call' ? [event] : []))
+    expect(calls.reduce((sum, call) => sum + (call.tokensIn ?? 0), 0)).toBe(100)
+    expect(calls.reduce((sum, call) => sum + (call.tokensOut ?? 0), 0)).toBe(40)
   })
 })
 

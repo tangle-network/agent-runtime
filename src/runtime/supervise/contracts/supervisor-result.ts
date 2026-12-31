@@ -120,6 +120,9 @@ export type SupervisedResult<Out> =
       /** The root's own spend and its descendants', each node once; they sum to `spentTotal`. */
       readonly spentSplit?: { readonly root: Spend; readonly children: Spend }
       error?: never
+      /** What the root's check of its workers' finished results threw after the deadline had stopped
+       *  the root. Absent when that check answered, had no result to read, or the run was cancelled. */
+      readonly finalCheckError?: NoWinnerError
     } & (
       | {
           reason:
