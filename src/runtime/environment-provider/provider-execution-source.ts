@@ -373,7 +373,7 @@ async function retainedExecution(
       }
       nothingCreated &&= provesNothingCreated(thrown)
       // The same execution id is resent or reattached, never a second run.
-      reattach = await restart.retry(thrown, 'admission')
+      reattach = await restart.retry(thrown, 'admission', placing())
       if (reattach) continue
       // A wait for room that the signal cut before any environment ends on the refusal it waited
       // for, not on the abort.

@@ -9,44 +9,30 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { createInMemoryRunContext } from '../../src/runtime/supervise/run-context'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Agent, Settled } from '../../src/runtime/supervise/types'
 import { zeroSpend } from '../../src/runtime/util'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
+import { fastClock, SPEED } from '../helpers/fast-clock'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
-const SPEED = 100
 const MINUTE = 60_000
 /** The bound every wait but the first placement keeps in these runs. */
 const WINDOW = 2 * MINUTE
 
-function fastClock(): () => number {
-  const RealDate = Date
-  const start = RealDate.now()
-  const now = () => Math.round(start + (RealDate.now() - start) * SPEED)
-  const realTimeout = globalThis.setTimeout
-  vi.stubGlobal(
-    'Date',
-    class extends RealDate {
-      constructor(...args: [] | [number | string]) {
-        if (args.length === 0) super(now())
-        else super(args[0])
-      }
-      static override now = now
-    },
-  )
-  vi.stubGlobal('setTimeout', (run: (...args: unknown[]) => void, ms = 0, ...args: unknown[]) =>
-    realTimeout(run, ms / SPEED, ...args),
-  )
-  return now
-}
-afterEach(() => vi.unstubAllGlobals())
-
-/** A provider service that has no room for `queued` until `roomAfter`, and rate limits one read. */
-async function service(roomAfter: number, now: () => number) {
+/**
+ * A provider service that has no room for `queued` until `roomAfter`, and rate limits one read. Its
+ * `first` answers to `queued` go before that: a refusal for room, none at all, or a machine that
+ * never gets ready.
+ */
+async function service(
+  roomAfter: number,
+  now: () => number,
+  first: ReadonlyArray<'no room' | 'silence' | 'never ready'> = [],
+) {
   const directory = await mkdtemp(join(tmpdir(), 'first-placement-'))
   const asked: Array<{ at: number; key: string }> = []
   const opened = now()
@@ -59,7 +45,10 @@ async function service(roomAfter: number, now: () => number) {
         .end(JSON.stringify({ code }))
     if (url.pathname === '/create' && name === 'queued') {
       asked.push({ at: now(), key: url.searchParams.get('key')! })
-      if (now() - opened < roomAfter) return void answer(503, 'CAPACITY_EXHAUSTED')
+      const planned = first[asked.length - 1]
+      if (planned === 'silence') return
+      if (planned === 'no room' || now() - opened < roomAfter)
+        return void answer(503, 'CAPACITY_EXHAUSTED')
     }
     if (url.pathname === '/result' && name === 'limited') return void answer(429, 'RATE_LIMITED')
     answer(200, 'OK')
@@ -104,6 +93,11 @@ async function service(roomAfter: number, now: () => number) {
     create: async (input) => {
       const name = typeof input.profile === 'string' ? input.profile : (input.profile.name ?? '')
       await ask('create', { name, key: input.idempotencyKey ?? '' })
+      if (name === 'queued' && first[asked.length - 1] === 'never ready')
+        // As the Tangle provider says it, around the time limit of its own wait.
+        throw new Error('sandbox queued did not reach running: Timed out', {
+          cause: Object.assign(new Error('Timed out'), { name: 'TimeoutError' }),
+        })
       const environment = await base.create(input)
       names.set(environment.id, name)
       return wrap(name, environment)
@@ -186,6 +180,43 @@ it.each([
     expect(ended.get('limited')?.settled.kind, story).toBe('down')
     expect(ended.get('limited')!.at, story).toBeGreaterThanOrEqual(WINDOW)
     expect(ended.get('limited')!.at, story).toBeLessThan(11 * MINUTE)
+  },
+  60_000,
+)
+
+it.each([
+  { first: ['no room', 'silence', 'silence'], ends: 'done', asks: 4, says: '' },
+  { first: ['silence', 'silence'], ends: 'down', asks: 2, says: '' },
+  { first: ['no room', 'never ready'], ends: 'down', asks: 2, says: 'did not reach running' },
+] as const)(
+  'a first placement that waits without limit ends $ends after $first',
+  async ({ first, ends, asks, says }) => {
+    const { provider, asked } = await service(0, fastClock(), first)
+    let settled: Settled<unknown> | null = null
+    await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          expect(
+            scope.spawn(worker('queued', provider, 'until-placed'), 'task', { budget }).ok,
+          ).toBe(true)
+          settled = await scope.next()
+          return 'finished'
+        },
+      },
+      'task',
+      {
+        ...createInMemoryRunContext(),
+        runId: `first-placement-silence-${ends}`,
+        budget: { maxIterations: 4, maxTokens: 100 },
+      },
+    )
+    // Runtime's own limit ends each silent create. Only a refusal for room says what it waits for,
+    // and a machine that was made and never got ready is no such silence.
+    expect(settled, JSON.stringify(asked)).toMatchObject({ kind: ends })
+    expect(JSON.stringify(settled)).toContain(says)
+    expect(asked).toHaveLength(asks)
+    expect(new Set(asked.map(({ key }) => key)).size).toBe(1)
   },
   60_000,
 )

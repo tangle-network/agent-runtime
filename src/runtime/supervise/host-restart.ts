@@ -1,6 +1,6 @@
 import { sleep } from '../util'
 import { isCredentialCapacityRefusal } from './credential-refusal'
-import { causeChain } from './error-message'
+import { causeChain, errorProperty } from './error-message'
 import { classifyRetainedPendingCause } from './retained-executor'
 import {
   cappedDoublingMs,
@@ -29,6 +29,14 @@ export function rateLimitRefusal(error: unknown): object | undefined {
   })
 }
 
+/** Whether `error` itself is a client's own time limit or Runtime's, so no answer says why. A limit
+ *  among its causes is another wait's: "did not reach running" names a machine that was made. */
+export const unanswered = (error: unknown): boolean =>
+  error instanceof Error &&
+  ['RetainedMaterializationTimeoutError', 'TimeoutError'].includes(
+    errorProperty(error, 'name') ?? '',
+  )
+
 /** A release roll restarts a host agent for about 18 s; past this window the failure stands. */
 export const HOST_RESTART_WINDOW_MS = 3 * 60_000
 /** The default `ProviderExecutorOptions.capacityRetryWindowMs`. */
@@ -48,6 +56,8 @@ export const UNREACHABLE_READ_WINDOW_MS = 24 * 60 * 60_000
  * A placement refusal waits for room until `deadlineMs` when the run has one, else for
  * `capacityWindowMs`, before the same retained invocation counts as a failed attempt; `refused` is
  * the refusal the last wait was for, which a wait the signal cut ends on instead of the abort.
+ * A create that gets no answer after a refusal for room waits on for that room, under the same key
+ * and within the same limit; without such a refusal, silence answers false (#3341).
  * `settled` opens a new window after progress; the caller's signal still bounds every wait.
  *
  * Sandbox's proxy answers 503 `SIDECAR_BUSY` with Retry-After when a box's sidecar missed its
@@ -87,6 +97,8 @@ export function hostRestartReconnect(
   let waits = 0
   let roomWaits = 0
   let refused: object | undefined
+  /** The last refusal for room of this admission. */
+  let noRoom: object | undefined
   /** Pause before asking for room again under the same key; false once the signal ends the wait. */
   async function awaitRoom(error: unknown, refusal: object): Promise<boolean> {
     since = undefined
@@ -134,8 +146,11 @@ export function hostRestartReconnect(
   async function retry(
     error: unknown,
     operation: 'admission' | 'stream' | 'read',
+    /** No environment was admitted yet, so an admission that got no answer was a create. */
+    placing = false,
   ): Promise<boolean> {
-    const capacity = placementRefusal(error)
+    if (placing && refusedForRoom(error)) noRoom = placementRefusal(error)
+    const capacity = placementRefusal(error) ?? (placing && unanswered(error) ? noRoom : undefined)
     const rateLimit = operation === 'admission' ? undefined : rateLimitRefusal(error)
     const codes = causeChain(error).map((cause) => Reflect.get(cause, 'code'))
     const restarting = codes.includes('HOST_AGENT_RESTARTING')
@@ -147,7 +162,7 @@ export function hostRestartReconnect(
       capacity !== undefined &&
       operation === 'admission' &&
       deadlineMs <= 0 &&
-      refusedForRoom(error) &&
+      refusedForRoom(capacity) &&
       waitsForRoom?.() === true
     )
       return awaitRoom(error, capacity)
@@ -237,6 +252,7 @@ export function hostRestartReconnect(
       waits = 0
       roomWaits = 0
       refused = undefined
+      noRoom = undefined
     },
   }
 }
