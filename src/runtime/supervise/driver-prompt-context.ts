@@ -81,7 +81,7 @@ const workerSection = (heading: string, workers: ReadonlyArray<string>): string[
 /** The unsettled workers that may still run elsewhere. Their lead needs them for as long as it runs. */
 export function doubtfulWorkerLines(resume: ResumedWork<unknown>): string[] {
   return workerSection(
-    'Workers IN DOUBT — a prior process recorded them as started but never recorded a terminal receipt, and they are not attached to this scope. They may still run. Do NOT spawn a replacement, under the same key or without one; inspect or recover each exact prior execution first:',
+    'Workers IN DOUBT — a prior process recorded them as started but never recorded a terminal receipt, and this process cannot reach them. They may still run. Do NOT spawn a replacement while one may still run; the same key is refused in any case. Look first for what the worker left, because its work may be done and paid for. Only with evidence that it stopped, and for work you still need, spawn_worker again without that key:',
     unsettledWorkers(resume).inDoubt,
   )
 }
