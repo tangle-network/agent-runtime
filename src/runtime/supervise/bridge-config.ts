@@ -49,7 +49,8 @@ export interface BridgeSeam {
    * another run's files, and `workspaceRoot` is the structural guard against it.
    */
   harnessStore?: BridgeHarnessStore
-  /** Local native capture, after the admitted jobs are proven terminal. Retained live, never serialized. */
+  /** Local native capture, after the admitted jobs are proven terminal or, on the retained provider
+   *  path, with `ending: 'unknown'`. Retained live, never serialized. */
   harnessTranscript?: (request: {
     readonly sessionId: string
     readonly harness: HarnessType
@@ -59,6 +60,10 @@ export interface BridgeSeam {
     readonly runs: readonly { readonly runId: string; readonly requestDigest: string }[]
     /** Present on the retained provider path; verified against its terminal status. */
     readonly controlRef?: AgentExactRunControlRef
+    /** The provider does not know how the run ended, so its agent may still be running. Answer
+     *  `agentStopped: true` only from evidence of your own; without it the record stays incomplete
+     *  and its source environment is kept. */
+    readonly ending?: 'unknown'
     readonly signal: AbortSignal
   }) => Promise<HarnessTranscriptCapture>
   /** Caller-owned deadline for each bridge turn. Runtime enforces it locally and sends the

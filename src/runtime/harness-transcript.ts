@@ -166,6 +166,9 @@ export type HarnessTranscriptCapture =
       readonly skippedCount: number
       readonly coverageComplete?: boolean
       readonly missing?: readonly string[]
+      /** The host's own evidence, such as the exit of every process of the run, proves that the
+       *  agent stopped. A capture asked for with `ending: 'unknown'` is complete only with it. */
+      readonly agentStopped?: boolean
     }
   | HarnessTranscriptUnavailable
 
