@@ -21,7 +21,6 @@ import {
 import {
   type ActiveBridgeRun,
   assertBridgeExecutionCapabilities,
-  bridgeRunStopped,
   cancelBridgeRunToTerminal,
   requestBridgeRunCancellation,
   streamDurableBridgeRun,
@@ -257,7 +256,7 @@ async function* settleBridgeUsage(
   const credentialSource = args.profile.model?.metadata?.credentialSource
   const codexTerminalMatched =
     args.profile.harness === 'codex' && credentialSource === 'subscription'
-      ? bridgeRunStopped(activeRun) &&
+      ? activeRun.terminal &&
         inference !== undefined &&
         inference.accountingMatched &&
         inference.inFlightRequests === 0 &&

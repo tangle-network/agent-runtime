@@ -143,6 +143,7 @@ export function bindChildTeardown<Out>(
                 receipt.detail ? `: ${receipt.detail}` : ''
               }`
               if (receipt.permanent === true) child.teardownPermanent = true
+              child.stopUnproven = receipt.stopUnproven === true
             }
           } catch (error) {
             child.teardownDetail = errMessage(error)

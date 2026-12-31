@@ -5,7 +5,7 @@ import { retainedSessionReplaced } from '../retained-run-binding'
 import { cloneTokenUsage, isAsyncIterable } from '../util'
 import { runAbortable, signalAbortError } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
-import { successfulShutdownGrace } from './deadline'
+import { successfulShutdownGrace, unprovenStopOf } from './deadline'
 import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { notJudgedBeforeSettlement, type WorkJudgement } from './judgement'
@@ -230,7 +230,11 @@ async function settleExecuted<C>(
   // scope releases it at its hold ceiling, on cancel_worker, or at the join barrier.
   const held = executor.heldForContinuation?.()
   if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
-  else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
+  else
+    await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch((error: unknown) => {
+      // The completed work stands. The attempt has recorded the stop as unconfirmed.
+      if (unprovenStopOf(error) === undefined) throw error
+    })
   return doneRecord(
     artifact,
     live.judgement,

@@ -73,6 +73,24 @@ export const teardownRetriers = new WeakMap<object, () => Promise<void>>()
 export const teardownRetriable = new WeakMap<object, (release: boolean) => boolean>()
 /** The retained owner environments a scope's last release could not confirm destroyed. */
 const ownerUnconfirmedByScope = new WeakMap<object, ReadonlyArray<UnconfirmedTeardown>>()
+/** The stops of a scope owner's own agents that nothing proved. They are final: nothing is left to
+ *  release or to ask. */
+const ownerStopsUnproven = new WeakMap<object, UnconfirmedTeardown>()
+/** @internal Name an owner whose agent may have outlived its turn, beside what that turn made. */
+export function noteOwnerStopUnproven(
+  scope: Scope<unknown>,
+  owner: Pick<UnconfirmedTeardown, 'id' | 'runtime'>,
+  detail: string,
+): void {
+  const earlier = ownerStopsUnproven.get(scope)?.detail
+  ownerStopsUnproven.set(scope, {
+    ...owner,
+    label: 'scope owner',
+    status: 'done',
+    detail: earlier === undefined ? detail : `${earlier}; ${detail}`,
+    stopUnproven: true,
+  })
+}
 /** The scope a recursive executor owns, so the settlement retry reaches its descendants. */
 export const nestedTeardownScopes = new WeakMap<object, () => Scope<unknown> | undefined>()
 /** Each scope's reader of the manager scopes its children own, read live. */
@@ -153,6 +171,7 @@ export function unconfirmedTeardownOf(child: LiveChild, releasing: boolean): Unc
     label: child.label,
     runtime: child.runtime,
     status: child.status,
+    ...(child.stopUnproven === true ? { stopUnproven: true } : {}),
     ...(environments.length === 0 ? {} : { environments: Object.freeze(environments) }),
     ...(kept.length === 0 ? {} : { kept: Object.freeze(kept) }),
     ...(child.teardownAttempts > 0 ? { attempts: child.teardownAttempts } : {}),
@@ -292,11 +311,14 @@ export async function closeRetainedSlots(scope: Scope<unknown>): Promise<void> {
 
 /**
  * @internal Everything this scope cannot prove destroyed: its settled children whose teardown is
- * unconfirmed and, after a release, the retained owner environment that release could not
- * confirm. Read live, so a later retry that confirms a node removes it.
+ * unconfirmed, its owner's agent whose stop nothing proved and, after a release, the retained
+ * owner environment that release could not confirm. Read live, so a later retry that confirms a
+ * node removes it.
  */
 export function unconfirmedTeardowns(scope: Scope<unknown>): ReadonlyArray<UnconfirmedTeardown> {
+  const ownerStop = ownerStopsUnproven.get(scope)
   const direct = [
+    ...(ownerStop === undefined ? [] : [ownerStop]),
     ...scope.workerCapacity.unconfirmed,
     ...(ownerUnconfirmedByScope.get(scope) ?? []),
   ]

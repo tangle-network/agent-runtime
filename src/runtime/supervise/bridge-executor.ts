@@ -361,9 +361,11 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
       const endings = await Promise.all(
         remaining.map((run) => cancelBridgeRunToTerminal(seam, run, grace)),
       )
-      // Never `permanent`: settlement asks again within its window, and a later proof ends it.
       const detail = describeUnprovenStops(remaining, endings)
-      return detail === undefined ? { destroyed: true } : { destroyed: false, detail }
+      if (detail === undefined) return { destroyed: true }
+      return endings.includes('live')
+        ? { destroyed: false, detail }
+        : { destroyed: false, detail, permanent: true, stopUnproven: true }
     },
     resultArtifact() {
       if (!artifact) {

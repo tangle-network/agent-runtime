@@ -381,8 +381,8 @@ export interface ActiveBridgeRun {
   transportAttempts: number
   lastEventId: number
   terminal: boolean
-  /** The Bridge closed the run without proof that its agent stopped. The end of the stream does
-   *  not settle that; only a proven status in a later cancel answer does. */
+  /** The Bridge closed the run without proof that its agent stopped. It never changes the status of
+   *  a closed run, so it is not asked again; the end of the stream does not settle it either. */
   stopUnproven?: boolean
   cancelInFlight?: Promise<BridgeRunEnding>
 }
@@ -850,7 +850,8 @@ export async function requestBridgeRunCancellation(
   run: ActiveBridgeRun,
   waitMs: number,
 ): Promise<BridgeRunEnding> {
-  if (bridgeRunStopped(run)) return 'stopped'
+  if (run.stopUnproven) return 'unknown'
+  if (run.terminal) return 'stopped'
   if (run.cancelInFlight) return run.cancelInFlight
   const work = (async (): Promise<BridgeRunEnding> => {
     const response = await bridgeCancelPost(seam, run, waitMs)
@@ -904,16 +905,14 @@ export async function requestBridgeRunCancellation(
   }
 }
 
-/** Ask until the Bridge closes the run or the grace ends. An `unknown` ending is returned at once:
- *  the run is closed, so waiting longer cannot prove more. A caller that asks again later sees a
- *  proof the Bridge has gained since. */
+/** Ask until the Bridge closes the run or the grace ends. An `unknown` ending is final too: waiting
+ *  or asking again cannot prove more. */
 export async function cancelBridgeRunToTerminal(
   seam: BridgeSeam,
   run: ActiveBridgeRun,
   grace: number | 'brutalKill' | 'infinity',
   stopSignal?: AbortSignal,
 ): Promise<BridgeRunEnding> {
-  if (bridgeRunStopped(run)) return 'stopped'
   const deadline =
     grace === 'infinity'
       ? undefined

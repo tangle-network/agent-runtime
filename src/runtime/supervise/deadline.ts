@@ -238,6 +238,21 @@ export function recoveredChildDeadlineAt(
 /** One answer from `Executor.teardown`. */
 export type TeardownAnswer = Awaited<ReturnType<Executor<unknown>['teardown']>>
 
+/** A teardown that answered, and did not confirm. */
+class TeardownUnconfirmedError extends ValidationError {
+  constructor(readonly answer: TeardownAnswer) {
+    super(`executor teardown reported destroyed=false${answer.detail ? `: ${answer.detail}` : ''}`)
+  }
+}
+
+/** The answer of a teardown that left only the stop of an agent without proof. It is no verdict on
+ *  a turn that had completed. */
+export function unprovenStopOf(error: unknown): TeardownAnswer | undefined {
+  return error instanceof TeardownUnconfirmedError && error.answer.stopUnproven === true
+    ? error.answer
+    : undefined
+}
+
 /** Invoke teardown once and bound how long the runtime waits for its acknowledgement. A hard
  * execution deadline always wins; without one, numeric grace gets a short acknowledgement
  * allowance and a brutal kill gets only that allowance. Explicit `infinity` remains unbounded
@@ -296,11 +311,7 @@ export async function teardownExecutor<Out>(
     }
   }
 
-  if (!receipt.destroyed) {
-    throw new ValidationError(
-      `executor teardown reported destroyed=false${receipt.detail ? `: ${receipt.detail}` : ''}`,
-    )
-  }
+  if (!receipt.destroyed) throw new TeardownUnconfirmedError(receipt)
 }
 
 /**

@@ -21,6 +21,7 @@ import {
   handInTokensAt,
   successfulShutdownGrace,
   teardownExecutor,
+  unprovenStopOf,
 } from './deadline'
 import { HarnessTurnFailedError } from './driver-attempt-evidence'
 import { unspentTokens } from './driver-budget-guards'
@@ -46,7 +47,7 @@ import {
   recordScopeOwnerMaterialization,
   scopeOwnerExecutorNodeContext,
 } from './scope'
-import { scopeOwnerMeter } from './scope-capabilities'
+import { noteOwnerStopUnproven, scopeOwnerMeter } from './scope-capabilities'
 import { detachedSnapshot } from './snapshot'
 import { exhaustedBudgetChannels, unmeteredOwnerCache } from './supervise-budget'
 import type { DriverSessionState } from './supervise-driver-session'
@@ -621,7 +622,14 @@ export class DriverExecutionAttempt {
         )
       }
     } catch (error) {
-      this.noteFailure(error)
+      const stop = unprovenStopOf(error)
+      if (stop !== undefined) {
+        const { nodeId } = scopeOwnerExecutorNodeContext(this.scope)
+        const owner = { id: nodeId, runtime: executor.runtime }
+        noteOwnerStopUnproven(this.scope, owner, stop.detail ?? errMessage(error))
+      }
+      // A completed turn keeps its answer: the unproven stop is named beside it.
+      if (stop === undefined || !this.completed) this.noteFailure(error)
     }
   }
 
