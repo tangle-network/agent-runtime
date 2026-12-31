@@ -222,7 +222,9 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
  * manager's environment, a failed delete, a retained execution its manager already heard end. What
  * is left is a create whose answer was lost, which only its place can still name. An execution that
  * may still finish is no one's to end in a run whose resume recovers it. One whose create never
- * named an environment did not start, so its create is settled in every run.
+ * named an environment did not start, so its create is settled in every run. A continuation that a
+ * restart brought back and that ended before it entered its environment did nothing in it, so the
+ * environment goes back to the worker it was to continue.
  */
 async function releaseSettledEnvironment<Out>(
   scope: Scope<Out>,
@@ -240,7 +242,7 @@ async function releaseSettledEnvironment<Out>(
       (held) => environmentId === undefined || held.environmentId === environmentId,
     )
   if (pending && run.keeps)
-    return child.ownedTreeRoot === undefined && !named()
+    return child.ownedTreeRoot === undefined && !named() && place.handBack === undefined
       ? place.releaseUnnamed(undefined, named)
       : { kept: 'its execution may still finish, and a resume of this run recovers it' }
   const steps = [
@@ -255,6 +257,15 @@ async function releaseSettledEnvironment<Out>(
   for (const step of steps) {
     await step()
     if (place.held === 0) return 'released'
+  }
+  if (place.handBack !== undefined && child.ownedTreeRoot === undefined && !named()) {
+    const entered = (await loadNodeEvents(args.journal, args.root, child.id)).some(
+      (row) => row.kind === 'execution-admitted' && row.admission.phase !== 'intent',
+    )
+    if (!entered) {
+      place.handBack()
+      return 'released'
+    }
   }
   return place.releaseUnnamed(
     child.teardownPermanent === true && named()

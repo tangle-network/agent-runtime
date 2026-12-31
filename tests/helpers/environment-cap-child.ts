@@ -24,17 +24,33 @@ import { durableRetainedProvider } from './durable-retained-provider'
  * target with too small a budget and then its key again with a larger one, and this process dies
  * once that second spawn is recorded. `expired` ends the target's environment in its second turn
  * (`turn`), in its first one at a provider that cannot create from a checkpoint (`start`), or once
- * the result of its first turn is recorded (`idle`); the provider still answers for it. Two faults
- * last: the provider refuses every checkpoint (`full`), or cannot create from one at all (`rigid`).
+ * the result of its first turn is recorded (`idle`); the provider still answers for it. After that
+ * result it can also end with the answer to a checkpoint request, which made no checkpoint: refused
+ * at the snapshot limit (`limit`), or lost (`unanswered`). `crash` `cancelled` is `continuation`,
+ * and the restarted root cancels that second worker before it is admitted and starts another. Two
+ * faults last: the provider refuses every checkpoint (`full`), or cannot create from one at all
+ * (`rigid`).
  */
+type Operation =
+  | 'create'
+  | 'delete'
+  | 'undeleted'
+  | 'turn'
+  | 'start'
+  | 'idle'
+  | 'limit'
+  | 'unanswered'
+  | 'continuation'
+  | 'cancelled'
 const [directory, bound, fault, operation, target] = process.argv.slice(2) as [
   string,
   'one' | 'two' | 'none',
   'no' | 'lost' | 'crash' | 'refused' | 'unproven' | 'expired' | 'full' | 'rigid',
-  'create' | 'delete' | 'undeleted' | 'turn' | 'start' | 'idle' | 'continuation',
+  Operation,
   string,
 ]
 const runId = 'environment-cap'
+const continues = operation === 'continuation' || operation === 'cancelled'
 
 interface Box {
   readonly role: string
@@ -61,11 +77,11 @@ const change = (edit: (fleet: Fleet) => void): void => {
   writeFileSync(fleetFile, JSON.stringify(fleet))
 }
 const places = createEnvironmentPlaces({ one: 1, two: 2, none: undefined }[bound])
-const note = (what: string, role: string, environmentId: string): void => {
+const note = (what: string, role: string, environmentId: string, more = {}): void => {
   const open = Object.values(read().boxes).filter((box) => box.role !== 'root').length
   appendFileSync(
     join(directory, 'moments.jsonl'),
-    `${JSON.stringify({ what, role, environmentId, open, counted: places.open })}\n`,
+    `${JSON.stringify({ what, role, environmentId, open, counted: places.open, ...more })}\n`,
   )
 }
 /** Whether the fault strikes now; it is spent on disk first, so a restart does not meet it again. */
@@ -89,19 +105,28 @@ const expire = (environmentId: string): void => {
 }
 /** Faults that strike once the journal holds a row, which no call to the provider marks. */
 const admittedIn = new Map<string, string>()
+const answered = new Set<string>()
 const recorded = (event: SpawnEvent): void => {
   if (event.kind === 'execution-admitted' && event.admission.phase === 'environment')
     admittedIn.set(event.id, event.admission.environmentId)
   if (event.kind === 'execution-result') {
     const environmentId = admittedIn.get(event.id)
+    if (environmentId !== undefined) answered.add(environmentId)
     const role = environmentId === undefined ? undefined : read().boxes[environmentId]?.role
     if (role !== undefined && strikes('idle', role)) expire(environmentId!)
   }
-  if (event.kind === 'spawned' && event.continues !== undefined && strikes('continuation', target))
+  if (continues && event.kind === 'spawned' && event.continues && strikes(operation, target))
     unanswered()
 }
+/** The restarted root's cancellation, which the admission of the worker it cancels waits for. */
+let cancel = (): void => {}
+const cancelled = new Promise<void>((resolve) => {
+  cancel = resolve
+})
+const restarted = read().struck
 const { appendEvent, appendEvents } = FileSpawnJournal.prototype
 FileSpawnJournal.prototype.appendEvent = async function (root, event) {
+  if (operation === 'cancelled' && restarted && event.kind === 'admission-granted') await cancelled
   await appendEvent.call(this, root, event)
   recorded(event)
 }
@@ -142,7 +167,7 @@ const manager = testAgentProfile('manager', {
   tools: runtimeToolDeclarations('spawn_worker', 'observe_agent', 'stop'),
 })
 const hires: Record<string, ReturnType<typeof testAgentProfile>[]> = {
-  root: [operation === 'continuation' ? leaf(target) : manager],
+  root: [continues ? leaf(target) : manager],
   manager: [leaf('worker-a'), leaf('worker-b')],
 }
 const hire = async (box: Box, profile: (typeof hires)[string][number], maxTokens?: number) => {
@@ -161,7 +186,7 @@ const leadTurn = async (box: Box): Promise<void> => {
     hired = []
     // A turn uses five tokens.
     for (const profile of hires[box.role]!)
-      hired.push(await hire(box, profile, operation === 'continuation' ? 1 : undefined))
+      hired.push(await hire(box, profile, continues ? 1 : undefined))
     const ids = hired
     change((fleet) => {
       fleet.hired[box.role] = ids
@@ -173,16 +198,34 @@ const leadTurn = async (box: Box): Promise<void> => {
   )
   if (!states.every((state) => ['done', 'failed', 'cancelled'].includes(String(state.status))))
     return
-  if (operation === 'continuation' && read().raised !== true) {
-    const continued = await hire(box, hires[box.role]![0]!, 500)
+  if (continues && read().raised !== true) {
+    let last = await hire(box, hires[box.role]![0]!, 500)
+    if (operation === 'cancelled') {
+      const answer = await call(box, 'cancel_worker', { workerId: last })
+      if (answer.cancelled !== true) throw new Error(JSON.stringify(answer))
+      cancel()
+      last = await hire(box, leaf('worker-b'))
+    }
     change((fleet) => {
       fleet.raised = true
-      fleet.hired[box.role] = [continued]
+      fleet.hired[box.role] = [last]
     })
     // After a restart it may be finished already.
     return leadTurn(box)
   }
   await call(box, 'stop', {})
+}
+
+/** What the root reads about its manager once a place is waited for that only time can free. */
+const observeWait = async (): Promise<void> => {
+  const fleet = read()
+  const box = Object.values(fleet.boxes).find(({ role }) => role === 'root')!
+  for (;;) {
+    const state = await call(box, 'observe_agent', { workerId: fleet.hired.root![0] })
+    if (state.environmentWait !== undefined)
+      return note('told', 'root', '', { wait: state.environmentWait })
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
 }
 
 const base = durableRetainedProvider(join(directory, 'provider.json'))
@@ -217,7 +260,7 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
     session(sessionId, options) {
       const session = environment.session!(sessionId, options)
       // One that ended after its turn has already answered for it.
-      if (expired() && operation !== 'idle')
+      if (expired() && (operation === 'turn' || operation === 'start'))
         return {
           ...session,
           async *events() {
@@ -242,13 +285,25 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
       ...forbiddenCheckpointForks,
       checkpoint: async (request) => {
         const checkpointId = request.idempotencyKey
-        if (fault === 'full' || expired()) {
+        const ends =
+          (operation === 'limit' || operation === 'unanswered') &&
+          answered.has(id) &&
+          strikes(operation, box.role)
+        if (fault === 'full' || ends || expired()) {
           note('checkpoint-refused', box.role, id)
+          if (ends) expire(id)
+          // The run ends the root's coordination server under a wait that is never reported.
+          if (ends && operation === 'unanswered') void observeWait().catch(() => undefined)
+          const reason =
+            operation === 'unanswered'
+              ? 'fetch failed'
+              : 'Snapshot limit reached (3). Delete existing snapshots or upgrade your plan.'
           return {
             status: 'unknown',
             idempotencyKey: request.idempotencyKey,
             requestDigest: request.requestDigest,
-            message: 'the snapshot limit is reached',
+            // As agent-provider-tangle words both.
+            message: `Sandbox checkpoint outcome is unresolved: ${reason}`,
           }
         }
         change((fleet) => {
@@ -328,7 +383,7 @@ const backend = { backend: 'provider' as const, provider }
 const result = await supervise(
   testAgentProfile('root', {
     harness: 'opencode',
-    tools: runtimeToolDeclarations('spawn_worker', 'observe_agent', 'stop'),
+    tools: runtimeToolDeclarations('spawn_worker', 'observe_agent', 'cancel_worker', 'stop'),
   }),
   'Deliver through your team.',
   {
@@ -342,6 +397,8 @@ const result = await supervise(
     perWorker: { maxIterations: 20, maxTokens: 2_000 },
     maxDepth: 3,
     ...(bound === 'none' ? {} : { environmentPlaces: places }),
+    // A request without an answer counts as never made after ten times this.
+    ...(operation === 'unanswered' ? { runtimeLimits: { 'workspace-checkpoint-seconds': 2 } } : {}),
     driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20 },
     wake: { heartbeatMs: 60_000, deadlineWarningMs: 0, debounceMs: 10 },
     retainedAtSettlement: 'release',

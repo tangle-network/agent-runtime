@@ -38,6 +38,7 @@ import {
   unprovenCloseIsFinal,
   unprovenCloseOf,
 } from '../environment-close-answer'
+import { bindRuntimeLimits } from '../runtime-limits'
 import { causeChain, errMessage } from './error-message'
 import {
   classifyRetainedPendingCause,
@@ -57,6 +58,9 @@ export interface EnvironmentPlaces {
   readonly open: number
   /** Workers and managers that wait for a place. */
   readonly waiting: number
+  /** Why held places do not come free for those who wait: what a later try waits for and until
+   *  when, or why no try can succeed. Each names its node. Empty while nobody waits. */
+  readonly waitsFor: ReadonlyArray<string>
 }
 
 /** Every place is held by an environment that cannot be given back, so what waits cannot start. */
@@ -68,10 +72,19 @@ export class EnvironmentPlaceError extends ValidationError {
 }
 
 /**
- * What one try to give an environment back came to. `wait` needs only time. `retry` counts against
- * {@link RETRY_LIMIT}, as a throw does. `kept` says why no later try can succeed.
+ * What one try to give an environment back came to. `wait` needs only time, and `waitsFor` says for
+ * what. `retry` counts against {@link RETRY_LIMIT}, as a throw does. `kept` says why no later try
+ * can succeed.
  */
-export type EnvironmentRelease = 'released' | 'wait' | 'retry' | { readonly kept: string }
+export type EnvironmentRelease =
+  | 'released'
+  | 'wait'
+  | 'retry'
+  | { readonly waitsFor: string }
+  | { readonly kept: string }
+
+const waits = (outcome: EnvironmentRelease): outcome is 'wait' | { readonly waitsFor: string } =>
+  outcome === 'wait' || (typeof outcome === 'object' && 'waitsFor' in outcome)
 
 /** `ExecutorContext.seams` key of the place a node's environments take. @internal */
 export const environmentPlaceSeamKey = 'runtime.environmentPlace'
@@ -99,6 +112,7 @@ interface Offer {
   retryAt: number
   tries: number
   failures: number
+  waitsFor?: string
   running?: Promise<void>
 }
 
@@ -117,9 +131,9 @@ interface AllocatorState {
 const allocatorStates = new WeakMap<EnvironmentPlaces, AllocatorState>()
 
 /**
- * Create a bound on open worker environments. Pass it as `environmentPlaces` to read `open` and
- * `waiting` while the run works, or to share one bound between runs in this process. `max` omitted,
- * `0`, or negative sets no bound and only counts.
+ * Create a bound on open worker environments. Pass it as `environmentPlaces` to read `open`,
+ * `waiting` and `waitsFor` while the run works, or to share one bound between runs in this process.
+ * `max` omitted, `0`, or negative sets no bound and only counts.
  */
 export function createEnvironmentPlaces(max?: number): EnvironmentPlaces {
   if (max !== undefined && max > 0 && !Number.isSafeInteger(max))
@@ -142,6 +156,15 @@ export function createEnvironmentPlaces(max?: number): EnvironmentPlaces {
     },
     get waiting() {
       return state.waiters.length
+    },
+    get waitsFor() {
+      if (state.waiters.length === 0) return []
+      return [
+        ...[...state.offers].flatMap(({ place, waitsFor }) =>
+          waitsFor === undefined ? [] : [`${place.describe()}: ${waitsFor}`],
+        ),
+        ...[...state.kept].map(([place, { why }]) => `${place.describe()}: ${why}`),
+      ]
     },
   })
   allocatorStates.set(places, state)
@@ -218,7 +241,9 @@ function pump(state: AllocatorState): void {
     const error = new EnvironmentPlaceError(
       `every place is held by an environment that cannot be released: ${[...state.kept]
         .map(([place, { why }]) => `${place.describe()} (${why})`)
-        .join('; ')}`,
+        .join('; ')}. A later resume of the run asks for each of them again, and frees its place ` +
+        'once the reason is gone. To free one by hand, delete that environment at its provider; ' +
+        'files that only it holds are then lost',
     )
     for (const waiter of [...state.waiters]) waiter.fail(error)
     return
@@ -273,7 +298,8 @@ async function tryRelease(state: AllocatorState, offer: Offer): Promise<void> {
             : errMessage(failure),
       }
   }
-  if (typeof outcome === 'object') {
+  offer.waitsFor = typeof outcome === 'object' && waits(outcome) ? outcome.waitsFor : undefined
+  if (typeof outcome === 'object' && !waits(outcome)) {
     state.offers.delete(offer)
     state.kept.set(offer.place, { why: outcome.kept, offer })
     return
@@ -310,8 +336,11 @@ export class EnvironmentPlace {
   /** Set by an executor that will open an environment, so its place is taken before its clock. */
   expected = false
   /** Set for a manager: delete the environments its journal calls terminal or retired, in which no
-   *  turn of it runs again. Answers why one has to stay, and throws when a later try may do. */
-  releaseRetired?: () => Promise<string | undefined>
+   *  turn of it runs again. `released` when none is left. */
+  releaseRetired?: () => Promise<EnvironmentRelease>
+  /** Set for a continuation that a restart brought back: give the environment to the worker it was
+   *  to continue, whose workspace receipt then decides about it. */
+  handBack?: () => void
   depth = 0
   private readonly entries = new Map<string, Entry>()
   private reserved = false
@@ -488,7 +517,15 @@ export class EnvironmentPlace {
   }
 
   private offer(release: () => Promise<EnvironmentRelease>, lent: boolean): Offer {
-    const offer: Offer = { place: this, release, lent, retryAt: 0, tries: 0, failures: 0 }
+    const offer: Offer = {
+      place: this,
+      // A worker of another run on the same bound may be the one that asks.
+      release: bindRuntimeLimits(release),
+      lent,
+      retryAt: 0,
+      tries: 0,
+      failures: 0,
+    }
     this.state.offers.add(offer)
     pump(this.state)
     return offer
@@ -502,17 +539,25 @@ export class EnvironmentPlace {
       if (this.dropUnused()) return 'released'
       // An environment that ended goes first: its place may be enough, and the one the node
       // continues in may have to stay. Whatever becomes of it, the other is still asked for.
-      const [retired] = await Promise.allSettled([this.releaseRetired?.()])
+      const retire = async (): Promise<EnvironmentRelease> => this.releaseRetired?.() ?? 'released'
+      const [retired] = await Promise.allSettled([retire()])
       if (this.held === 0) return 'released'
       if (this.state.waiters.length === 0) return 'wait'
-      const outcome = await release()
-      if (this.held === 0 || outcome === 'wait' || outcome === 'retry') return outcome
+      const [current] = await Promise.allSettled([release()])
+      if (this.held === 0) return 'released'
       // `kept` ends the tries for both, so it waits until neither can still be freed.
-      if (retired.status === 'rejected') throw retired.reason
-      if (retired.value === undefined) return outcome
-      return {
-        kept: outcome === 'released' ? retired.value : `${outcome.kept}; ${retired.value}`,
+      if (retired.status === 'rejected') {
+        if (current.status === 'rejected') throw current.reason
+        if (waits(current.value)) return current.value
+        throw retired.reason
       }
+      const ended = retired.value
+      if (waits(ended)) return ended
+      if (current.status === 'rejected') throw current.reason
+      const continued = current.value
+      if (ended === 'released' || waits(continued) || continued === 'retry') return continued
+      if (continued === 'released' || ended === 'retry') return ended
+      return { kept: `${continued.kept}; ${ended.kept}` }
     }, true)
     return {
       withdraw: async () => {
@@ -752,6 +797,8 @@ interface LeftOpen {
   readonly treeRoot: NodeId
   /** Whether no process will run the node again. */
   readonly ended: boolean
+  /** The worker in whose environment this one was started to go on. */
+  continues?: LeftOpen
   readonly environments: Map<string, OpenEnvironment>
 }
 
@@ -807,6 +854,7 @@ function note(
     const held = take(nodes, event.continues.environmentId)
     if (held === undefined) return
     node.environments.set(held.key, held)
+    node.continues = nodes.get(event.continues.ofWorker)
     nodes.set(event.id, node)
   }
   if (event.kind !== 'execution-admitted') return
@@ -883,6 +931,13 @@ export class RunEnvironmentPlaces {
     for (const node of left) {
       const place = this.of(node.nodeId, 0)
       place.adopt([...node.environments.values()])
+      const { continues } = node
+      if (continues !== undefined)
+        place.handBack = () => {
+          const earlier = this.of(continues.nodeId, place.depth)
+          place.handOver(earlier)
+          earlier.settle(() => this.unlessInterrupted(() => release(continues, earlier)))
+        }
       if (node.ended) place.settle(() => this.unlessInterrupted(() => release(node, place)))
       else this.unclaimed.add(node.nodeId)
     }

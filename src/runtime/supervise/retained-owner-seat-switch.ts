@@ -9,7 +9,10 @@ import { describeRetainedNativeStops, stopRetainedNativeExecution } from '../ret
 import { runAbortable } from './abortable'
 import { type EnvironmentRelease, scopeEnvironmentPlace } from './environment-places'
 import { errMessage } from './error-message'
-import { reconcileCheckpointRequests } from './retained-owner-checkpoint-requests'
+import {
+  reconcileCheckpointRequests,
+  refusedAtSnapshotLimit,
+} from './retained-owner-checkpoint-requests'
 import { checkpointOwnerWorkspace } from './retained-owner-checkpoint-rotation'
 import {
   continuedEnvironment,
@@ -96,10 +99,8 @@ export async function giveBackScopeRetainedOwnerEnvironment(
   const state = owners.get(scope)
   if (state?.provider === undefined) return 'released'
   // Before a checkpoint is asked for: the request would stay unanswered and keep the environment.
-  if (scopeEnvironmentPlace(scope)?.bounded === true && (await endedWhileWaiting(scope, state))) {
-    const kept = await releaseRetiredScopeOwnerEnvironments(scope)
-    return kept === undefined ? 'released' : { kept }
-  }
+  if (scopeEnvironmentPlace(scope)?.bounded === true && (await endedWhileWaiting(scope, state)))
+    return releaseRetiredScopeOwnerEnvironments(scope)
   const owned = await checkpointOwner(scope, state)
   const at = owned.map((event) => event.kind).lastIndexOf('workspace-checkpoint')
   const checkpoint = owned[at]
@@ -139,14 +140,16 @@ async function endedWhileWaiting(scope: Scope<unknown>, state: OwnerState): Prom
  * Delete the environments this owner's journal already calls terminal or retired, so that the one it
  * continues in can have their place. No turn runs in them again, and the end of the run would delete
  * them under the same checks: a verified workspace receipt where one is owed, and no checkpoint
- * request without an answer. Files newer than the last checkpoint go with them. Answers why one
- * stays. What a later try may do throws, so that it is tried again.
+ * request without an answer. Files newer than the last checkpoint go with them. A request that the
+ * provider does not know of is waited for until its age proves that no checkpoint was made; one
+ * refused at a snapshot limit made none. What else a later try may do throws, so that it is tried
+ * again.
  */
 export async function releaseRetiredScopeOwnerEnvironments(
   scope: Scope<unknown>,
-): Promise<string | undefined> {
+): Promise<EnvironmentRelease> {
   const state = owners.get(scope)
-  if (state?.provider === undefined) return undefined
+  if (state?.provider === undefined) return 'released'
   const { provider, args } = state
   await state.checkpointing
   const owned = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
@@ -156,22 +159,31 @@ export async function releaseRetiredScopeOwnerEnvironments(
     ),
   )
   const open = [...unusableEnvironmentIds(owned)].filter((id) => !gone.has(id))
-  if (open.length === 0) return undefined
+  if (open.length === 0) return 'released'
   // An unanswered request may have made a snapshot that only its source can find and delete.
   const checkpoints = owned.filter(
     (event) =>
       (event.kind === 'workspace-checkpoint' || event.kind === 'workspace-checkpoint-requested') &&
       open.includes(event.environmentId),
   )
-  const unanswered = await reconcileCheckpointRequests(state, checkpoints, scope.signal)
+  const unresolved = await reconcileCheckpointRequests(state, checkpoints, scope.signal)
+  const unanswered = unresolved.filter((request) => !refusedAtSnapshotLimit(owned, request))
   let kept: string | undefined
+  let waitsFor: string | undefined
   let later: Error | undefined
   for (const environmentId of open) {
-    const request = unanswered.find(({ event }) => event.environmentId === environmentId)
-    if (request !== undefined) {
-      later ??= new Error(
-        `a checkpoint request of environment ${environmentId} has no answer (${request.reason}), so its source stays`,
+    const requests = unanswered.filter(({ event }) => event.environmentId === environmentId)
+    if (requests.length > 0) {
+      const absentAt = Math.max(
+        ...requests.map((request) => request.absentAt ?? Number.POSITIVE_INFINITY),
       )
+      const why = requests.map(({ reason }) => reason).join('; ')
+      const request = `a checkpoint request of environment ${environmentId} has no answer (${why})`
+      if (!Number.isFinite(absentAt)) later ??= new Error(`${request}, so its source stays`)
+      else {
+        const until = new Date(absentAt).toISOString()
+        waitsFor ??= `${request}, so its source stays until ${until}, when it counts as never made`
+      }
       continue
     }
     // Nothing runs in a terminal environment. One that only could not be confirmed may still work.
@@ -197,8 +209,9 @@ export async function releaseRetiredScopeOwnerEnvironments(
       kept ??= `its provider refuses deletion under a retention hold: ${errMessage(error)}`
     }
   }
+  if (waitsFor !== undefined) return { waitsFor }
   if (later !== undefined) throw later
-  return kept
+  return kept === undefined ? 'released' : { kept }
 }
 
 async function checkpointOwner(scope: Scope<unknown>, state: OwnerState): Promise<SpawnEvent[]> {

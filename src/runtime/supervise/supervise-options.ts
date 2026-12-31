@@ -413,12 +413,14 @@ export interface SuperviseOptions {
    *  slot. Omit/`<= 0` = no bound (the conserved pool stays the only bound). */
   readonly workerSlots?: number | WorkerSlots
   /** Opt-in bound on worker environments OPEN at once across the whole recursive tree, the root's
-   *  own not counted: a number, or a `createEnvironmentPlaces` allocator, whose `open` and `waiting`
-   *  a host can read. `workerSlots` bounds working agents, and a manager that waits keeps its
-   *  environment past it. Here a waiting manager checkpoints its workspace, gives its environment
-   *  back and continues in a new one, so a team of any depth finishes with one. A manager's
-   *  environment that failed or expired is deleted while the run goes on, not at its end, and files
-   *  newer than its last checkpoint go with it (all of them when it has none). A place is free
+   *  own not counted: a number, or a `createEnvironmentPlaces` allocator, whose `open`, `waiting`
+   *  and `waitsFor` a host can read. `workerSlots` bounds working agents, and a manager that waits
+   *  keeps its environment past it. Here a waiting manager checkpoints its workspace, gives its
+   *  environment back and continues in a new one, so a team of any depth finishes with one. A
+   *  manager's environment that failed or expired is deleted while the run goes on, not at its end,
+   *  and files newer than its last checkpoint go with it (all of them when it has none). One whose
+   *  checkpoint request has no answer first waits until the request counts as never made, ten times
+   *  `workspace-checkpoint-seconds`; `waitsFor` of the allocator says so meanwhile. A place is free
    *  only once the provider confirms the environment gone, across a restart too: pass the same
    *  bound on `resume`. Requires `backend: 'provider'` without shared boxes; a manager needs a
    *  provider that creates from a checkpoint (`create.workspaceCheckpoint`).

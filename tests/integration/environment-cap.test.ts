@@ -28,17 +28,19 @@ interface Moment {
   readonly environmentId: string
   readonly open: number
   readonly counted: number
+  /** `told`: what the root read as `environmentWait`. */
+  readonly wait?: { readonly waiting: number; readonly for: readonly string[] }
 }
 
 async function team(...scenario: string[]) {
   const directory = await mkdtemp(join(tmpdir(), 'environment-cap-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const run = () =>
+  const run = (timeout = 60_000) =>
     new Promise<{ code: number | null; signal: NodeJS.Signals | null; out: string; err: string }>(
       (resolve, reject) => {
         const child = spawn(process.execPath, [fixture.path, directory, ...scenario], {
           stdio: ['ignore', 'pipe', 'pipe'],
-          timeout: 60_000,
+          timeout,
           killSignal: 'SIGTERM',
         })
         let out = ''
@@ -201,41 +203,62 @@ it('at a bound of two, an expired environment gives its place although the curre
   expect(await left(), story).toEqual([])
 })
 
-it('an environment that expires after its turn, while its manager waits, gives its place', {
-  timeout: 90_000,
-}, async () => {
-  const { run, moments, left, journal } = await team('one', 'expired', 'idle', 'manager')
-  const ended = await run()
-  const seen = await moments()
-  const events = await journal()
-  expect(
-    events
-      .filter(({ kind }) => kind === 'settled')
-      .map((event) => JSON.stringify(event))
-      .filter((row) => row.includes('every place is held by')),
-  ).toEqual([])
-  const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
-  expect(ended.code, story).toBe(0)
-  expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner', open: 0, waiting: 0 })
-  expect(Math.max(...seen.map((moment) => moment.open)), story).toBe(1)
-  for (const moment of seen) expect(moment.counted, story).toBeGreaterThanOrEqual(moment.open)
-  const at = seen.findIndex(({ what }) => what === 'expired')
-  const { environmentId } = seen[at]!
-  // It is deleted as it is, and only then does a worker start.
-  expect(seen.slice(at + 1, at + 3), story).toMatchObject([
-    { what: 'delete', role: 'manager', environmentId },
-    { what: 'create', role: 'worker-a' },
-  ])
-  expect(events).toContainEqual(
-    expect.objectContaining({ kind: 'environment-terminal', environmentId, status: 'expired' }),
-  )
-  for (const worker of ['worker-a', 'worker-b'])
+const endings = [
+  ['no checkpoint was asked for', 'idle'],
+  ['its checkpoint is refused at the snapshot limit', 'limit'],
+  ['the answer to its checkpoint is lost', 'unanswered'],
+] as const
+
+it.for(endings)(
+  'an environment that expires after its turn, while its manager waits, gives its place (%s)',
+  { timeout: 180_000 },
+  async ([, operation], { expect }) => {
+    const { run, moments, left, journal } = await team('one', 'expired', operation, 'manager')
+    // Long enough for a place that is given up to say so.
+    const ended = await run(150_000)
+    const told = (await moments()).filter(({ what }) => what === 'told')
+    const seen = (await moments()).filter(({ what }) => what !== 'told')
+    const events = await journal()
     expect(
-      seen.filter(({ what, role }) => what === 'dispatch' && role === worker),
-      story,
-    ).toHaveLength(1)
-  expect(await left(), story).toEqual([])
-})
+      events
+        .filter(({ kind }) => kind === 'settled')
+        .map((event) => JSON.stringify(event))
+        .filter((row) => row.includes('every place is held by')),
+    ).toEqual([])
+    const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+    expect(ended.code, story).toBe(0)
+    expect(JSON.parse(ended.out.trim()), story).toMatchObject({
+      kind: 'winner',
+      open: 0,
+      waiting: 0,
+    })
+    expect(Math.max(...seen.map((moment) => moment.open)), story).toBe(1)
+    for (const moment of seen) expect(moment.counted, story).toBeGreaterThanOrEqual(moment.open)
+    const at = seen.findIndex(({ what }) => what === 'expired')
+    const { environmentId } = seen[at]!
+    // Until the request counts as never made the place is waited for, and the lead can read why.
+    if (operation === 'unanswered') {
+      expect(told, `what the lead is told about the wait\n${story}`).toHaveLength(1)
+      expect(told[0]!.wait!.for.join(), story).toMatch(
+        new RegExp(`environment ${environmentId} has no answer .* until \\d{4}-.*never made`),
+      )
+    }
+    // It is deleted as it is, and only then does a worker start.
+    expect(seen.slice(at + 1, at + 3), story).toMatchObject([
+      { what: 'delete', role: 'manager', environmentId },
+      { what: 'create', role: 'worker-a' },
+    ])
+    expect(events).toContainEqual(
+      expect.objectContaining({ kind: 'environment-terminal', environmentId, status: 'expired' }),
+    )
+    for (const worker of ['worker-a', 'worker-b'])
+      expect(
+        seen.filter(({ what, role }) => what === 'dispatch' && role === worker),
+        story,
+      ).toHaveLength(1)
+    expect(await left(), story).toEqual([])
+  },
+)
 
 it('a restart keeps the environment that a continuation was started for but had not entered', {
   timeout: 150_000,
@@ -271,6 +294,57 @@ it('a restart keeps the environment that a continuation was started for but had 
   expect(await journal()).toContainEqual(
     expect.objectContaining({ kind: 'settled', id: next.id, status: 'done' }),
   )
+  expect(await left(), story).toEqual([])
+})
+
+it('a restart gives the environment back when a continuation that had not entered it is cancelled', {
+  timeout: 240_000,
+}, async () => {
+  const { run, moments, left, journal } = await team('one', 'crash', 'cancelled', 'worker-a')
+  expect((await run()).signal).toBe('SIGKILL')
+  const next = (await journal()).find(
+    (event) => event.kind === 'spawned' && event.continues !== undefined,
+  )
+  if (next?.kind !== 'spawned') throw new Error('the key was not started again')
+  const { environmentId, ofWorker } = next.continues!
+  expect(await left()).toContain(environmentId)
+  const crashed = (await moments()).length
+  const ended = await run(150_000)
+  const seen = await moments()
+  const events = await journal()
+  // What the worker that waits for the place ends on.
+  expect(
+    events
+      .filter(({ kind }) => kind === 'settled')
+      .map((event) => JSON.stringify(event))
+      .filter((row) => row.includes('every place is held by')),
+  ).toEqual([])
+  const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+  expect(ended.code, story).toBe(0)
+  expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner', open: 0, waiting: 0 })
+  expect(Math.max(...seen.map((moment) => moment.open)), story).toBe(1)
+  // The continuation did nothing, and the environment went with the worker it was to continue.
+  expect(
+    events.filter(({ kind, id }) => kind === 'execution-admitted' && id === next.id),
+    story,
+  ).toEqual([])
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      kind: 'environment-teardown',
+      id: ofWorker,
+      environmentId,
+      destroyed: true,
+    }),
+  )
+  expect(
+    seen.slice(crashed).filter(({ role }) => role !== 'root'),
+    story,
+  ).toMatchObject([
+    { what: 'delete', role: 'worker-a', environmentId },
+    { what: 'create', role: 'worker-b' },
+    { what: 'dispatch', role: 'worker-b' },
+    { what: 'delete', role: 'worker-b' },
+  ])
   expect(await left(), story).toEqual([])
 })
 

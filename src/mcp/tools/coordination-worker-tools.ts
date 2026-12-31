@@ -365,6 +365,7 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'the work yourself. A worker with `waitingForMachine` has no machine and does no work until it gets one: ' +
       'it says since when, how often the provider refused one, why, and when it asks again. You may ' +
       'keep waiting, cancel_worker it, spawn one with smaller `resources`, or do the work yourself. ' +
+      '`environmentWait` says what keeps environment places of this run from those who wait for one. ' +
       'A completed worker reports its terminal status and output before your next wake. ' +
       '`settlementPending` means its event has not yet been delivered. The output is ' +
       'what the worker submitted, often a plain string, else its provider ' +
