@@ -26,7 +26,6 @@ import type {
   ExecutorContext,
   ExecutorFactory,
   ExecutorResult,
-  HeldEnvironment,
   NodeId,
   ProfileMaterializationReceipt,
   ResultBlobStore,
@@ -120,6 +119,11 @@ export interface RetainedExecutorContext extends Partial<CarriedModelSelection> 
   readonly refusedForMoney?: (madeProgress: boolean) => MoneyRefusal
   /** Set on an invocation that a restart started for a worker that waited for money. */
   readonly moneyWait?: RetainedMoneyWait
+  /** Journal the input of this invocation, with the model it runs on, and return the context that
+   *  runs it. Set while that input is missing (`RetainedMoneyWait.refusedRun`). */
+  readonly startInvocation?: (
+    selection: CarriedModelSelection | undefined,
+  ) => Promise<RetainedExecutorContext>
   /** Journal a pause of this node on an unavailable upstream: infrastructure time. */
   readonly onPause?: (pause: RetainedExecutorPause) => Promise<void>
   /** Take over a stopped manager's end-of-turn workspace capture, run after the turn's result
@@ -690,8 +694,16 @@ export interface RetainedLeafContinuation extends Partial<CarriedModelSelection>
 export interface RetainedMoneyWait {
   /** ISO 8601, when it began. */
   readonly since: string
-  /** The environment it goes on in, while its computer is stopped. */
-  readonly keptEnvironment?: Pick<HeldEnvironment, 'provider' | 'environmentId'>
+  /** The environment it goes on in, while no later turn was admitted there. Its computer may run
+   *  unless `stopped`. */
+  readonly keptEnvironment?: {
+    readonly provider: string
+    readonly environmentId: string
+    readonly stopped: boolean
+  }
+  /** The refused turn, when no input followed it. The next one is journaled only once the computer
+   *  runs, with the model that was chosen meanwhile in that turn's session. */
+  readonly refusedRun?: AgentExactRunControlRef
 }
 
 /** The instruction a keyed continuation runs in the held session: the node's task is unchanged,

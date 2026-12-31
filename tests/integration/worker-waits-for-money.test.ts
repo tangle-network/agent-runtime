@@ -6,7 +6,10 @@
 import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
+import {
+  type AgentExactRunControlRef,
+  canonicalCandidateDigest,
+} from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
   AgentEnvironmentEvent,
@@ -51,6 +54,7 @@ async function service() {
   const directory = await mkdtemp(join(tmpdir(), 'worker-waits-for-money-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const base = durableRetainedProvider(join(directory, 'provider.json'))
+  const declared = await base.capabilities()
   const names = new Map<string, string>()
   const refused = new Set<string>()
   const awake = new Set<string>()
@@ -60,18 +64,29 @@ async function service() {
     /** What the provider answers before it starts a computer. */
     beforeWake: (): unknown => undefined,
     /** What the provider does when it is asked to stop a computer. */
-    beforeSleep: (_stop: () => void): void => {},
+    beforeSleep: (_stop: () => void): unknown => undefined,
     /** What the provider answers to a lookup, which starts no computer here. */
     beforeGet: (_id: string): unknown => undefined,
     /** What happens before the provider takes a turn of the worker of this name. */
     beforeTurn: (_name: string): unknown => undefined,
+    /** The model that the operator chose for the next turn, in the session of the last one. */
+    chosen: undefined as string | undefined,
+    /** What happens before the provider says which model was chosen. */
+    beforeModel: (_signal?: AbortSignal): unknown => undefined,
     /** Whether a computer can sleep. */
     pair: true,
     /** Whether a refused turn calls a tool before its refusal. */
     worksFirst: false,
     now: Date.now(),
     mostAwake: 0,
-    turns: [] as Array<{ name: string; environmentId: string; sessionId: string | undefined }>,
+    turns: [] as Array<{
+      name: string
+      environmentId: string
+      sessionId: string | undefined
+      executionId: string | undefined
+      model: string | undefined
+      after: string | undefined
+    }>,
     switches: [] as string[],
   }
   const runs = (id: string) => {
@@ -82,7 +97,7 @@ async function service() {
     sleep: async () => {
       seen.switches.push('sleep')
       const stop = () => void awake.delete(environment.id)
-      seen.beforeSleep(stop)
+      await seen.beforeSleep(stop)
       stop()
     },
     wake: async () => {
@@ -92,13 +107,32 @@ async function service() {
       runs(environment.id)
     },
   })
+  /** A session in which the operator chose a model for its next turn. */
+  const modelChange = (model: string) => ({
+    async modelChangeCapability(run: AgentExactRunControlRef, options?: { signal?: AbortSignal }) {
+      await seen.beforeModel(options?.signal)
+      const boundary = 'next_turn' as const
+      const request = { operationId: `choose ${model}`, run, modelChange: { model, boundary } }
+      const requestDigest = canonicalCandidateDigest(request)
+      const acknowledgement = { ...request, status: 'queued' as const, requestDigest }
+      return { run, boundary, selection: { request, acknowledgement } }
+    },
+  })
   const wrap = (environment: AgentEnvironment) => ({
     ...environment,
     ...(seen.pair ? pair(environment) : {}),
+    ...(seen.chosen && {
+      capabilities: {
+        ...declared,
+        retainedControl: { ...declared.retainedControl!, previousRun: true },
+      },
+    }),
     dispatch: async (turn: Parameters<NonNullable<AgentEnvironment['dispatch']>>[0]) => {
       if (!awake.has(environment.id)) throw new Error('a turn was sent to a sleeping computer')
       const name = names.get(environment.id)!
-      seen.turns.push({ name, environmentId: environment.id, sessionId: turn.sessionId })
+      const { sessionId, executionId, model, previousRun } = turn
+      const after = previousRun?.executionId
+      seen.turns.push({ name, environmentId: environment.id, sessionId, executionId, model, after })
       await seen.beforeTurn(name)
       const sent = await environment.dispatch!(turn)
       if (!seen.money(name)) refused.add(sent.controlRef!.executionId!)
@@ -109,6 +143,7 @@ async function service() {
       const noMoney = refused.has(args[1]?.controlRef?.executionId ?? '')
       return {
         ...session,
+        ...(seen.chosen && modelChange(seen.chosen)),
         // Only a turn that ran has a bill. A refused one reports no usage at all, and its model
         // says nothing unless calls before the refused one were paid.
         async *events(...options: Parameters<typeof session.events>) {
@@ -187,6 +222,11 @@ const budget = { maxIterations: 1, maxTokens: 50 }
 const until = async (met: () => boolean): Promise<void> => {
   while (!met()) await new Promise((resolve) => setTimeout(resolve, 2))
 }
+/** An answer that does not come before the run stops. */
+const unanswered = (signal?: AbortSignal): Promise<never> =>
+  new Promise((_, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason))
+  })
 
 it('sleeps for hours, lets another worker use its place, and goes on where it stopped', async () => {
   const { seen, worker, run, pauses, wakes } = await service()
@@ -224,10 +264,19 @@ it('sleeps for hours, lets another worker use its place, and goes on where it st
   const turns = seen.turns.filter(({ name }) => name === 'poor')
   expect(turns.length).toBeGreaterThan(4)
   expect(new Set(turns.map((turn) => `${turn.environmentId} ${turn.sessionId}`)).size).toBe(1)
-  expect(waiting?.note).toContain('Its computer sleeps with its files')
+  expect(waiting?.note).toContain('Its computer starts for the next try')
   expect(waiting?.stalled).toBe(false)
   const rows = await pauses()
   expect(rows[0]!.note).toContain("Waiting for the payer's money since")
+  // Two short pauses, the stop asked for, the stop confirmed, the start asked for.
+  expect(rows.slice(0, 5).map((row) => row.keptEnvironment?.state)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    'stopped',
+    undefined,
+  ])
+  expect(rows[3]!.note).toContain('Its computer sleeps with its files')
   expect(new Set(rows.map((row) => row.moneySince)).size).toBe(1)
   expect(rows.map((row) => row.cause)).toContainEqual(expect.stringContaining('no room'))
 })
@@ -371,6 +420,49 @@ it('ends after an hour where its computer cannot sleep, and deletes it', async (
   expect(left).toEqual([seen.turns[0]!.environmentId])
 })
 
+it('counts that hour on over a restart', async () => {
+  const { directory, seen, factory, worker, run, standing } = await service()
+  const process = new AbortController()
+  let asking = false
+  seen.pair = false
+  seen.chosen = 'offline/chosen-model'
+  seen.beforeModel = (signal) => {
+    asking = true
+    return unanswered(signal)
+  }
+  const before = run(
+    async (scope) => {
+      scope.spawn(worker('poor'), 'task', { budget })
+      await scope.next()
+      return 'finished'
+    },
+    { retainedAtSettlement: 'keep', signal: process.signal },
+  )
+  await until(() => asking)
+  const runDir = join(directory, 'killed')
+  await cp(join(directory, 'run'), runDir, { recursive: true })
+  process.abort(new Error('the process stops'))
+  await before.catch(() => undefined)
+  seen.chosen = undefined
+  seen.now += HOUR
+  let reason = ''
+  let left: string[] = []
+  await run(
+    async (scope) => {
+      const settled = await scope.next()
+      if (settled?.kind === 'down') reason = settled.reason
+      left = await standing()
+      return 'finished'
+    },
+    { resume: true, recoverExecutor: factory },
+    runDir,
+  )
+  expect(reason).toContain('waiting there costs money. Its computer and its files are deleted')
+  // The restart tries once more, and its hour is over.
+  expect(seen.turns).toHaveLength(2)
+  expect(left).toEqual([])
+})
+
 it('a cancel ends the wait at once and deletes the sleeping computer', async () => {
   const { seen, worker, run, standing, wakes } = await service()
   // The provider never answers, so the cancel meets a computer that still sleeps.
@@ -475,6 +567,7 @@ it.each([
   const { directory, seen, awake, factory, worker, run, wakes } = await service()
   const names = ['one', 'two', 'three']
   const process = new AbortController()
+  // One hangs in its start, and the others sleep.
   seen.beforeWake = () => new Promise(() => {})
   const before = run(
     async (scope) => {
@@ -482,9 +575,11 @@ it.each([
       await scope.next()
       return 'finished'
     },
-    { retainedAtSettlement: 'keep', signal: process.signal },
+    { retainedAtSettlement: 'keep', signal: process.signal, environmentPlaces: 1 },
   )
-  await until(() => wakes() === names.length && awake.size === 0)
+  await until(() => wakes() === 1)
+  expect(seen.switches).toEqual(['sleep', 'sleep', 'sleep', 'wake'])
+  expect(awake.size).toBe(0)
   const runDir = join(directory, 'killed')
   await cp(join(directory, 'run'), runDir, { recursive: true })
   process.abort(new Error('the process stops'))
@@ -515,4 +610,129 @@ it.each([
   expect(ended).toEqual(['done', 'done', 'done'])
   expect(refused > 0).toBe(refusal.status !== undefined)
   expect(seen.mostAwake).toBe(1)
+})
+
+it.each([
+  { stop: 'was not due yet', dies: 'model', error: undefined },
+  { stop: 'was not asked for yet', dies: 'sleep', error: undefined },
+  { stop: 'had failed', dies: 'wake', error: new Error('the provider could not stop it') },
+  {
+    stop: 'was refused for money',
+    dies: 'wake',
+    error: Object.assign(new Error('refused'), { status: 402, code: 'INSUFFICIENT_BALANCE' }),
+  },
+])('frees no place of a computer that still runs after a restart: its stop $stop', async (row) => {
+  const { directory, seen, awake, factory, worker, run, pauses } = await service()
+  const process = new AbortController()
+  const never = () => new Promise(() => {})
+  let asking = 0
+  // The first short pause is over, and the process dies before the next turn's input is written.
+  if (row.dies === 'model') seen.chosen = 'offline/chosen-model'
+  seen.beforeModel = (signal) => {
+    asking += 1
+    return unanswered(signal)
+  }
+  seen.beforeSleep = () => {
+    // The row is written, and the process dies before the provider stops the computer.
+    if (row.error === undefined) return never()
+    throw row.error
+  }
+  seen.beforeWake = never
+  const before = run(
+    async (scope) => {
+      for (const label of ['one', 'two']) scope.spawn(worker(label), 'task', { label, budget })
+      await scope.next()
+      return 'finished'
+    },
+    { retainedAtSettlement: 'keep', signal: process.signal },
+  )
+  await until(() => asking + seen.switches.filter((change) => change === row.dies).length === 2)
+  const runDir = join(directory, 'killed')
+  await cp(join(directory, 'run'), runDir, { recursive: true })
+  process.abort(new Error('the process stops'))
+  await before.catch(() => undefined)
+  expect(awake.size).toBe(2)
+  // So no row says that a computer sleeps.
+  expect((await pauses(runDir)).filter((pause) => pause.keptEnvironment)).toEqual([])
+  const environments = new Set(seen.turns.map((turn) => turn.environmentId))
+  const asked = seen.switches.length
+  seen.mostAwake = 0
+  seen.money = () => true
+  seen.chosen = undefined
+  seen.beforeSleep = () => undefined
+  seen.beforeWake = () => undefined
+  const ended: string[] = []
+  await run(
+    async (scope) => {
+      scope.spawn(worker('three'), 'task', { label: 'three', budget })
+      for (let next = await scope.next(); next !== null; next = await scope.next())
+        ended.push(`${next.handle.label} ${next.kind}`)
+      return 'finished'
+    },
+    { resume: true, recoverExecutor: factory, environmentPlaces: 1, workerSlots: 1 },
+    runDir,
+  )
+  // Both are stopped before the one place is free, and no start meets another computer that runs.
+  expect(seen.switches.slice(asked, asked + 2)).toEqual(['sleep', 'sleep'])
+  expect(seen.mostAwake).toBe(1)
+  expect(ended.sort()).toEqual(['one done', 'three done', 'two done'])
+  // Each went on in its own environment, so the resume had deleted neither.
+  const after = seen.turns.slice(-3).filter(({ name }) => name !== 'three')
+  expect(new Set(after.map((turn) => turn.environmentId))).toEqual(environments)
+})
+
+it.each([
+  { stop: 'dies while the computer sleeps', asks: false },
+  { stop: 'stops while it asks for the model', asks: true },
+])('runs on the model that was chosen during the wait: the process $stop', async ({ asks }) => {
+  const { directory, seen, factory, worker, run, wakes } = await service()
+  const process = new AbortController()
+  let asking = false
+  seen.beforeWake = () => {
+    if (!asks) return new Promise(() => {})
+    seen.chosen = 'offline/chosen-model'
+    return undefined
+  }
+  seen.beforeModel = (signal) => {
+    asking = true
+    return unanswered(signal)
+  }
+  let runDir = join(directory, 'run')
+  const before = run(
+    async (scope) => {
+      scope.spawn(worker('poor'), 'task', { budget })
+      await scope.next()
+      return 'finished'
+    },
+    { retainedAtSettlement: 'keep', signal: process.signal },
+  )
+  await until(() => (asks ? asking : wakes() === 1))
+  if (!asks) {
+    await cp(runDir, join(directory, 'killed'), { recursive: true })
+    runDir = join(directory, 'killed')
+  }
+  process.abort(new Error('the process stops'))
+  await before.catch(() => undefined)
+  const refused = seen.turns.at(-1)!
+  seen.chosen = 'offline/chosen-model'
+  seen.money = () => true
+  seen.beforeWake = () => undefined
+  seen.beforeModel = () => undefined
+  let kind: string | undefined
+  await run(
+    async (scope) => {
+      kind = (await scope.next())?.kind
+      return 'finished'
+    },
+    { resume: true, recoverExecutor: factory },
+    runDir,
+  )
+  expect(kind).toBe('done')
+  // The same conversation, on the chosen model, and the provider can check which run chose it.
+  expect(seen.turns.at(-1)).toMatchObject({
+    environmentId: refused.environmentId,
+    sessionId: refused.sessionId,
+    model: 'offline/chosen-model',
+    after: refused.executionId,
+  })
 })

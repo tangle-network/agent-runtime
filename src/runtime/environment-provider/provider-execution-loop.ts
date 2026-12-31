@@ -222,7 +222,16 @@ export async function* runProviderExecution(
     let carried: Spend | undefined = retention?.priorSpent
     let idle: IdleTurns = { refused: 0, silent: 0 }
     const money = new MoneyWait(scope, linked.signal)
-    if (retention !== undefined) await money.afterRestart(retention)
+    if (retention?.moneyWait !== undefined) {
+      await money.afterRestart(retention, retention.moneyWait)
+      // Its next turn is not admitted yet, so nothing is left to reconcile.
+      if (retention.admissions.length === 0) state.pending = false
+      const { startInvocation } = retention
+      if (startInvocation !== undefined)
+        invocation.retention = await money.keptOnStop(async () =>
+          startInvocation(await nextInvocationModel(scope, retention, linked.signal)),
+        )
+    }
     for (let attempt = 1; ; attempt += 1) {
       const continued = attempt > 1
       state.transcriptTask = invocation.task
@@ -308,7 +317,7 @@ async function nextInvocationModel(
   retention: RetainedExecutorContext | undefined,
   signal: AbortSignal,
 ): Promise<CarriedModelSelection | undefined> {
-  const run = scope.state.retained?.controlRef
+  const run = scope.state.retained?.controlRef ?? retention?.moneyWait?.refusedRun
   if (run === undefined) return undefined
   const { capacityRetryWindowMs } = scope.options
   // A known choice can hold the worker here until its deadline, so its lead must see why.
@@ -387,10 +396,9 @@ async function pauseForContinuation(
   // Cancelled or past its deadline during the pause: the refused turn's committed result is
   // the execution's outcome, and the kept environment is released by teardown.
   signal.throwIfAborted()
-  const next = await continueInvocation(
-    scope.continuationTask,
-    await nextInvocationModel(scope, retention, signal),
-  )
+  const start = async (): Promise<RetainedExecutorContext> =>
+    continueInvocation(scope.continuationTask, await nextInvocationModel(scope, retention, signal))
+  const next = await (refusal.money ? money.keptOnStop(start) : start())
   if (next.executionId === undefined) {
     throw new ValidationError(
       `providerAsExecutor(${provider.name}): a continuation has no execution id of its own`,

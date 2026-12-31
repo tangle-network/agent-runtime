@@ -1,4 +1,5 @@
 import {
+  type AgentExactRunControlRef,
   agentProfileSchema,
   canonicalAgentProfileDigest,
   canonicalCandidateDigest,
@@ -226,6 +227,7 @@ async function prepareInterruptedExecutors(
     let recorded = current.find(
       (event): event is RecordedResult => event.kind === 'execution-result',
     )
+    let refusedRun: AgentExactRunControlRef | undefined
     if (
       recorded &&
       latestInput &&
@@ -235,8 +237,19 @@ async function prepareInterruptedExecutors(
       moneyWaitOf(current.slice(current.indexOf(recorded))) !== undefined
     ) {
       await assertRecordedResult(node, recorded, owned, opts)
-      // Its refused turn is committed and its next one was not sent, so it starts here as the live
-      // scope starts it after the pause.
+      // Its refused turn is committed and its next one was not sent. The executor journals that
+      // one's input after the wait, as the live scope does.
+      refusedRun = current
+        .flatMap((event) =>
+          event.kind === 'execution-admitted' && event.admission.phase === 'dispatched'
+            ? [event.admission.controlRef]
+            : [],
+        )
+        .at(-1)
+      if (refusedRun === undefined)
+        throw new RuntimeRunStateError(
+          `cannot recover '${node.id}': its refused turn names no dispatched run`,
+        )
       latestInput = await continuationInput(opts, recorded, latestInput, now)
       inputs.push(latestInput)
       owned.push(latestInput)
@@ -328,7 +341,7 @@ async function prepareInterruptedExecutors(
       .find((event) => event.kind === 'materialized' || event.kind === 'seat-materialized')?.receipt
     const continuation =
       latestInput !== undefined && inputs.length > 1 && node.ownedTreeRoot === undefined
-        ? await leafContinuation(node, owned, latestInput, opts)
+        ? await leafContinuation(node, owned, latestInput, opts, refusedRun)
         : latestInput !== undefined &&
             node.continues !== undefined &&
             admissions.length === 0 &&
@@ -405,6 +418,7 @@ async function leafContinuation(
   owned: SpawnEvent[],
   latestInput: Extract<SpawnEvent, { kind: 'execution-input' }>,
   opts: ResumeStores,
+  refusedRun: AgentExactRunControlRef | undefined,
 ): Promise<RetainedLeafContinuation> {
   const before = owned.slice(0, owned.indexOf(latestInput))
   const priorSession = [...before]
@@ -429,7 +443,15 @@ async function leafContinuation(
   }
   await assertRecordedResult(node, priorResult, owned, opts)
   // A pause before that result is one that this invocation's own turn ended.
-  const moneyWait = moneyWaitOf(owned.slice(owned.indexOf(priorResult)))
+  const waits = moneyWaitOf(owned.slice(owned.indexOf(priorResult)))
+  const { provider, environmentId } = priorSession
+  const moneyWait: RetainedMoneyWait | undefined = waits && {
+    since: waits.since,
+    ...(waits.admitted
+      ? {}
+      : { keptEnvironment: { provider, environmentId, stopped: waits.stopped } }),
+    ...(refusedRun && { refusedRun }),
+  }
   const task = await opts.blobs.get(latestInput.taskRef)
   if (task === undefined || contentAddress(task) !== latestInput.taskRef) {
     throw new RuntimeRunStateError(`continuation task for '${node.id}' is missing or corrupt`)
@@ -447,35 +469,38 @@ async function leafContinuation(
 }
 
 /** A leaf's wait for its payer's money, by the last pause among its `events`. */
-function moneyWaitOf(events: ReadonlyArray<SpawnEvent>): RetainedMoneyWait | undefined {
+function moneyWaitOf(
+  events: ReadonlyArray<SpawnEvent>,
+): { since: string; stopped: boolean; admitted: boolean } | undefined {
   const pause = events.filter((event) => event.kind === 'paused').at(-1)
   if (pause?.kind !== 'paused' || pause.moneySince === undefined) return undefined
-  const { moneySince: since, keptEnvironment } = pause
-  // A turn is admitted only once its computer runs again.
-  const runs = events.slice(events.indexOf(pause)).some(({ kind }) => kind === 'execution-admitted')
-  return { since, ...(keptEnvironment && !runs && { keptEnvironment }) }
+  const later = events.slice(events.indexOf(pause))
+  return {
+    since: pause.moneySince,
+    stopped: pause.keptEnvironment?.state === 'stopped',
+    // Only a computer that runs again gets a turn.
+    admitted: later.some(({ kind }) => kind === 'execution-admitted'),
+  }
 }
 
-/** Record the next input of a leaf whose process stopped while it waited for money. */
+/** The next input of a leaf whose process stopped while it waited for money, not journaled yet. */
 async function continuationInput(
-  { blobs, journal, runId }: ResumeStores,
+  { blobs }: ResumeStores,
   refused: RecordedResult,
   before: Extract<SpawnEvent, { kind: 'execution-input' }>,
   now: () => number,
 ): Promise<Extract<SpawnEvent, { kind: 'execution-input' }>> {
   const taskRef = contentAddress(LEAF_CONTINUATION_TASK)
   const modelSelection = refused.modelChanges?.at(-1) ?? before.modelSelection
-  const input = {
-    kind: 'execution-input' as const,
+  await blobs.put(taskRef, LEAF_CONTINUATION_TASK)
+  return {
+    kind: 'execution-input',
     id: refused.id,
     taskRef,
     ...(modelSelection && { modelSelection }),
     seq: before.seq + 1,
     at: new Date(now()).toISOString(),
   }
-  await blobs.put(taskRef, LEAF_CONTINUATION_TASK)
-  await journal.appendEvent(runId, input)
-  return input
 }
 
 /**
