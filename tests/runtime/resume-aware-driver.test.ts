@@ -39,6 +39,7 @@ interface PhaseReport {
   readonly spentBreakdown?: { driverInference: Spend; childWork: Spend }
   readonly settledNodes: string[]
   readonly inDoubtRefusals: string[]
+  readonly lastTurnInput: string
 }
 
 async function runPhase(dir: string, runId: string, phase: Phase): Promise<PhaseExit> {
@@ -133,6 +134,13 @@ describe('resume-aware built-in driver — a killed coordinator never duplicates
       expect(refusal).toContain('"error":"in-doubt"')
       expect(refusal).toContain('no replacement was started')
     }
+
+    // A compaction dropped the resume message, and the lead still reads whom not to replace.
+    expect(resumed.lastTurnInput).not.toContain('RESUME: this run continues')
+    expect(resumed.lastTurnInput).toContain('Workers IN DOUBT')
+    for (const event of crashed)
+      if (event.kind === 'spawned' && (event.key === 'w4' || event.key === 'w5'))
+        expect(resumed.lastTurnInput).toContain(`- ${event.key} → ${event.id} (${event.key})`)
 
     // Phase 2 emits no `spawned` records. The original five semantic assignments remain the
     // whole tree, with only the three terminal records the journal can prove.

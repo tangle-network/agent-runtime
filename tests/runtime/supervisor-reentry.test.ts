@@ -125,7 +125,10 @@ describe('supervisor re-entry after a process restart', () => {
         expect.objectContaining({ id: runId, live: [workerId], replaced: [], seq: 0 }),
       ])
       // The first drive after re-entry is re-driven with the worker that was live.
-      expect(tasks[0]).toContain(`${workerId}`)
+      expect(tasks[0]).toContain(`- ${workerId} (worker)`)
+      // Its executor ran outside the killed process, so nothing proves that it stopped.
+      expect(tasks[0]).toContain('Workers IN DOUBT')
+      expect(tasks[0]).toContain('Do NOT spawn a replacement')
 
       // As the third drive began, two drives after re-entry had made no progress, and the run's
       // journal held the re-entry and no refusal or stop: the run was still being driven.
