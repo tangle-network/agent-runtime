@@ -230,14 +230,11 @@ function restoreEnvironmentPlaces(
             at(),
           ),
       )
-    } catch (error) {
-      const readHeldEnvironments = () =>
-        [...node.environments.values()].flatMap(({ provider, environmentId }) =>
-          environmentId === undefined ? [] : [{ provider, environmentId }],
-        )
-      const left = { id: nodeId, readHeldEnvironments }
+    } finally {
+      // Whatever the try came to: one environment may only need time while another was closed
+      // without proof, and the journal is all that the next process has.
+      const left = { id: nodeId, readHeldEnvironments: () => place.environments }
       await recordUnprovenCloses({ journal, root: treeRoot }, left, at())
-      throw error
     }
   })
 }

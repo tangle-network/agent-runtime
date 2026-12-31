@@ -294,6 +294,88 @@ describe('an environment closed without proof that its agent stopped, after a re
     expect(last).toMatchObject({ kind: 'winner', out: 'done' })
   }, 60_000)
 
+  // A worker left one machine it knew, and the create of its next turn, whose answer never came.
+  // Nothing lists a machine for that create, which may still make one, or its provider lists it.
+  it.each([
+    ['one of two machines, while the other create may still make one', false],
+    ['a machine that only a list of its provider names', true],
+  ])('is recorded for %s', async (_name, listed) => {
+    const { directory, provider, state } = await service()
+    const key = 'lost-key'
+    const run = async (name: string, journalOf = (journal: SpawnJournal) => journal) => {
+      const process = await startProcess(directory)
+      const root: Agent<unknown, unknown> = {
+        name: 'root',
+        async act(_task, scope) {
+          process.spawn(scope, provider, name)
+          return (await scope.next())?.kind
+        },
+      }
+      const result = await process.supervisor.run(root, 'task', {
+        ...RUN,
+        ...process.context,
+        journal: journalOf(process.context.journal),
+        signal: AbortSignal.timeout(5_000),
+        environmentPlaces: process.createEnvironmentPlaces(2),
+      })
+      return { result, closes: closesOf(await process.events(), 'first') }
+    }
+    state.refusesClose = true
+    const requestDigest = canonicalCandidateDigest('request')
+    const first = await run('first', (journal) => ({
+      beginTree: journal.beginTree.bind(journal),
+      loadTree: journal.loadTree.bind(journal),
+      appendEvents: journal.appendEvents!.bind(journal),
+      appendEvent: async (tree, event) => {
+        if (event.kind === 'settled') {
+          const events = (await journal.loadTree(tree)) ?? []
+          const input = events.find((row) => row.kind === 'execution-input')!
+          await journal.appendEvent(tree, { ...input, seq: 99 })
+          await journal.appendEvent(tree, {
+            kind: 'execution-admitted',
+            id: event.id,
+            admission: {
+              phase: 'intent',
+              provider: provider.name,
+              idempotencyKey: key,
+              runId: RUN_ID,
+              turnId: 'lost-turn',
+              sessionId: 'lost-session',
+              executionId: 'lost-execution',
+              requestedProfileDigest: requestDigest,
+              requestDigest,
+            },
+            seq: 99,
+            at: event.at,
+          })
+        }
+        await journal.appendEvent(tree, event)
+      },
+    }))
+    expect(first).toMatchObject({ result: { kind: 'winner', out: 'done' }, closes: [] })
+    const [known] = state.closes
+    const metadata = { retainedIdempotencyKey: key }
+    const made = listed
+      ? await provider.create({ profile: testAgentProfile('first'), idempotencyKey: key, metadata })
+      : undefined
+
+    // The next worker needs a place, so the provider is asked. It closes what it has.
+    state.refusesClose = false
+    const second = await run('second')
+    const doubts = [known, ...(made === undefined ? [] : [made.id])].map((environmentId) => ({
+      environmentId,
+      destroyed: false,
+      stopUnproven: true,
+      detail: expect.stringMatching(REASON),
+    }))
+    expect(second.closes).toMatchObject(doubts)
+
+    // Now it finds nothing, and only the record says that an agent may still work.
+    const third = await run('third')
+    expect(third.closes).toEqual(second.closes)
+    expect(third.result).not.toMatchObject({ kind: 'winner', out: 'done' })
+  }, 60_000)
+
   it('leaves a streamed worker its result, and its place until a close has proof', async () => {
     const { directory, provider, state } = await service()
     state.streams = true

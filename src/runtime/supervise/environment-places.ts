@@ -426,13 +426,17 @@ export class EnvironmentPlace {
     return `${this.nodeId}${ids.length === 0 ? '' : ` environment ${ids.join(', ')}`}`
   }
 
+  /** What it holds that is known by id, also when only a list of the provider named it. */
+  get environments(): EnvironmentRef[] {
+    return [...this.entries.values()].flatMap(({ provider, environmentId }) =>
+      provider === undefined || environmentId === undefined ? [] : [{ provider, environmentId }],
+    )
+  }
+
   /** Whether it holds an environment that was closed without proof that its agent stopped. */
   get closedUnproven(): boolean {
-    return [...this.entries.values()].some(
-      ({ provider, environmentId: id }) =>
-        provider !== undefined &&
-        id !== undefined &&
-        unprovenCloseOf({ provider, id }) !== undefined,
+    return this.environments.some(
+      ({ provider, environmentId: id }) => unprovenCloseOf({ provider, id }) !== undefined,
     )
   }
 
