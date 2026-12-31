@@ -996,6 +996,10 @@ export type SpawnEvent =
         readonly environmentId: string
         readonly state: 'stopped' | 'left'
       }
+      /** The files of the computer of a worker that waits for money, from its first confirmed stop
+       *  on: the next wake has to find them. `restored`: the provider rebuilt the computer from a
+       *  backup with these files, and the next input tells the worker. */
+      files?: { readonly filesystemId: string; readonly restored?: true }
       seq: number
       at: string
     }

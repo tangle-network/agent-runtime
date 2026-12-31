@@ -14,15 +14,23 @@
  * wake is confirmed. A start that is refused for money or for room is clear: it still sleeps. The
  * journal says `stopped` only from a confirmed stop to the next start, so a restart lends no place
  * of a computer that may still run.
+ *
+ * The first confirmed stop names the files of the computer, and every wake has to find those again.
+ * A computer that was rebuilt from a backup goes on, and the next turn tells the worker. One that
+ * came back with any other files gets no turn: the wait ends.
  */
 
-import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
+import {
+  type AgentEnvironment,
+  isEnvironmentProviderError,
+} from '@tangle-network/agent-interface/environment-provider'
 import { environmentMissing } from '../retained-interactive-lifecycle'
 import { runtimeLimitMs } from '../runtime-limits'
 import { runAbortable } from '../supervise/abortable'
 import { endsWithItsRun } from '../supervise/deadline'
 import { environmentPlaceOf, type EnvironmentRef } from '../supervise/environment-places'
 import { errMessage, errorText } from '../supervise/error-message'
+import { REBUILT_COMPUTER_NOTICE } from '../supervise/leaf-continuation'
 import type {
   RetainedExecutorContext,
   RetainedExecutorPause,
@@ -55,11 +63,25 @@ const CANNOT_SLEEP =
   'at most, and less once no other agent of the run can give money back. Its computer and its ' +
   'files are then deleted'
 
-/** The optional pair of an environment whose computer can stop and start again with its files. */
+/** The optional pair of an environment whose computer can stop and start again with its files, as
+ *  `AgentEnvironment` declares it from agent-interface 5.11.0 on. No earlier release has it. */
 export type SleepingEnvironment = AgentEnvironment & {
-  sleep?(options?: { readonly signal?: AbortSignal }): Promise<void>
-  wake?(options?: { readonly signal?: AbortSignal }): Promise<void>
+  sleep?(options?: { signal?: AbortSignal }): Promise<{ filesystemId: string }>
+  wake?(options: {
+    filesystemId: string
+    signal?: AbortSignal
+  }): Promise<{ files: 'same' | 'restored'; filesystemId: string }>
 }
+
+type SleepingPair = Required<Pick<SleepingEnvironment, 'sleep' | 'wake'>>
+
+/** The environment, when it offers the whole pair. */
+export const sleepingPair = (
+  environment: SleepingEnvironment | undefined,
+): SleepingPair | undefined =>
+  environment?.sleep === undefined || environment.wake === undefined
+    ? undefined
+    : (environment as SleepingPair)
 
 interface Computer {
   readonly at: EnvironmentRef
@@ -79,6 +101,9 @@ export interface RefusedTurn {
 const iso = (ms: number): string => new Date(ms).toISOString()
 
 export class MoneyWait {
+  /** The files that a wake has to find, by the first confirmed stop or the last rebuild. */
+  private files: RetainedExecutorPause['files']
+
   constructor(
     private readonly scope: ProviderExecutorScope,
     private readonly signal: AbortSignal,
@@ -97,8 +122,9 @@ export class MoneyWait {
   /** Go on with a wait that a restart cut before its next turn was admitted. */
   async afterRestart(
     retention: RetainedExecutorContext,
-    { since, keptEnvironment }: RetainedMoneyWait,
+    { since, keptEnvironment, files }: RetainedMoneyWait,
   ): Promise<void> {
+    this.files = files
     const { refusedForMoney } = retention
     if (keptEnvironment === undefined || refusedForMoney === undefined) return
     const { provider: name, environmentId } = keptEnvironment
@@ -122,10 +148,14 @@ export class MoneyWait {
           if (refusedToStart(error)) return
           throw error
         }
-        if (environment?.sleep === undefined) throw new Error('its provider cannot stop it')
-        await environment.sleep({ signal })
+        const pair = sleepingPair(environment)
+        if (pair === undefined) throw new Error('its provider cannot stop it')
+        await this.stop(pair, signal)
       },
-      wake: async (signal) => (await lookup(signal))?.wake?.({ signal }),
+      wake: async (signal) => {
+        const pair = sleepingPair(await lookup(signal))
+        if (pair !== undefined) await this.start(pair, signal)
+      },
     }
     const moneySince = iso(Date.parse(since))
     const cut: RefusedTurn = {
@@ -150,7 +180,10 @@ export class MoneyWait {
       await this.wake(computer, Math.max(SWITCH_MS, left), report)
     } catch (error) {
       this.throwIfAborted()
-      const end = await this.wait(unwoken(error, 0), retention, refusedForMoney(false), computer)
+      const last = unwoken(error, 0)
+      const end = hasOtherFiles(error)
+        ? await this.endWithOtherFiles(last, retention, moneySince, computer)
+        : await this.wait(last, retention, refusedForMoney(false), computer)
       // The refused turn's result is the journal's, not this process's, so the end is an error.
       if (end !== undefined) throw new Error(end)
     } finally {
@@ -169,6 +202,14 @@ export class MoneyWait {
     }
   }
 
+  /** The task of the turn after the wait. It begins with the rebuild, when the worker does not know
+   *  of it yet. */
+  nextTask(task: unknown): unknown {
+    if (this.files?.restored === undefined) return task
+    this.files = { filesystemId: this.files.filesystemId }
+    return `${REBUILT_COMPUTER_NOTICE} ${task}`
+  }
+
   /** Tell the owner what the wait does now, and journal it with a computer that is stopped. */
   private async report(
     retention: RetainedExecutorContext,
@@ -180,7 +221,8 @@ export class MoneyWait {
     state.waitingNote = note
     const asleep = computer !== undefined && state.computer === 'stopped'
     const kept = asleep && { keptEnvironment: { ...computer.at, state: 'stopped' as const } }
-    await this.keptOnStop(async () => retention.onPause?.({ ...row, note, ...kept }))
+    const files = this.files && { files: this.files }
+    await this.keptOnStop(async () => retention.onPause?.({ ...row, note, ...kept, ...files }))
   }
 
   /** Undefined once the turn may be tried again, else the line that ended the worker. */
@@ -230,6 +272,9 @@ export class MoneyWait {
           return undefined
         } catch (error) {
           this.throwIfAborted()
+          last = unwoken(error, turn.attempt)
+          if (hasOtherFiles(error))
+            return await this.endWithOtherFiles(last, retention, moneySince, computer)
           if (
             state.computer !== 'stopped' &&
             (await environmentMissing(provider, computer.at.environmentId, this.signal))
@@ -240,7 +285,6 @@ export class MoneyWait {
               'The computer of this worker is gone at its provider. The worker had waited for ' +
                 `the payer's money since ${moneySince}.`,
             )
-          last = unwoken(error, turn.attempt)
         }
       }
     } finally {
@@ -262,15 +306,13 @@ export class MoneyWait {
     return unavailablePauseMs(streak, { ...policy, unavailablePauseMs: short })
   }
 
-  /** The end of the wait. A computer that can sleep stays with the files, and the run's owner has
-   *  it from here on. */
+  /** The end of the day. */
   private async timeIsUp(
     last: RefusedTurn,
     retention: RetainedExecutorContext,
     moneySince: string,
     computer: Computer | undefined,
   ): Promise<string> {
-    const { state, ctx } = this.scope
     const line = `The payer has had no money for this worker since ${moneySince}`
     if (computer === undefined)
       return await this.end(
@@ -279,6 +321,32 @@ export class MoneyWait {
         `${line}. It ended because its provider cannot let its computer sleep, and waiting there ` +
           'costs money. Its computer and its files are deleted.',
       )
+    const files = `${line}, the longest it waits. Its files are`
+    return await this.leave(last, retention, moneySince, computer, files)
+  }
+
+  /** A computer that came back with files that are not the worker's gets no turn. */
+  private endWithOtherFiles(
+    last: RefusedTurn,
+    retention: RetainedExecutorContext,
+    moneySince: string,
+    computer: Computer,
+  ): Promise<string> {
+    const line =
+      'The computer of this worker did not come back with the files it had when it stopped, so ' +
+      `it gets no further turn: ${last.cause}. What it has now is`
+    return this.leave(last, retention, moneySince, computer, line)
+  }
+
+  /** End a worker whose computer can sleep. It stays, and the run's owner has it from here on. */
+  private async leave(
+    last: RefusedTurn,
+    retention: RetainedExecutorContext,
+    moneySince: string,
+    computer: Computer,
+    line: string,
+  ): Promise<string> {
+    const { state, ctx } = this.scope
     const slept = await this.sleep(computer)
     state.keptForItsFiles = true
     state.pending = false
@@ -286,12 +354,13 @@ export class MoneyWait {
     const end = await this.end(
       last,
       retention,
-      `${line}, the longest it waits. Its files are kept in environment ${environmentId} of ` +
-        `${provider}, ${slept ? 'which sleeps' : 'which did not confirm its stop'}.`,
+      `${line} kept in environment ${environmentId} of ${provider}, ` +
+        `${slept ? 'which sleeps' : 'which did not confirm its stop'}.`,
       {
         keptEnvironment: { ...computer.at, state: 'left' },
         // Without its refused turn's result here, a restarted worker stays open for a later resume.
         ...(state.artifact === undefined ? { moneySince } : {}),
+        ...(this.files && { files: this.files }),
       },
     )
     environmentPlaceOf(ctx)?.leave(computer.at)
@@ -303,7 +372,7 @@ export class MoneyWait {
     last: RefusedTurn,
     retention: RetainedExecutorContext,
     note: string,
-    kept: Pick<RetainedExecutorPause, 'keptEnvironment' | 'moneySince'> = {},
+    kept: Pick<RetainedExecutorPause, 'keptEnvironment' | 'moneySince' | 'files'> = {},
   ): Promise<string> {
     const { state } = this.scope
     await retention.onPause?.({ ...last, pauseMs: 0, note, ...kept })
@@ -384,6 +453,23 @@ export class MoneyWait {
       throw error
     }
     state.computer = 'awake'
+    if (this.files?.restored) await report(REBUILT, 0)
+  }
+
+  /** Stop the computer. The first stop names its files: a later one could name those of a wake that
+   *  failed. */
+  private async stop(pair: SleepingPair, signal: AbortSignal) {
+    const { filesystemId } = await pair.sleep({ signal })
+    this.files ??= { filesystemId }
+    return this.files
+  }
+
+  /** Start the computer and compare its files. */
+  private async start(pair: SleepingPair, signal: AbortSignal): Promise<void> {
+    // No stop has named them yet, as when its answer was lost.
+    const { filesystemId } = this.files ?? (await this.stop(pair, signal))
+    const back = await pair.wake({ filesystemId, signal })
+    if (back.files === 'restored') this.files = { filesystemId: back.filesystemId, restored: true }
   }
 
   private lendPlace(computer: Computer): void {
@@ -399,12 +485,12 @@ export class MoneyWait {
 
   /** The computer behind an environment that offers the whole pair. */
   private computer(environment: SleepingEnvironment | undefined): Computer | undefined {
-    if (environment?.sleep === undefined || environment.wake === undefined) return undefined
-    const pair = { sleep: environment.sleep, wake: environment.wake }
+    const pair = sleepingPair(environment)
+    if (environment === undefined || pair === undefined) return undefined
     return {
       at: { provider: this.scope.provider.name, environmentId: environment.id },
-      sleep: (signal) => pair.sleep.call(environment, { signal }),
-      wake: (signal) => pair.wake.call(environment, { signal }),
+      sleep: async (signal) => void (await this.stop(pair, signal)),
+      wake: (signal) => this.start(pair, signal),
     }
   }
 }
@@ -414,12 +500,20 @@ type Report = (what: string, pauseMs: number) => Promise<void>
 
 const ASLEEP = 'Its computer sleeps with its files'
 
+const REBUILT =
+  'Its computer was rebuilt from a backup: files outside its home directory may be missing, and ' +
+  'the next turn begins with that'
+
 const waitLine = (moneySince: string, what: string): string =>
   `Waiting for the payer's money since ${moneySince}. ${what}`
 
 /** Refused for money or for room, a computer was not started. One that runs needs neither. */
 const refusedToStart = (error: unknown): boolean =>
   unaffordableSignal(error) !== undefined || refusedForRoom(error)
+
+/** A wake that found other files than the last stop left, or a provider that names none. */
+const hasOtherFiles = (error: unknown): boolean =>
+  isEnvironmentProviderError(error) && error.code === 'conflict'
 
 /** When a wait that began at `since` ends without money. */
 const waitEnd = (since: number, computer: Computer | undefined): number =>

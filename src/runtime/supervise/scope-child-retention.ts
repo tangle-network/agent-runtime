@@ -300,11 +300,12 @@ export function createChildRetention({
     onPause,
     refusedForMoney,
     ...(continuing?.moneyWait?.refusedRun && {
-      startInvocation: async (selection: CarriedModelSelection | undefined) => {
+      startInvocation: async (task: unknown, selection: CarriedModelSelection | undefined) => {
         const { executionId, priorSession, priorSpent } = continuing
-        const task = recovery?.continuation?.task
         await journalInput(contentAddress(task), task, inputSeq, selection)
-        readLive().waitsForMoney = false
+        const live = readLive()
+        live.waitsForMoney = false
+        live.executionTask = task
         return retainedContext({
           executionId,
           priorSession,

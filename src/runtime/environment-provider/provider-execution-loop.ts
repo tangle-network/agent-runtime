@@ -226,10 +226,14 @@ export async function* runProviderExecution(
       await money.afterRestart(retention, retention.moneyWait)
       // Its next turn is not admitted yet, so nothing is left to reconcile.
       if (retention.admissions.length === 0) state.pending = false
+      invocation.task = money.nextTask(task)
       const { startInvocation } = retention
       if (startInvocation !== undefined)
         invocation.retention = await money.keptOnStop(async () =>
-          startInvocation(await nextInvocationModel(scope, retention, linked.signal)),
+          startInvocation(
+            invocation.task,
+            await nextInvocationModel(scope, retention, linked.signal),
+          ),
         )
     }
     for (let attempt = 1; ; attempt += 1) {
@@ -396,8 +400,9 @@ async function pauseForContinuation(
   // Cancelled or past its deadline during the pause: the refused turn's committed result is
   // the execution's outcome, and the kept environment is released by teardown.
   signal.throwIfAborted()
+  const task = money.nextTask(scope.continuationTask)
   const start = async (): Promise<RetainedExecutorContext> =>
-    continueInvocation(scope.continuationTask, await nextInvocationModel(scope, retention, signal))
+    continueInvocation(task, await nextInvocationModel(scope, retention, signal))
   const next = await (refusal.money ? money.keptOnStop(start) : start())
   if (next.executionId === undefined) {
     throw new ValidationError(
@@ -407,7 +412,7 @@ async function pauseForContinuation(
   return {
     idle,
     invocation: {
-      task: scope.continuationTask,
+      task,
       retention: next,
       executionId: next.executionId,
       recovering: false,

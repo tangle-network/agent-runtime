@@ -443,13 +443,16 @@ async function leafContinuation(
   }
   await assertRecordedResult(node, priorResult, owned, opts)
   // A pause before that result is one that this invocation's own turn ended.
-  const waits = moneyWaitOf(owned.slice(owned.indexOf(priorResult)))
+  // An input that is not journaled yet told the worker nothing.
+  const journaled = refusedRun === undefined ? owned : before
+  const waits = moneyWaitOf(journaled.slice(owned.indexOf(priorResult)))
   const { provider, environmentId } = priorSession
   const moneyWait: RetainedMoneyWait | undefined = waits && {
     since: waits.since,
     ...(waits.admitted
       ? {}
       : { keptEnvironment: { provider, environmentId, stopped: waits.stopped } }),
+    ...(waits.files && { files: waits.files }),
     ...(refusedRun && { refusedRun }),
   }
   const task = await opts.blobs.get(latestInput.taskRef)
@@ -468,15 +471,21 @@ async function leafContinuation(
   }
 }
 
+interface OpenMoneyWait extends Pick<RetainedMoneyWait, 'since' | 'files'> {
+  readonly stopped: boolean
+  readonly admitted: boolean
+}
+
 /** A leaf's wait for its payer's money, by the last pause among its `events`. */
-function moneyWaitOf(
-  events: ReadonlyArray<SpawnEvent>,
-): { since: string; stopped: boolean; admitted: boolean } | undefined {
+function moneyWaitOf(events: ReadonlyArray<SpawnEvent>): OpenMoneyWait | undefined {
   const pause = events.filter((event) => event.kind === 'paused').at(-1)
   if (pause?.kind !== 'paused' || pause.moneySince === undefined) return undefined
   const later = events.slice(events.indexOf(pause))
+  const { moneySince: since, files } = pause
+  const told = later.some(({ kind }) => kind === 'execution-input')
   return {
-    since: pause.moneySince,
+    since,
+    ...(files && { files: told ? { filesystemId: files.filesystemId } : files }),
     stopped: pause.keptEnvironment?.state === 'stopped',
     // Only a computer that runs again gets a turn.
     admitted: later.some(({ kind }) => kind === 'execution-admitted'),

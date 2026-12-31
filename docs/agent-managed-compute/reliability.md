@@ -142,6 +142,10 @@ It has `keptEnvironment` only with `state: 'stopped'`, from the confirmed stop o
 After a restart only a `stopped` computer gives up its place; any other may run, so its stop is asked for first.
 The next turn after a restart runs on the model that was chosen during the wait, as it does without one.
 
+The first confirmed stop names the files of the computer (`filesystemId`), and `files` in every later row of the wait keeps that name for the next `wake`.
+If the provider rebuilt the computer from a backup, the row has `files.restored`, and the next turn begins by telling the leaf that files outside its home directory may be missing.
+If the computer comes back with other files, or the provider cannot say which, the leaf gets no further turn: its computer is stopped and kept, it settles down at once, and the reason says why.
+
 A shared-box worker (`sharedBoxPlacement`) takes the same pause inside its own turn.
 Its refused `opencode run` ends, and the worker waits by the same rule in its own directory.
 It then runs `opencode run --session <id>` with the same continuation instruction.
