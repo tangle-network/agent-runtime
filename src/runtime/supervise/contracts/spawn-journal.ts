@@ -548,6 +548,11 @@ export type SpawnEvent =
       environmentId: string
       destroyed: boolean
       detail?: string
+      /** The provider closed the environment without proof that its agent stopped; `detail` is what
+       *  it said. A later process reads it here, because its lookup finds no environment. A later
+       *  `destroyed: true` or the node's `teardown-confirmed` ends it. Absent in a record of an
+       *  older Runtime too, where it says nothing about the stop. */
+      stopUnproven?: boolean
       /** The model an operator had staged in this environment's session for the next turn. Runtime
        *  journals it on a `destroyed: false` receipt before it asks for the delete, so that a lost
        *  answer or process does not lose the choice. The last one seals the manager's next input. */

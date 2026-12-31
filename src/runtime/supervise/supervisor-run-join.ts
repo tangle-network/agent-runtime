@@ -1,6 +1,7 @@
 import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
+import { unprovenCloseOf } from '../environment-close-answer'
 import { RunCancellationReason } from './abortable'
-import { journaledCustody } from './journaled-custody'
+import { journaledCustody, type UnprovenStop } from './journaled-custody'
 import type { ScopeResumeState } from './recover-executors'
 import {
   keepScopeRetainedOwnerRestorePoint,
@@ -25,14 +26,7 @@ import {
   drainLiveChildren,
   unconfirmedRecord,
 } from './supervisor-child-join'
-import type {
-  HeldEnvironment,
-  NodeId,
-  Scope,
-  SpawnEvent,
-  SupervisorOpts,
-  UnconfirmedTeardown,
-} from './types'
+import type { HeldEnvironment, Scope, SupervisorOpts, UnconfirmedTeardown } from './types'
 
 /** The join barrier of one run: what it reads, and the teardown evidence it leaves. */
 export interface RunJoin {
@@ -43,6 +37,8 @@ export interface RunJoin {
   readonly persistence: ReturnType<typeof guardRunPersistence>
   readonly retainedAtSettlement: 'release' | 'keep'
   readonly resumeFrom: ScopeResumeState | undefined
+  /** What the journal of a resumed run says no earlier process could prove. */
+  readonly unprovenStops: ReadonlyArray<UnprovenStop>
   /** Settled children whose executor teardown was never acknowledged, surfaced on every result arm
    *  so the leak is loud without voiding the run. A throwing barrier leaves what it had read. */
   teardownUnconfirmed: ReadonlyArray<UnconfirmedTeardown>
@@ -149,7 +145,14 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
   const unconfirmed = oneRowPerNode([
     ...join.teardownUnconfirmed,
     ...unrecovered,
-    ...recordedUnprovenStops(resumeFrom?.events ?? []),
+    // One whose environment was closed again since, with proof, is no longer in the map. The root's
+    // own environment is in its release.
+    ...join.unprovenStops.flatMap(({ row, environment }) =>
+      environment === undefined ||
+      (row.id !== join.opts.runId && unprovenCloseOf(environment) !== undefined)
+        ? [row]
+        : [],
+    ),
   ])
   if (resumeFrom === undefined || !(join.opts.signal?.reason instanceof RunCancellationReason))
     return [...unconfirmed.values()]
@@ -191,27 +194,6 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
     })
   }
   return [...oneRowPerNode([...unconfirmed.values()]).values()]
-}
-
-/** The stops an earlier process could not prove. Its workers are not in this process's scope, so
- *  only the journal still names them. */
-function recordedUnprovenStops(events: ReadonlyArray<SpawnEvent>): UnconfirmedTeardown[] {
-  const stops = new Map<NodeId, UnconfirmedTeardown>()
-  for (const event of events) {
-    if (event.kind === 'teardown-confirmed') stops.delete(event.id)
-    if (event.kind !== 'teardown-pending' && event.kind !== 'teardown-unconfirmed') continue
-    if (event.stopUnproven !== true) continue
-    const { id, label, runtime, status, detail } = event
-    stops.set(id, {
-      id,
-      label,
-      runtime,
-      status,
-      stopUnproven: true,
-      ...(detail === undefined ? {} : { detail }),
-    })
-  }
-  return [...stops.values()]
 }
 
 /**

@@ -1,6 +1,7 @@
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
+import { unprovenCloseOf } from '../environment-close-answer'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { sleep } from '../util'
@@ -293,6 +294,12 @@ export async function reconcileScopeRetainedOwnerEnvironment(
     return { state: 'live', environmentId, inFlight: continued.inFlight }
   }
   scope.signal.throwIfAborted()
+  const unproven = unprovenCloseOf({ provider: provider.name, id: environmentId })
+  if (terminalStatus === undefined && unproven !== undefined) {
+    // It cannot be continued, and its agent may still work: no lookup proves that one gone.
+    if (!unusable) await retireOwnerEnvironment(scope, environmentId, unproven)
+    return lost()
+  }
   await args.journal.appendEvent(
     args.rootId,
     terminalStatus === undefined

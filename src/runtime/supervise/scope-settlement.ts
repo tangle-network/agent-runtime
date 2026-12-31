@@ -1,6 +1,7 @@
 import { contentAddress } from '../../durable/content-address'
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
+import { unprovenCloseOf } from '../environment-close-answer'
 import { settlementFailureCause } from '../failure-cause'
 import { budgetLeases, refreshBudgetLease } from './budget'
 import { releaseManagerEnvironment, subtreeSummaryOf } from './scope-capabilities'
@@ -17,6 +18,7 @@ import {
 import type {
   Budget,
   EnvironmentTeardownReceipt,
+  HeldEnvironment,
   HeldRelease,
   NodeId,
   Settled,
@@ -78,17 +80,49 @@ export async function appendEnvironmentTeardown(
   heldRelease?: HeldRelease,
 ): Promise<void> {
   const seq = await nextPerNodeSeq(journal, root, 'environment-teardown', id)
+  const { provider, environmentId, destroyed } = receipt
+  const unproven = destroyed ? undefined : unprovenCloseOf({ provider, id: environmentId })
+  const detail = unproven ?? receipt.detail
   await journal.appendEvent(root, {
     kind: 'environment-teardown',
     id,
-    provider: receipt.provider,
-    environmentId: receipt.environmentId,
-    destroyed: receipt.destroyed,
-    ...(receipt.detail === undefined ? {} : { detail: receipt.detail }),
+    provider,
+    environmentId,
+    destroyed,
+    ...(detail === undefined ? {} : { detail }),
+    ...(unproven === undefined ? {} : { stopUnproven: true }),
     ...(heldRelease === undefined ? {} : { heldRelease }),
     seq,
     at,
   })
+}
+
+/**
+ * Record each environment of an ordinary worker whose close left its agent unproven, once, and
+ * later proof of the same. No other record says so, and after a restart the environment that is no
+ * longer found would count as gone.
+ */
+export async function recordUnprovenCloses(
+  { journal, root }: Pick<ScopeArgs, 'journal' | 'root'>,
+  child: Pick<LiveChild, 'id' | 'readHeldEnvironments'>,
+  at: string,
+): Promise<void> {
+  const open = new Map<string, HeldEnvironment>()
+  for (const event of await loadNodeEvents(journal, root, child.id)) {
+    if (event.kind !== 'environment-teardown') continue
+    const { provider, environmentId } = event
+    const key = JSON.stringify([provider, environmentId])
+    if (event.destroyed) open.delete(key)
+    else if (event.stopUnproven === true) open.set(key, { provider, environmentId })
+  }
+  const unproven = ({ provider, environmentId }: HeldEnvironment) =>
+    unprovenCloseOf({ provider, id: environmentId }) !== undefined
+  const record = ({ provider, environmentId }: HeldEnvironment, destroyed: boolean) =>
+    appendEnvironmentTeardown(journal, root, child.id, { provider, environmentId, destroyed }, at)
+  for (const held of child.readHeldEnvironments?.() ?? [])
+    if (unproven(held) && !open.has(JSON.stringify([held.provider, held.environmentId])))
+      await record(held, false)
+  for (const held of open.values()) if (!unproven(held)) await record(held, true)
 }
 
 async function nextPerNodeSeq(
@@ -155,6 +189,9 @@ export async function finalizeSettlement<Out>(
     await appendTeardownConfirmation(args.journal, args.root, child.id, at)
     budgetLeases.get(args.pool)?.acknowledgeTeardown(child.admission.ticket)
   }
+  // A manager's own environment and its workers are recorded in the tree it owns.
+  if (!child.cleanupConfirmed && nestedScope === undefined)
+    await recordUnprovenCloses(args, child, at)
   // A terminal cursor must never hide inference that has not reached the parent journal.
   if (settlement.metered) {
     await appendSettlementMetering(args.journal, args.root, child.id, settlement.metered, at)

@@ -34,7 +34,8 @@ export class UnprovenCloseError extends Error {
 type EnvironmentName = { readonly provider: string; readonly id: string }
 
 /**
- * The environments of this process whose last word was "an agent may still be running". That an
+ * The environments whose last word was "an agent may still be running". The run's journal is the
+ * source: `restoreUnprovenClose` puts back what an earlier process recorded there. That an
  * environment can no longer be found does not prove that its agent stopped, and a provider that
  * builds the environment again from its id no longer knows which runs were in it, so it answers
  * nothing. Neither clears the entry; only an answer that says no run is left does.
@@ -45,6 +46,16 @@ const nameKey = ({ provider, id }: EnvironmentName): string => `${provider}\0${i
 /** Why this environment's agent is still unproven after an earlier close, or undefined. */
 export function unprovenCloseOf(environment: EnvironmentName): string | undefined {
   return unprovenCloses.get(nameKey(environment))?.reason
+}
+
+/** Take over what an earlier process recorded. What this process learnt since stands. */
+export function restoreUnprovenClose(
+  environment: EnvironmentName,
+  reason: string,
+  since: number,
+): void {
+  const key = nameKey(environment)
+  if (!unprovenCloses.has(key)) unprovenCloses.set(key, { reason, since })
 }
 
 /** How long an agent gets to stop after its first unproven close: a run's end asks again at once. */

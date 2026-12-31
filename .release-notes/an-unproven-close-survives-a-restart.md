@@ -1,0 +1,3 @@
+type: patch
+---
+After a restart, an environment that its provider had closed without proof that the agent stopped counted as destroyed, because its lookup found nothing and Runtime had kept the answer in memory only. The journal's `environment-teardown` record now carries `stopUnproven` with the provider's reason, also for an ordinary worker, which had no record of its close. A resumed run reads it before it asks a provider for anything, keeps the environment in `teardownUnconfirmed`, and leaves its place taken under `environmentPlaces`. Only a later close with proof, or a confirmed teardown of the node, ends it. Journals of an older Runtime have no such record and are read as before.

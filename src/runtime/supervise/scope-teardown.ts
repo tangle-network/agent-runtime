@@ -20,7 +20,7 @@ import {
   unconfirmedTeardowns,
 } from './scope-capabilities'
 import type { LiveChild, ScopeArgs } from './scope-contract'
-import { appendEnvironmentTeardown } from './scope-settlement'
+import { appendEnvironmentTeardown, recordUnprovenCloses } from './scope-settlement'
 import { releasedChildPayload, terminalDownEvent } from './terminal-record'
 import type {
   EnvironmentTeardownReceipt,
@@ -170,6 +170,8 @@ export function bindChildTeardown<Out>(
               if (receipt.permanent === true) child.teardownPermanent = true
               child.stopUnproven = receipt.stopUnproven === true
             }
+            if (nested === undefined)
+              await recordUnprovenCloses(args, child, new Date(now()).toISOString())
           } catch (error) {
             child.teardownDetail = errMessage(error)
           } finally {

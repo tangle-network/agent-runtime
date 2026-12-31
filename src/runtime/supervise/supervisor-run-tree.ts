@@ -1,13 +1,15 @@
 import { appendSpawnEvents } from '../../durable/spawn-journal/journal-store'
-import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
+import { loadSpawnForest, type SpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { RuntimeRunStateError } from '../../errors'
+import { restoreUnprovenClose } from '../environment-close-answer'
 import { RunCancellationReason } from './abortable'
 import { type BudgetPool, createBudgetPool } from './budget'
 import { environmentsLeftOpen, type RunEnvironmentPlaces } from './environment-places'
+import { type UnprovenStop, unprovenStops } from './journaled-custody'
 import { newExecutionAttemptId } from './materialization'
 import { prepareScopeResume, type ScopeResumeState } from './recover-executors'
 import { ownerWorkspaceRetentionFailures } from './retained-owner-evidence'
-import { appendEnvironmentTeardown } from './scope-settlement'
+import { appendEnvironmentTeardown, recordUnprovenCloses } from './scope-settlement'
 import {
   assertResumeContract,
   changesRootProfile,
@@ -161,30 +163,48 @@ async function beginRunTree(
   }
 }
 
+/** Take over what the journal says about the environments and agents of earlier processes, before
+ *  this one asks a provider for any of them. */
+export async function restoreEnvironments(
+  places: RunEnvironmentPlaces | undefined,
+  opts: SupervisorOpts,
+  now: () => number,
+): Promise<ReadonlyArray<UnprovenStop>> {
+  const forest = await loadSpawnForest(opts.journal, opts.runId)
+  const stops = unprovenStops(forest)
+  for (const { environment, row, since } of stops)
+    if (environment !== undefined && row.detail !== undefined)
+      restoreUnprovenClose(environment, row.detail, since)
+  if (places !== undefined) restoreEnvironmentPlaces(places, forest, opts, now)
+  return stops
+}
+
 /**
  * Hold a place for every worker environment the journal does not prove gone, before this process
  * admits anything. A recovered node takes its own over. One whose node ended is looked up and
  * deleted when its place is wanted, unless its workspace is still the only copy of its work.
  */
-export async function restoreEnvironmentPlaces(
+function restoreEnvironmentPlaces(
   places: RunEnvironmentPlaces,
+  forest: SpawnForest,
   opts: SupervisorOpts,
   now: () => number,
-): Promise<void> {
+): void {
   const { journal, blobs } = opts
-  places.restore(
-    environmentsLeftOpen(await loadSpawnForest(journal, opts.runId)),
-    async ({ nodeId, treeRoot }, place) => {
-      const events = (await journal.loadTree(treeRoot)) ?? []
-      const evidence = await ownerWorkspaceRetentionFailures(events, {
-        rootId: treeRoot,
-        nodeId,
-        journal,
-        blobs,
-        priorEvents: events,
-        now,
-      })
-      return place.releaseLeft(
+  places.restore(environmentsLeftOpen(forest), async (node, place) => {
+    const { nodeId, treeRoot } = node
+    const at = () => new Date(now()).toISOString()
+    const events = (await journal.loadTree(treeRoot)) ?? []
+    const evidence = await ownerWorkspaceRetentionFailures(events, {
+      rootId: treeRoot,
+      nodeId,
+      journal,
+      blobs,
+      priorEvents: events,
+      now,
+    })
+    try {
+      return await place.releaseLeft(
         async (environmentId) => evidence.get(environmentId),
         (receipt) =>
           appendEnvironmentTeardown(
@@ -192,9 +212,17 @@ export async function restoreEnvironmentPlaces(
             treeRoot,
             nodeId,
             { ...receipt, destroyed: true, detail: 'left open by an earlier process' },
-            new Date(now()).toISOString(),
+            at(),
           ),
       )
-    },
-  )
+    } catch (error) {
+      const readHeldEnvironments = () =>
+        [...node.environments.values()].flatMap(({ provider, environmentId }) =>
+          environmentId === undefined ? [] : [{ provider, environmentId }],
+        )
+      const left = { id: nodeId, readHeldEnvironments }
+      await recordUnprovenCloses({ journal, root: treeRoot }, left, at())
+      throw error
+    }
+  })
 }
