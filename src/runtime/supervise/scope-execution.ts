@@ -172,7 +172,9 @@ async function foldExecutorStream<C>(
     stream,
     async (running, event) => {
       live.spent = running
-      if (event.kind === 'tokens') attempt.observeTokens(running)
+      // Dollars too: the stream can free its machine before it ends, and a hire that waits for that
+      // place reads the dollar limit at once.
+      if (event.kind !== 'progress') attempt.observeSpend(running)
       live.lastActivityAt = now()
       const mark = event.kind === 'progress' ? event.progress : undefined
       if (mark?.kind !== 'awaiting-result' && live.lastActivityAt - publishedAt < 1_000) return

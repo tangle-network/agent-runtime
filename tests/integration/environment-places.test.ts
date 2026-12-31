@@ -703,7 +703,14 @@ it('after a restart only the environment of the lost create is deleted, whatever
     metadata: { retainedIdempotencyKey: 'foreign' },
   })
   const context = createInMemoryRunContext()
-  await team(['lost'], provider, createEnvironmentPlaces(1), context)
+  // The end of a run deletes what a lost create made. This one can't look, as a dead process can't.
+  const blind: AgentEnvironmentProvider = {
+    ...provider,
+    list: async () => {
+      throw failure(503, 'no list')
+    },
+  }
+  await team(['lost'], blind, createEnvironmentPlaces(1), context)
   expect(await standing()).toHaveLength(2)
   // A new process: same journal, a bound that has counted nothing.
   const places = createEnvironmentPlaces(1)
