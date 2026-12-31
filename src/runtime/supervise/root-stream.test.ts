@@ -89,11 +89,17 @@ describe('root stream sink', () => {
     await read(true, [running('call-1'), completed])
     // The next turn is stopped while its tool runs, so nothing says how that call ended.
     await read(false, [running('call-2')])
+    // Codex counts its ids from one in each process: a cut call and a later one share an id.
+    await read(false, [running('item_1')])
+    const again = part('item_1', { status: 'completed', input, output: 'built again' })
+    await read(false, [running('item_1'), again])
 
     const spans = rootStreamToolSpans((await readRootStream(dir)) ?? [], 'worker')
     expect(spans.map(({ args, result, status }) => [args, result, status])).toEqual([
       [input, 'built', 'ok'],
       [input, undefined, undefined],
+      [input, undefined, undefined],
+      [input, 'built again', 'ok'],
     ])
   })
 
