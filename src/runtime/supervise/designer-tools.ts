@@ -116,6 +116,9 @@ export function graphDesignerExtraTools(env: DesignerToolsEnv): GraphDesignerExt
       graphDigest: digest,
       traversals: result.ledger.length,
       ...cost,
+      ...(result.result.dollarLimit === undefined
+        ? {}
+        : { dollarLimit: result.result.dollarLimit }),
     }
   }
 
