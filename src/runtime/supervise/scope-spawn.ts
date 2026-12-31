@@ -17,6 +17,7 @@ import {
   isDeadlineAbortReason,
   recoveredChildDeadlineAt,
 } from './deadline'
+import type { EnvironmentPlace, EnvironmentRelease } from './environment-places'
 import { executableAgentSpecSnapshot } from './executable-spec'
 import { FinishedReadBack } from './finished-read-back'
 import { applyMachineReport, type WorkerReach } from './machine-wait'
@@ -80,6 +81,8 @@ interface ScopeSpawnerDeps {
   handInBeforeTimeBox: (id: NodeId, msLeft: number) => boolean
   tellReach: (reach: WorkerReach) => void
   releaseHeld: (child: LiveChild, reason: HeldRelease) => Promise<boolean>
+  /** Give back what a settled child's environments still hold of the run's places. */
+  releaseEnvironment: (child: LiveChild) => Promise<EnvironmentRelease>
   watchSettlement: (child: LiveChild) => void
   publishSettlement: (child: LiveChild, settlement: PreSeqSettled) => Promise<unknown>
 }
@@ -360,6 +363,9 @@ class ScopeSpawner<Out> {
     const { id, continuing } = child
     const controller = this.armChildAbort(child, cleanup, () => executor)
     const deferredOwner: DeferredOwnerSlot = {}
+    const place = args.environmentPlaces?.of(id, args.depth + 1)
+    if (place !== undefined && continuing !== undefined)
+      args.environmentPlaces!.of(continuing.from.id, args.depth + 1).handOver(place)
     // Resolved per spawn: the spawning node's span is opened by the `agent.spawn` hook, so lazy
     // reading assumes no hook ordering. No resolver (untraced) means no seam.
     const workerTrace = args.workerTrace?.(args.parentId)
@@ -397,6 +403,7 @@ class ScopeSpawner<Out> {
     const ctx = childExecutorContext(args, child, controller, {
       workerSlots: this.deps.workerSlots,
       permit,
+      place,
       deferredOwner,
       workerTrace,
       retainedContext: retention.retainedContext,
@@ -466,6 +473,9 @@ class ScopeSpawner<Out> {
       materialization.ready,
       budgetGranted,
       permit,
+      // A recovered manager can wait only for a child it has not adopted yet, so recovered nodes
+      // take a place no earlier than their next create.
+      recovery === undefined && place?.expected ? place : undefined,
     )
     if (!recovery) notifyChildSpawned(args, child, executor, now)
     if (continuing !== undefined) handOverContinuation(continuing)
@@ -542,6 +552,7 @@ class ScopeSpawner<Out> {
       retention.holdMs,
       permit,
       cleanup,
+      place,
     )
     return { ok: true, handle, ...(reuse.prior ? { prior: reuse.prior } : {}) }
   }
@@ -554,6 +565,7 @@ class ScopeSpawner<Out> {
     holdMs: number,
     permit: SlotPermit,
     cleanup: StartCleanup,
+    place: EnvironmentPlace | undefined,
   ): void {
     const settled = childRun
       .then((ran) =>
@@ -568,6 +580,11 @@ class ScopeSpawner<Out> {
       .finally(() => {
         // Slots bound active work; cleanup uncertainty remains independently owned by custody.
         this.releaseStart(permit, cleanup)
+        place?.settle(() =>
+          this.deps.args.environmentPlaces!.unlessInterrupted(() =>
+            this.deps.releaseEnvironment(live),
+          ),
+        )
       })
       .then(async (resolution) => {
         if (resolution.metered && live.admission.rehomed)
@@ -751,6 +768,7 @@ class ScopeSpawner<Out> {
     materialized: Promise<void>,
     budgetReady: Promise<void> | undefined,
     permit: SlotPermit,
+    place: EnvironmentPlace | undefined,
   ): Promise<void> {
     const { args, now } = this.deps
     const queuedAt = new Date(now()).toISOString()
@@ -782,9 +800,14 @@ class ScopeSpawner<Out> {
     if (gate === 'budget' && !permit.granted) await queue('slot')
     await runAbortable(() => permit.ready, controller.signal, 'slot admission aborted')
     controller.signal.throwIfAborted()
-    // A dollar limit can close while a hire waits here. It cost nothing yet, so it never starts.
+    if (place !== undefined) {
+      if (place.mustWait && child.admission.gate !== 'slot') await queue('slot')
+      await place.reserve(controller.signal)
+    }
+    // A dollar limit can close while a hire waits here for budget, a slot or a place. It cost
+    // nothing yet, so it never starts, and its settlement frees the place.
     const { usdStop } = args.pool.readout()
-    if (gate !== undefined && child.recovery === undefined && usdStop !== undefined)
+    if (child.recovery === undefined && usdStop !== undefined)
       throw new ValidationError(`budget-exhausted: ${usdStop}`)
     child.admission.gate = undefined
     child.admission.resumeAt = undefined

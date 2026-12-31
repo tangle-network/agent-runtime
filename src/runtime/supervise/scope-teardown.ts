@@ -180,18 +180,25 @@ export function bindChildTeardown<Out>(
     )
   })
   // One sweep at a time: the run's release and a nested manager's own release reach the same
-  // children, and a second sweep beside the first would close their slots twice.
-  let sweeping: Promise<void> | undefined
-  retainedReleasers.set(scope, () => {
-    sweeping ??= sweepRetained().finally(() => {
+  // children, and a second sweep beside the first would close their slots twice. A sweep of `only`
+  // one child covers no other.
+  let sweeping: { readonly only: LiveChild | undefined; readonly done: Promise<void> } | undefined
+  retainedReleasers.set(scope, async (only) => {
+    while (sweeping !== undefined) {
+      const { only: swept, done } = sweeping
+      await done
+      if (swept === undefined || swept === only) return
+    }
+    const done = sweepRetained(only).finally(() => {
       sweeping = undefined
     })
-    return sweeping
+    sweeping = { only, done }
+    await done
   })
-  async function sweepRetained(): Promise<void> {
+  async function sweepRetained(only: LiveChild | undefined): Promise<void> {
     // Any other unconfirmed child (a destroy that failed on the ordinary path) is retried by
     // `teardownRetriers`, not here.
-    const held = retainedHeld()
+    const held = retainedHeld().filter((child) => only === undefined || child === only)
     const released = await Promise.all(
       held.map(
         async (

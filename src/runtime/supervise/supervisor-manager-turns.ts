@@ -19,6 +19,7 @@ import {
   type DriverStopPause,
   runDriverWithRetry,
 } from './driver-retry'
+import { scopeEnvironmentPlace } from './environment-places'
 import { harnessProcessDied } from './executor-outcome'
 import { bestDelivered, runFinalizer, runTree } from './finalizer'
 import type { InboxLease } from './inbox'
@@ -26,6 +27,7 @@ import { isLiveNodeStatus } from './node-status'
 import { relayParkedMessages } from './parked-messages'
 import { composeReentryTask, type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
 import { verifyScopeContextHandoff } from './retained-owner-context-handoff'
+import { giveBackScopeRetainedOwnerEnvironment } from './retained-owner-seat-switch'
 import { owners, scopeOwnerTurnDispatched } from './retained-owner-state'
 import { abandonScopeRetainedOwnerInvocation } from './retained-scope-owner'
 import { readRootStream } from './root-stream'
@@ -653,6 +655,10 @@ async function wakeManager(
   config.live.waitingOn = nodes.filter(
     (node) => node.id !== root && isLiveNodeStatus(node.status),
   ).length
+  // Between its turns the manager's environment does nothing, so a worker may have its place.
+  const lent = scopeEnvironmentPlace(scope)?.lend(() =>
+    giveBackScopeRetainedOwnerEnvironment(scope, 'given back while the manager waits'),
+  )
   try {
     const wake = await session.controls.awaitWake({
       attempt: nextAttempt,
@@ -676,6 +682,8 @@ async function wakeManager(
     }
   } finally {
     config.live.waitingOn = undefined
+    // A give-back in progress ends before the next turn looks for its environment.
+    await lent?.withdraw()
   }
 }
 

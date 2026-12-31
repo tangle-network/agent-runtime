@@ -103,6 +103,7 @@ export function refreshedWake(
     events,
     live: later?.live ?? [],
     freeSlots: later?.freeSlots ?? earlier.freeSlots,
+    ...(later?.environmentWait === undefined ? {} : { environmentWait: later.environmentWait }),
     idleMs: earlier.idleMs + Math.max(0, heldMs),
   }
 }
@@ -287,6 +288,10 @@ export function composeWakeInput(
   }
   lines.push('', ...workerStandingLines(wake.live))
   if (wake.freeSlots !== null) lines.push(`Free worker slots: ${wake.freeSlots}.`)
+  if (wake.environmentWait !== undefined)
+    lines.push(
+      `Waiting for an environment place: ${wake.environmentWait.waiting}. Places that do not come free: ${wake.environmentWait.for.join('; ')}.`,
+    )
   lines.push('', WAIT_BY_ENDING_TURN)
   return lines.join('\n')
 }

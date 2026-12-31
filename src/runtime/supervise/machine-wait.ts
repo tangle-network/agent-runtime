@@ -34,7 +34,8 @@ export interface WorkerReach {
 /** Each scope's listeners for its own workers' reachability. */
 export const workerReachListeners = new WeakMap<object, Set<(reach: WorkerReach) => void>>()
 
-/** Drives whose every execution runs on a machine its provider places. */
+/** Drives, and the manager agents built on them, whose every execution runs on a machine its
+ *  provider places. */
 export const machineBoundDrives = new WeakSet<object>()
 
 /** The wait a live child keeps, with the refusal it last counted. */

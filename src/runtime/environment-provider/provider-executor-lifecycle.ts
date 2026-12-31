@@ -14,6 +14,7 @@ import type { RetainedRunHandle } from '../retained-run-types'
 import { RunCancellationReason } from '../supervise/abortable'
 import { bridgeStopSignalKey } from '../supervise/bridge-config'
 import type { TeardownAnswer } from '../supervise/deadline'
+import { environmentPlaceOf } from '../supervise/environment-places'
 import { readOptionalAbortSignal } from '../supervise/executor-seams'
 import {
   INBOX_RECEIPT_KEY,
@@ -58,6 +59,11 @@ export function createProviderExecutor(
   options: ProviderExecutorOptions,
   placement?: { id: string; digest: string },
 ): Executor<unknown> {
+  const place = environmentPlaceOf(ctx)
+  if (place !== undefined) {
+    place.expected = true
+    provider = place.provider(provider)
+  }
   const windowMs = options.capacityRetryWindowMs
   if (windowMs !== undefined && !(typeof windowMs === 'number' && windowMs >= 0))
     throw new ValidationError(

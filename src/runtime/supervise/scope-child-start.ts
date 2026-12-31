@@ -16,6 +16,7 @@ import { zeroSpend } from '../util'
 import { RunCancellationReason } from './abortable'
 import { budgetLeases } from './budget'
 import { singleFlightTeardown, teardownExecutor } from './deadline'
+import { type EnvironmentPlace, environmentPlaceSeamKey } from './environment-places'
 import {
   createExecutorObservation,
   createToolProgressObserver,
@@ -125,6 +126,7 @@ export function childExecutorContext(
   seams: {
     readonly workerSlots: WorkerSlots
     readonly permit: SlotPermit
+    readonly place: EnvironmentPlace | undefined
     readonly deferredOwner: DeferredOwnerSlot
     readonly workerTrace: TraceContext | undefined
     readonly retainedContext: ChildRetention['retainedContext']
@@ -175,7 +177,9 @@ export function childExecutorContext(
         opts.budget,
         child.admission,
         seams.deferredOwner,
+        seams.place,
       ),
+      ...(seams.place === undefined ? {} : { [environmentPlaceSeamKey]: seams.place }),
       [workerSlotSeamKey]: workerSlotYield(seams.permit),
       ...(seams.workerTrace ? { [workerTraceSeamKey]: seams.workerTrace } : {}),
       ...(interactiveBindingDir

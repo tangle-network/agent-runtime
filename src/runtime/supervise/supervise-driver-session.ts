@@ -3,6 +3,7 @@ import { resolveAgentEnvironmentProvider } from '../environment-provider/provide
 import { ContextTransitionRefusedError } from './context-overflow'
 import { recordedFailure } from './driver-attempt-evidence'
 import { harnessTurnFailure } from './driver-execution-attempt'
+import { scopeEnvironmentPlace } from './environment-places'
 import { machineBoundDrives } from './machine-wait'
 import {
   committedTranscriptDigest,
@@ -15,6 +16,7 @@ import {
   runtimeOwnedExecutorMaterialization,
 } from './materialization'
 import { type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
+import { releaseRetiredScopeOwnerEnvironments } from './retained-owner-seat-switch'
 import {
   bindScopeRetainedOwnerEnvironmentId,
   bindScopeRetainedOwnerProvider,
@@ -205,10 +207,14 @@ async function bindDriveRetainedOwner(
   const retainedOwner =
     state.boundBackend.backend === 'provider' ? scopeRetainedOwnerContext(scope) : undefined
   if (retainedOwner && state.boundBackend.backend === 'provider') {
-    bindScopeRetainedOwnerProvider(
-      scope,
-      resolveAgentEnvironmentProvider(state.boundBackend.provider, state.boundBackend.registry),
+    const provider = resolveAgentEnvironmentProvider(
+      state.boundBackend.provider,
+      state.boundBackend.registry,
     )
+    const place = scopeEnvironmentPlace(scope)
+    if (place !== undefined)
+      place.releaseRetired = () => releaseRetiredScopeOwnerEnvironments(scope)
+    bindScopeRetainedOwnerProvider(scope, place?.provider(provider) ?? provider)
     bindScopeRetainedOwnerEnvironmentId(scope, () => {
       if (state.activeExecutor === undefined) return undefined
       const execution = runtimeOwnedExecutorMaterialization(state.activeExecutor)?.execution

@@ -214,6 +214,8 @@ export interface ManagerWake {
   readonly live: ReadonlyArray<Record<string, unknown>>
   /** How many more workers can start now; `null` when uncapped. */
   readonly freeSlots: number | null
+  /** Why held environment places do not come free for the workers that wait for one. */
+  readonly environmentWait?: { readonly waiting: number; readonly for: ReadonlyArray<string> }
   /** How long the manager waited, with no model turn, before this wake. */
   readonly idleMs: number
   /** Heartbeats that elapsed with every live worker still progressing, and woke no turn. */

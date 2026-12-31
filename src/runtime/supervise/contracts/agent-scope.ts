@@ -220,6 +220,10 @@ export interface Scope<Out> {
     queued: number
     freeSlots: number | null
     unconfirmed: ReadonlyArray<UnconfirmedTeardown>
+    /** The run's `environmentPlaces`: how many worker environments are open, being created or not
+     *  confirmed gone, and how many workers wait for one. `waitsFor` counts the places of other runs
+     *  on the same allocator and names none of them. Absent when the run sets none. */
+    environments?: import('../environment-places').EnvironmentPlaces
   }>
 }
 

@@ -65,7 +65,7 @@ export const driverAttemptRecorders = new WeakMap<
 >()
 export const driverHistoryReaders = new WeakMap<object, () => Promise<DriverRetryHistory>>()
 export const recoveryStarters = new WeakMap<object, () => Promise<void>>()
-export const retainedReleasers = new WeakMap<object, () => Promise<void>>()
+export const retainedReleasers = new WeakMap<object, (only?: LiveChild) => Promise<void>>()
 export const heldReleasers = new WeakMap<object, () => Promise<void>>()
 export const childDrains = new WeakMap<object, () => Promise<void>>()
 export const retainedSlotClosers = new WeakMap<object, () => Promise<void>>()
@@ -190,7 +190,8 @@ export async function startScopeRecoveries(scope: Scope<unknown>): Promise<void>
  * because a resumed process reconciles the paid execution inside it. The supervisor calls this
  * once the root has reached a terminal outcome that no later process resumes — never while the
  * root is live, and never on a resumable interruption, since the open slot and the live
- * environment are exactly what a resume recovers. One `environment-teardown` receipt is journaled
+ * environment are exactly what a resume recovers. (Under `environmentPlaces`, a run that nothing
+ * resumes may sweep one settled child earlier, through `retainedReleasers`, for a waiting worker.) One `environment-teardown` receipt is journaled
  * per environment, on this scope's own tree; a nested manager reaches its children through
  * `Executor.releaseRetained`, and its nested scope journals theirs. The children, the nested
  * managers and this scope's own owner release at once, so a tree waits one destroy wait, not one
@@ -233,17 +234,18 @@ function nestedManagerScopes(scope: Scope<unknown>): Scope<unknown>[] {
 }
 
 async function releaseNestedManagerEnvironments(scope: Scope<unknown>): Promise<void> {
-  await Promise.all(
-    nestedManagerScopes(scope).map(async (nested) => {
-      await releaseNestedManagerEnvironments(nested)
-      const prior = ownerUnconfirmedByScope.get(nested)
-      if (prior === undefined) await releaseManagerEnvironment(nested)
-      // A finished manager's child confirmed its own teardown before this release answered, so
-      // no child retry reaches a destroy that failed; ask again while another try could succeed.
-      else if (prior.length > 0 && retainedOwnerReleaseRetriable(nested))
-        ownerUnconfirmedByScope.set(nested, await releaseScopeRetainedOwnerEnvironment(nested))
-    }),
-  )
+  await Promise.all(nestedManagerScopes(scope).map(releaseFinishedManager))
+}
+
+/** @internal Release what a finished manager, and the managers under it, still hold. */
+export async function releaseFinishedManager(nested: Scope<unknown>): Promise<void> {
+  await releaseNestedManagerEnvironments(nested)
+  const prior = ownerUnconfirmedByScope.get(nested)
+  if (prior === undefined) await releaseManagerEnvironment(nested)
+  // A finished manager's child confirmed its own teardown before this release answered, so
+  // no child retry reaches a destroy that failed; ask again while another try could succeed.
+  else if (prior.length > 0 && retainedOwnerReleaseRetriable(nested))
+    ownerUnconfirmedByScope.set(nested, await releaseScopeRetainedOwnerEnvironment(nested))
 }
 
 /**

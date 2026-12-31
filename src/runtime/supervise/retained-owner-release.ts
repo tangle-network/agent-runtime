@@ -437,7 +437,7 @@ const HELD_STOP =
  * released: 409 `RETENTION_HOLD`, or a refusal whose message names the hold. The holder, not this
  * release, decides when the environment goes.
  */
-function retentionHoldRefusal(error: unknown): boolean {
+export function retentionHoldRefusal(error: unknown): boolean {
   return (
     causeChain(error).some((cause) => Reflect.get(cause, 'code') === 'RETENTION_HOLD') ||
     /\bunder retention hold\b/iu.test(errMessage(error))
@@ -499,7 +499,7 @@ function ownerEnvironmentDestroy(
  * The owner's dispatched executions in one environment whose turn committed no result. A turn
  * with a result has ended; one without may still be running even after a later turn started.
  */
-function unsettledOwnerRuns(
+export function unsettledOwnerRuns(
   events: readonly SpawnEvent[],
   nodeId: NodeId,
   provider: string,

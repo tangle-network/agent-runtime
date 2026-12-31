@@ -257,7 +257,7 @@ export interface NodeSnapshot {
   readonly budget: Budget
   /** Why a waiting node has not started: the admission gate it holds on (`slot`, `budget` or
    *  `seat`). Absent once admitted. A `seat` gate means it waits for a model seat, not a worker
-   *  slot. */
+   *  slot. `slot` also covers a wait for one of the run's `environmentPlaces`. */
   readonly gate?: 'budget' | 'slot' | 'seat'
   /** ISO 8601 reopen time for `gate`, when the gate declares one (a seat gate). Absent on a
    *  slot/budget gate, which clears as soon as capacity frees. */

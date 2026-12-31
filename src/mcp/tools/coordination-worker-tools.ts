@@ -23,7 +23,7 @@ import type { createSpawnAdmission } from './coordination-spawn-admission'
 import { idArg } from './coordination-worker-argument'
 import type { WorkerActions } from './coordination-worker-actions'
 import type { createWorkerObservation } from './coordination-worker-observation'
-import { admissionWaitReport } from './coordination-worker-observation'
+import { admissionWaitReport, environmentWaitReport } from './coordination-worker-observation'
 import {
   type ResolveSpawnResourcePathsResult,
   resolveSpawnResourcePaths,
@@ -369,6 +369,7 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'the work yourself. A worker with `waitingForMachine` has no machine and does no work until it gets one: ' +
       'it says since when, how often the provider refused one, why, and when it asks again. You may ' +
       'keep waiting, cancel_worker it, spawn one with smaller `resources`, or do the work yourself. ' +
+      '`environmentWait` says why environment places do not come free for the workers that wait for one. ' +
       'A completed worker reports its terminal status and output before your next wake. ' +
       '`settlementPending` means its event has not yet been delivered. The output is ' +
       'what the worker submitted, often a plain string, else its provider ' +
@@ -534,6 +535,7 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
   const pending = node.settlementPending
   return {
     ...workers.projectNodeEvidence(node),
+    ...(isLiveNodeStatus(node.status) ? environmentWaitReport(opts.scope) : {}),
     events:
       args.events === false && eventCursor === undefined
         ? { status: 'omitted' }

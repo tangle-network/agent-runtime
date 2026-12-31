@@ -9,6 +9,7 @@ import { driverChild, isDriverSpec } from './driver-executor'
 import { runtimeFlowBrain } from './flow-brain'
 import { createFlowRun, flowOfSubtask, routeFlowOf } from './graph-flow'
 import { graphSubtaskOf } from './graph-topology'
+import { machineBoundDrives } from './machine-wait'
 import { buildNestedManagerDeps, type ManagedChild, type OwnFlow } from './nested-manager-deps'
 import { registerRetainedExecutorPreparation } from './retained-executor'
 import { createExecutor, type ExecutorConfig } from './runtime'
@@ -221,6 +222,8 @@ function managedWorker(
           // A flow root's wake batches nothing for a decision.
           wake: { debounceMs: 0, ...options.wake },
         })
+  if (driveHarness !== undefined && machineBoundDrives.has(driveHarness))
+    machineBoundDrives.add(nested)
   return withModelSubstitution(
     driverChild(
       authorized,

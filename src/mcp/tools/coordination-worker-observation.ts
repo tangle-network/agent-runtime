@@ -7,7 +7,7 @@ import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { canonicalFindingEvent } from './coordination-analysts'
 import type { CoordinationToolsOptions, SettledWorker } from './coordination-contracts'
 import { eventWorker } from './coordination-event-projection'
-import type { CoordinationEvent } from './coordination-events'
+import type { CoordinationEvent, ManagerWake } from './coordination-events'
 import { modelSubstitutionReport } from './coordination-model-attribution'
 
 /** A worker without a machine, in the words its manager decides by. */
@@ -70,6 +70,17 @@ export function admissionWaitReport(node: {
         }
       : {}),
   }
+}
+
+/** What keeps the places of a run's `environmentPlaces` from those who wait for one. Empty while no
+ *  place is waited for, or while every one may come free on its own. The scope names no place of
+ *  another run. */
+export function environmentWaitReport(scope: Partial<Scope<unknown>>): {
+  readonly environmentWait?: NonNullable<ManagerWake['environmentWait']>
+} {
+  const places = scope.workerCapacity?.environments
+  if (places === undefined || places.waitsFor.length === 0) return {}
+  return { environmentWait: { waiting: places.waiting, for: places.waitsFor } }
 }
 
 export function createWorkerObservation({
