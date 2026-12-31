@@ -435,7 +435,7 @@ it('offers the pair of its provider through the Sandbox client port', async () =
   const client = providerAsSandboxClient(provider, {
     defaults: { profile: testAgentProfile('boxed') },
   })
-  const box = await client.create()
+  const box = await client.create({ idempotencyKey: 'boxed' })
   await box.stop()
   expect([box.status, awake.size]).toEqual(['stopped', 0])
   await box.resume()
