@@ -18,6 +18,9 @@ const OTHERWISE_TYPED = {
   error: REOPEN,
   failure: { kind: 'caller', code: 'model_credential_refused' },
 } as const
+/** A conversation that grew too long, as OpenCode's failure prints it when no code survives. */
+const TOO_LONG =
+  'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 400) (upstream code 1261): Prompt too long'
 /** The two spellings in which one failure reached a lead, one attempt after the other. */
 const twoSpellings = (text: string) => [`codex execution failed: ${text}`, text]
 
@@ -104,21 +107,29 @@ it('replaces a conversation once when no new one opens either, whatever its work
   expect(error).toMatchObject({ stop: 'repeated-failure' })
 })
 
-it('sends nothing again once the run was stopped, before the failure or while it reads the handoff', async () => {
-  const before = await drive([CODED], 0, async () => HANDOFF, AbortSignal.abort('accepted'))
-  expect(before.attempts).toHaveLength(1)
-  expect(before.error).toMatchObject({ stop: 'terminal-error' })
+it.each([
+  // It is tried once more before its handoff is read.
+  ['did not reopen', CODED, 2],
+  ['grew too long', TOO_LONG, 1],
+] as const)(
+  'sends nothing again once the run was stopped: a conversation that %s',
+  async (_, failure, sent) => {
+    const before = await drive([failure], 0, async () => HANDOFF, AbortSignal.abort('accepted'))
+    expect(before.attempts).toHaveLength(1)
+    expect(before.error).toMatchObject({ stop: 'terminal-error' })
 
-  const stop = new AbortController()
-  const handoff = async () => {
-    stop.abort('accepted')
-    return HANDOFF
-  }
-  const during = await drive([CODED], 0, handoff, stop.signal)
-  // The failure and its one retry: no new conversation starts.
-  expect(during.attempts.map((record) => record.contextTransition)).toEqual([undefined, undefined])
-  expect(during.error).toMatchObject({ stop: 'terminal-error' })
-})
+    const stop = new AbortController()
+    const handoff = async () => {
+      stop.abort('accepted')
+      return HANDOFF
+    }
+    const during = await drive([failure], 0, handoff, stop.signal)
+    // No new conversation starts.
+    expect(during.attempts).toHaveLength(sent)
+    expect(during.attempts.every((record) => record.contextTransition === undefined)).toBe(true)
+    expect(during.error).toMatchObject({ stop: 'terminal-error' })
+  },
+)
 
 it('leaves a conversation alone when its producer typed another failure', async () => {
   const { attempts } = await drive([OTHERWISE_TYPED], 0, async () => HANDOFF)

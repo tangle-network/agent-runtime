@@ -380,10 +380,12 @@ export function classifyDriverFailure(
   stopSignal?: AbortSignal,
 ): DriverFailureClass {
   if (signal?.aborted) return 'terminal'
+  // A stopped run sends nothing again to a conversation that cannot continue.
+  const overflow = contextOverflowOf(error)
+  if (overflow !== undefined && stopSignal?.aborted === true) return 'terminal'
   // Its producer may call this final, and a slow host is enough to cause it: the retry loop tries
-  // the conversation once more, then replaces it. A stopped run sends nothing again.
-  if (contextOverflowOf(error)?.kind === 'not-reopened')
-    return stopSignal?.aborted === true ? 'terminal' : 'transient'
+  // the conversation once more, then replaces it.
+  if (overflow?.kind === 'not-reopened') return 'transient'
   if (materializationTimedOut(error)) return 'terminal'
   if (error instanceof CheckUnavailableError || error instanceof CoordinationUnreachableError)
     return 'unavailable'
