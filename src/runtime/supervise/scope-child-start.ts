@@ -14,6 +14,7 @@ import type {
 } from '../retained-run-types'
 import { zeroSpend } from '../util'
 import { RunCancellationReason } from './abortable'
+import { budgetLeases } from './budget'
 import { singleFlightTeardown, teardownExecutor } from './deadline'
 import {
   createExecutorObservation,
@@ -149,7 +150,11 @@ export function childExecutorContext(
     signal: controller.signal,
     node: {
       ...childNode(args, child),
-      ...(opts.budget.maxUsd === undefined ? {} : { maxUsd: opts.budget.maxUsd }),
+      ...(opts.budget.maxUsd !== undefined
+        ? { maxUsd: opts.budget.maxUsd }
+        : budgetLeases.get(args.pool)?.underDollarLimit()
+          ? { underDollarLimit: true as const }
+          : {}),
     },
     seams: {
       ...args.seams,

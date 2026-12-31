@@ -15,6 +15,7 @@ import {
   isPartialProvision,
   RetainedExecutionPendingError,
   refusedBeforeItRan,
+  TurnNotStartedError,
 } from './retained-executor'
 import { ChildExecutionAttempt } from './scope-child-attempt'
 import type { ChildAdmission, LiveChild, PreSeqSettled } from './scope-contract'
@@ -268,9 +269,10 @@ async function settleThrown<C>(
     if (acceptedAccountingError === undefined) return await settleAccepted(attempt, accepted)
     err = acceptedAccountingError
   }
-  if (retainedSessionReplaced(err)) {
-    // The admitted session is gone. A recovered child starts pending so a live remote
-    // execution is not replaced; this one is not that execution.
+  const notStarted = err instanceof TurnNotStartedError && err.nothingCreated
+  if (notStarted || retainedSessionReplaced(err)) {
+    // The admitted session is gone, or no session was ever asked for. A recovered child starts
+    // pending so a live remote execution is not replaced; this one is not that execution.
     live.recoveryPending = false
     return await settleCrashed(attempt, err, executionEvidence)
   }
@@ -323,6 +325,7 @@ async function settleRetainedPending<C>(
   live.recoveryPending = true
   live.executorDone = true
   const trace = await attempt.captureTrace()
+  if (!refusedBeforeItRan(err)) attempt.countBeforeCleanup()
   // Teardown so a receipt exists at all. A nested manager's executor answers `destroyed: true`
   // once its descendants are confirmed though its owner environment is still held, so
   // `cleanupConfirmed` here does not mean the execution is gone (#1189).
@@ -401,6 +404,8 @@ async function settleCrashed<C>(
   // box-backed trace must be collected before teardown destroys the session that owns it.
   const trace = await attempt.captureTrace()
   let teardownError: unknown
+  const notStarted = err instanceof TurnNotStartedError
+  if (!notStarted) attempt.countBeforeCleanup()
   try {
     await attempt.teardown('brutalKill')
   } catch (error) {
@@ -410,7 +415,12 @@ async function settleCrashed<C>(
   if (accounting) live.spent = accounting.reported
   const providerModel = runtimeOwnedExecutorProviderEvidence(executor)
   const aborted = childAbort.signal.aborted || isAbortError(err)
-  if (attempt.started && !attempt.terminalTelemetryCaptured && accounting === undefined) {
+  if (
+    attempt.started &&
+    !notStarted &&
+    !attempt.terminalTelemetryCaptured &&
+    accounting === undefined
+  ) {
     // No terminal usage receipt arrived (a crash or an abort): keep observed partial counts as a
     // lower bound, never read the unreported remainder as zero. A recursive executor's explicit
     // accounting stays authoritative, as after a persistence failure behind a terminal artifact.

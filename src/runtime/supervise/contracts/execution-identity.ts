@@ -159,6 +159,9 @@ export type RootMaterialization =
 export interface ExecutorNodeContext {
   /** Node dollar ceiling applied at subscription turn boundaries. */
   readonly maxUsd?: number
+  /** Set without a `maxUsd` of its own when a dollar limit above the node covers its work: a
+   *  subscription model that no catalog prices is then refused before its first turn. */
+  readonly underDollarLimit?: true
   readonly rootId: NodeId
   readonly parentId: NodeId
   readonly nodeId: NodeId

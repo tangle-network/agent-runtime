@@ -129,6 +129,8 @@ describe('runEvidence', () => {
     expect(before.nodes.find((node) => node.id === 'live')?.tokens).toEqual({
       input: 2,
       output: 1,
+      // It has not settled, so its count can still grow.
+      tokensKnown: false,
       freshInput: 0,
       cacheRead: 2,
       cacheWrite: 0,

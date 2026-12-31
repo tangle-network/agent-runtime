@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { pursuitRunTotals } from '../../src/durable/observer-projection'
 import {
   SETTLE_RECORD_FILE,
   SettledRunDirectoryError,
@@ -21,6 +22,7 @@ import type {
   SpawnEvent,
   UsageEvent,
 } from '../../src/runtime/supervise/types'
+import { loadTopSnapshot } from '../../src/tui/top-snapshot'
 import { testContinuation } from '../helpers/continuation'
 import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
 
@@ -226,6 +228,16 @@ describe('supervisePursuit reopen', () => {
         seq: 0,
       }),
     ])
+    // While the second attempt runs, the live page still counts the first: two root turns of 100
+    // tokens and the child's 5, which only the first attempt spawned.
+    const live = async () =>
+      (await loadTopSnapshot(run.runDir, { runDir: run.runDir })).supervisors.find(
+        (row) => row.id === run.runId,
+      )
+    await expect
+      .poll(async () => (await live())?.totals.tokensInput, { timeout: 5_000 })
+      .toBe(2 * ROOT_TOKENS + 5)
+    expect((await live())?.workers.map((worker) => worker.spend.tokensInput)).toEqual([5])
     // The settled cancel was moved aside, so a new operation is accepted.
     cancelRun(run.runDir, 'stop-2', { operator: 'op-c', reason: 'stop again' })
     const second = await pending
@@ -256,6 +268,16 @@ describe('supervisePursuit reopen', () => {
     expect(run.acts.count).toBe(1)
     // Three root segments of 100 tokens and the one child's 5 + 5, each counted once.
     expect(third.result.spentTotal.tokens).toMatchObject({ input: 3 * ROOT_TOKENS + 5, output: 5 })
+    // The observer keeps a row per attempt. The run's own total is all of them, as settled.
+    const { runs } = third.pursuit
+    expect(runs.map((row) => row.totals.inclusive.tokens.input)).toEqual([
+      ROOT_TOKENS + 5,
+      ROOT_TOKENS,
+      ROOT_TOKENS,
+    ])
+    const total = pursuitRunTotals(third.pursuit, run.runId)?.totals
+    expect(total?.inclusive.tokens).toMatchObject({ input: 3 * ROOT_TOKENS + 5, output: 5 })
+    expect(total?.exclusiveByNode[run.runId]?.tokens.input).toBe(3 * ROOT_TOKENS)
     expect(readdirSync(join(run.runDir, 'settles')).sort()).toEqual(['1.json', '2.json'])
   }, 30_000)
 

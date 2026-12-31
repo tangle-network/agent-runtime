@@ -184,6 +184,14 @@ export function scopeRetainedOwnerContext(
   return owners.get(scope)?.context
 }
 
+/** Whether this manager's current turn was dispatched and its result is not read yet. Going on with
+ *  it starts no new turn, so a closed dollar limit does not stop it. */
+export function scopeOwnerTurnDispatched(scope: Scope<unknown>): boolean {
+  const state = owners.get(scope)
+  if (state === undefined || state.acceptedConsumed) return false
+  return state.admissions.some((admission) => admission.phase === 'dispatched')
+}
+
 /** The depth this scope's manager runs at (the run's root is 0), when its owner was registered. */
 export function scopeRetainedOwnerDepth(scope: Scope<unknown>): number | undefined {
   return owners.get(scope)?.args.depth

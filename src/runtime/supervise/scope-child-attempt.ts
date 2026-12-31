@@ -25,6 +25,7 @@ import type {
   Spend,
   WorkerTraceEvidence,
 } from './types'
+import { unknownSpendFloor } from './usage-metering'
 
 /**
  * One child execution's settle-once state: its output, trace and transcript evidence, its
@@ -61,8 +62,18 @@ export class ChildExecutionAttempt<C> {
     private readonly startedAt: number | undefined,
   ) {}
 
-  observeTokens(spend: Spend): void {
-    budgetLeases.get(this.pool)?.stream(this.ticket, spend)
+  observeTokens(spend: Spend, ended = false): void {
+    budgetLeases.get(this.pool)?.stream(this.ticket, spend, ended)
+  }
+
+  /** Count a failed execution before its cleanup, which can free the machine a hire waits for.
+   *  Its reservation is reconciled afterwards, when a late receipt has arrived. */
+  countBeforeCleanup(): void {
+    if (!this.started || this.reconciled) return
+    const { live, executor } = this
+    const floor = () =>
+      this.terminalTelemetryCaptured ? live.spent : unknownSpendFloor(live.spent, live.profile)
+    this.observeTokens(executor.accounting?.()?.reservation ?? floor(), true)
   }
 
   async retainOutput(

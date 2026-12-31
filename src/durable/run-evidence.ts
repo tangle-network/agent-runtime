@@ -38,7 +38,7 @@ const json = (value: unknown) =>
  * `streams/`. Over `totalChars` every cap halves, then the earliest nodes drop; size never throws.
  * Tokens use the canonical node projection: settled descendant work plus the node's own
  * inference. Missing accounting stays absent; an incomplete subtotal carries `tokensKnown: false`.
- * Nested node totals overlap; use `projectPursuit().runs[].totals` for run-wide accounting.
+ * Nested node totals overlap; use `pursuitRunTotals` for run-wide accounting.
  */
 export async function runEvidence(runDir: string, bounds: RunEvidenceBounds = {}) {
   const run = await discoverDurableSupervisionRun(runDir)

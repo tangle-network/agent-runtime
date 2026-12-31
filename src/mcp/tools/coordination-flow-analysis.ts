@@ -68,7 +68,11 @@ export function createFlowAnalysis(
     const registry = opts.analysts
     if (!registry) return { reason: `analyst registry unavailable for ${analyst}` }
     const stop = budgetAdmissionStop(opts.scope.budget, Date.now())
-    if (stop) return { code: stop, reason: `${stop}: analysis '${analyst}' could not start` }
+    if (stop) {
+      const usdStop = opts.scope.budget?.usdStop
+      const limit = usdStop === undefined ? '' : ` (${usdStop})`
+      return { code: stop, reason: `${stop}: analysis '${analyst}' could not start${limit}` }
+    }
     if (opts.scope.signal.aborted) return { reason: `analysis '${analyst}' was aborted` }
     const started = detachedFrozen<Attempt>({
       kind: 'analysis-attempt',

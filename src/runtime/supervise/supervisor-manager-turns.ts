@@ -25,7 +25,7 @@ import type { InboxLease } from './inbox'
 import { isLiveNodeStatus } from './node-status'
 import { composeReentryTask, type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
 import { verifyScopeContextHandoff } from './retained-owner-context-handoff'
-import { owners } from './retained-owner-state'
+import { owners, scopeOwnerTurnDispatched } from './retained-owner-state'
 import { abandonScopeRetainedOwnerInvocation } from './retained-scope-owner'
 import { readRootStream } from './root-stream'
 import { applyRunCancellationAsync } from './run-cancellation'
@@ -191,7 +191,8 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
       },
       progress: () => readManagerProgress(loop),
       budget: () => {
-        const budget = scope.budget
+        const { usdStop, ...rest } = scope.budget
+        const budget = usdStop && !scopeOwnerTurnDispatched(scope) ? { ...rest, usdStop } : rest
         // Exhaustion higher in the tree cannot be repaired by a local refund.
         const available = scopeOwnerMeter(scope).remainingTokens()
         if (available > 0) return budget

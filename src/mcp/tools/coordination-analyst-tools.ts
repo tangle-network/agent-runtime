@@ -88,6 +88,13 @@ export function mountAnalystsTools({
             reason: `no lens named ${JSON.stringify(kind)} is on this manager's menu; call list_analysts to see what you may run`,
           }
         }
+        // A lens spends from this manager's pool with no reservation, so the limit is read here.
+        const usdStop = opts.scope.budget?.usdStop
+        if (usdStop !== undefined)
+          return {
+            error: 'budget-exhausted' as const,
+            reason: `${usdStop}; no analyst lens can start`,
+          }
         return { findings: await opts.analysts?.run(kind, store, analystRunContext(kind, id)) }
       },
     })

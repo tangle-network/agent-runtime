@@ -64,6 +64,9 @@ export interface RetainedExecutorContext {
    *  continuation (`Executor.heldForContinuation`), as the scope answers for a keyed leaf whose
    *  turn ended over its budget or past its deadline. */
   readonly holdOnSettle?: (spent: Spend) => boolean
+  /** Why a dollar limit lets no turn start now. Read again after a wait for a machine or a place,
+   *  directly before the environment is asked for. */
+  readonly dollarStop?: () => string | undefined
   readonly admissions: readonly RetainedRunAdmission[]
   /** Recovery only. A committed execution identity must survive an interrupted settlement. */
   readonly priorMaterialization?: ProfileMaterializationReceipt
@@ -580,6 +583,19 @@ export class RetainedExecutionPendingError extends Error {
     this.pendingCause = resolved
     this.phase = pendingCause === 'admission' ? 'admission' : 'execution'
     if (credentialRefused) credentialAdmissionRefusals.add(this)
+  }
+}
+
+/** A dollar limit closed while this turn waited for its machine, so it was never sent. */
+export class TurnNotStartedError extends RetainedExecutionPendingError {
+  constructor(
+    dollarStop: string,
+    /** No environment can exist either. Without that proof the create stays to be reconciled. */
+    readonly nothingCreated: boolean,
+  ) {
+    const message = `budget-exhausted: ${dollarStop}`
+    super(new Error(message), 'admission', true)
+    this.message = message
   }
 }
 

@@ -233,7 +233,7 @@ async function prepareInterruptedExecutors(
           `retained child '${node.id}' exceeds its original root budget`,
         )
       // An overspend is recorded beside the saved result, exactly as a live settlement records
-      // it. Only spend the pool cannot verify settles the saved result down.
+      // it. Only resource use the pool cannot verify settles the saved result down.
       let fault: string | undefined
       let budgetViolation: BudgetViolation | undefined
       try {
