@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { ValidationError } from '../../errors'
-import { mergeTraceEnv } from '../../mcp/trace-propagation'
 import { unmeteredSpend } from '../util'
 import { linkAbort } from './abortable'
 import { armDeadlineTimer } from './deadline'
@@ -27,7 +26,7 @@ import { workerTraceEnv } from './worker-trace'
 export const cliExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
   const seam = readSeam<CliSeam>(ctx, cliSeamKey, 'cli')
   if (!seam.bin) throw new ValidationError('cliExecutor: CliSeam.bin required')
-  // `TRACE_ID` / `PARENT_SPAN_ID` for this worker when the run records spans; `{}` otherwise.
+  // `TRACEPARENT` for this worker when the run records spans; `{}` otherwise.
   // Session lineage (`TANGLE_*`) joins it when this process carries a `TANGLE_RUN_ID`.
   const traceEnv = {
     ...workerLineage({
@@ -113,7 +112,7 @@ interface StreamCliArgs {
   task: unknown
   signal: AbortSignal
   seam: CliSeam
-  /** Inherited `TRACE_ID` / `PARENT_SPAN_ID` for the subprocess; empty when tracing is off. */
+  /** Inherited `TRACEPARENT` for the subprocess; empty when tracing is off. */
   traceEnv: Record<string, string>
   controller: AbortController
   onProc: (p: ReturnType<typeof spawn>) => void
@@ -127,9 +126,7 @@ async function* streamCliLeaf(args: StreamCliArgs): AsyncIterable<UsageEvent> {
     ...(args.seam.cwd ? { cwd: args.seam.cwd } : {}),
     // Trace context above ambient `process.env` (whose ids describe the SUPERVISOR's place in an
     // outer trace, not this child's) and below `seam.env` (a deliberate operator declaration).
-    // `mergeTraceEnv`, not a plain spread: a seam that overrides the legacy pair without its own
-    // `TRACEPARENT` gets the W3C wire rebuilt from ITS ids, never left as the recorder's.
-    env: mergeTraceEnv(process.env, args.traceEnv, args.seam.env),
+    env: { ...process.env, ...args.traceEnv, ...args.seam.env },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   args.onProc(proc)

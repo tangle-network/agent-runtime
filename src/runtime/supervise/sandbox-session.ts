@@ -88,7 +88,7 @@ export interface SteerableSandboxArgs {
   readonly taskToPrompt: (task: unknown) => string
   readonly options?: SandboxSteeringOptions
   readonly loopCtx?: Partial<Omit<ExecCtx, 'sandboxClient' | 'signal'>>
-  /** Inherited `TRACE_ID` / `PARENT_SPAN_ID`, merged into `CreateSandboxOptions.env` so the
+  /** Inherited `TRACEPARENT`, merged into `CreateSandboxOptions.env` so the
    *  worker's spans join the supervisor's trace. Absent when the run records no spans. */
   readonly traceEnv?: Record<string, string>
   readonly contentRef: (prefix: string, value: unknown) => string
