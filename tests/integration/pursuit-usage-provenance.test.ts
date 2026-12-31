@@ -678,7 +678,24 @@ describe('pursuit projection usage and totals', () => {
     },
   )
 
-  it('counts what the Router billed a same-host worker, and closes the limit at a turn it did not bill', async () => {
+  // A worker takes two turns: a tool call, then its answer. Each entry is the Router's bill for one
+  // turn, `unbilled` a reply without a cost, and `refused` an HTTP 400 that ends the worker's round.
+  it.each([
+    {
+      stops: 'a turn it did not bill',
+      maxIterations: 1,
+      bills: [0.25, 0.5, 0.25, 0.5, 0.25, 'unbilled'],
+      known: [true, true, false, 'budget-exhausted'],
+      usd: 1.75,
+    },
+    {
+      stops: 'a round that failed after it was billed',
+      maxIterations: 2,
+      bills: [0.25, 'refused', 0.25, 0.5],
+      known: [false, 'budget-exhausted'],
+      usd: 1,
+    },
+  ])('counts the bill of a same-host worker, and closes the limit at $stops', async (row) => {
     const runDir = await mkdtemp(join(tmpdir(), 'pursuit-local-bill-'))
     const profile = testAgentProfile('local-worker', {
       mcp: {
@@ -693,12 +710,16 @@ describe('pursuit projection usage and totals', () => {
         },
       },
     })
-    // Each worker takes two turns: a tool call for $0.25, then its answer for $0.50. The Router
-    // leaves the cost out of the sixth reply, the third worker's answer.
     const greet = { name: 'greeter__hello', arguments: '{}' }
     let replies = 0
     const server = createServer((_request, response) => {
+      const bill = row.bills[replies]
       replies += 1
+      if (bill === 'refused') {
+        response.statusCode = 400
+        response.end('{}')
+        return
+      }
       const asks = replies % 2 === 1
       const message = asks
         ? {
@@ -706,7 +727,7 @@ describe('pursuit projection usage and totals', () => {
             tool_calls: [{ id: `call-${replies}`, type: 'function', function: greet }],
           }
         : { content: 'done' }
-      const cost = replies === 6 ? {} : { cost: asks ? 0.25 : 0.5 }
+      const cost = typeof bill === 'number' ? { cost: bill } : {}
       const usage = { prompt_tokens: 10, completion_tokens: 2, ...cost }
       response.setHeader('content-type', 'application/json')
       response.end(JSON.stringify({ model: 'offline-test-model', choices: [{ message }], usage }))
@@ -722,7 +743,8 @@ describe('pursuit projection usage and totals', () => {
         profileSecurityPolicy: { allowLocalMcp: true, allowHooks: false, allowedMcpHosts: [] },
       },
     })
-    const executorFactory = createExecutor({ backend: 'sandbox', sandboxClient })
+    const { maxIterations } = row
+    const executorFactory = createExecutor({ backend: 'sandbox', sandboxClient, maxIterations })
     const executorSpec: AgentSpec = { profile, harness: 'opencode', executorFactory }
     const worker = { name: 'local', act: async () => 'local', executorSpec }
     const known: unknown[] = []
@@ -732,8 +754,11 @@ describe('pursuit projection usage and totals', () => {
         {
           name: 'root',
           async act(_task, scope) {
-            for (const label of ['first', 'second', 'third', 'late']) {
-              const hired = scope.spawn(worker, 'greet', { label, budget: { maxIterations: 1 } })
+            for (const label of row.known.keys()) {
+              const hired = scope.spawn(worker, 'greet', {
+                label: `worker-${label}`,
+                budget: { maxIterations },
+              })
               if (!hired.ok) known.push(hired.reason)
               else known.push((await scope.next())?.spent.usdKnown !== false)
             }
@@ -749,11 +774,12 @@ describe('pursuit projection usage and totals', () => {
           budget: { maxIterations: 100, maxUsd: 10 },
         },
       )
-      expect(known).toEqual([true, true, false, 'budget-exhausted'])
+      expect(known).toEqual(row.known)
+      expect(replies).toBe(row.bills.length)
       expect(stop).toBe(
         "the run's dollar limit of $10 is closed: work under it has no known dollar cost",
       )
-      expect(result.spentTotal).toMatchObject({ usd: 1.5, usdKnown: false })
+      expect(result.spentTotal).toMatchObject({ usd: row.usd, usdKnown: false })
     } finally {
       server.close()
       server.closeAllConnections()

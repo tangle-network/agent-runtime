@@ -13,9 +13,9 @@
  * local MCP process applies only when its full canonical bytes match the fixed
  * constructor profile; a different generated profile is refused.
  *
- * Event protocol matches `inlineSandboxClient`: known token usage is emitted as one `llm_call`.
- * The cost is known only when the Router billed every turn of the prompt; a catalog price stays
- * a separately labelled estimate.
+ * Every model call of a prompt is emitted as one `llm_call`, and a prompt that fails keeps those it
+ * made. The cost is known only when the Router billed every call; a catalog price stays a separately
+ * labelled estimate. A paid call that a local MCP server makes on its own is not in this bill.
  */
 
 import {
@@ -130,52 +130,63 @@ export function localSandboxClient(opts: LocalSandboxClientOptions): SandboxClie
           let sawEstimatedCost = false
           let billedCostUsd = 0
           let everyTurnBilled = true
+          const calls: SandboxEvent[] = []
           const chat: ToolLoopChat = async (messages, tools) => {
+            // Unknown until its reply says otherwise: a call that fails may still be charged.
+            const call: Record<string, unknown> = {
+              model,
+              // Record the full offered set so a `tools.enforced` contract gate on this trace can
+              // tell "offered nothing" from "the offered set was never recorded" (review finding on
+              // rows 13/14).
+              tools: tools.map((tool) => tool.function.name),
+              tokensKnown: false,
+              costKnown: false,
+            }
+            calls.push({ type: 'llm_call', data: call } as unknown as SandboxEvent)
             const r = await brain(messages, tools)
-            if (r.costProvenance === 'billing-receipt' && r.costUsd !== undefined)
-              billedCostUsd += r.costUsd
-            else everyTurnBilled = false
-            if (r.costProvenance === 'catalog-estimate' && r.costUsd !== undefined) {
-              estimatedCostUsd += r.costUsd
+            if (r.usage)
+              Object.assign(call, {
+                tokensKnown: true,
+                tokensIn: r.usage.input,
+                tokensOut: r.usage.output,
+              })
+            const { costUsd, costProvenance } = r
+            if (costProvenance === 'billing-receipt' && costUsd !== undefined) {
+              billedCostUsd += costUsd
+              Object.assign(call, { costKnown: true, costUsd, costProvenance })
+            } else everyTurnBilled = false
+            if (costProvenance === 'catalog-estimate' && costUsd !== undefined) {
+              estimatedCostUsd += costUsd
               sawEstimatedCost = true
+              call.estimatedCostUsd = costUsd
             }
             return r
           }
-          const r = await runBrainLoop({
-            chat,
-            tools: mcp.tools,
-            ...(opts.codeMode ? { codeMode: opts.codeMode } : {}),
-            ...(popts?.signal ? { signal: popts.signal } : {}),
-            execute: (name, args) => mcp.call(name, args),
-            initialMessages: [
-              ...(system ? [{ role: 'system', content: system }] : []),
-              { role: 'user', content: message },
-            ],
-            maxTurns: settings.maxTurns ?? 0,
-            hooks: { stopBefore: () => popts?.signal?.aborted === true },
-          })
-          // Emit measured tokens only when every turn reported them, and a bill only when the
-          // Router charged every turn. The catalog estimate never becomes SandboxEvent.costUsd.
+          let r: Awaited<ReturnType<typeof runBrainLoop>>
+          try {
+            r = await runBrainLoop({
+              chat,
+              tools: mcp.tools,
+              ...(opts.codeMode ? { codeMode: opts.codeMode } : {}),
+              ...(popts?.signal ? { signal: popts.signal } : {}),
+              execute: (name, args) => mcp.call(name, args),
+              initialMessages: [
+                ...(system ? [{ role: 'system', content: system }] : []),
+                { role: 'user', content: message },
+              ],
+              maxTurns: settings.maxTurns ?? 0,
+              hooks: { stopBefore: () => popts?.signal?.aborted === true },
+            })
+          } finally {
+            yield* calls
+          }
+          // The totals of the calls above: measured tokens only when every turn reported them, and a
+          // bill only when the Router charged every turn. The catalog estimate never becomes
+          // SandboxEvent.costUsd.
           const cost =
             r.turns > 0 && everyTurnBilled
               ? { costUsd: billedCostUsd, costKnown: true, costProvenance: 'billing-receipt' }
               : { costKnown: false, ...(sawEstimatedCost ? { estimatedCostUsd } : {}) }
-          if (r.turns > 0) {
-            yield {
-              type: 'llm_call',
-              data: {
-                model,
-                // The full offered set was right here in `mcp.tools` — record it so a
-                // `tools.enforced` contract gate on this trace can tell "offered nothing" from
-                // "the offered set was never recorded" (review finding on rows 13/14).
-                tools: r.modelToolNames ?? mcp.tools.map((t) => t.function.name),
-                ...(r.tokensKnown === false
-                  ? { tokensKnown: false }
-                  : { tokensIn: r.usage.input, tokensOut: r.usage.output }),
-                ...cost,
-              },
-            } as unknown as SandboxEvent
-          }
           yield {
             type: 'result',
             data: {
