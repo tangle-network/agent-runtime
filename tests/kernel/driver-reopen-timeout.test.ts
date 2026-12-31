@@ -4,15 +4,20 @@ import {
   DriverAttemptsExhaustedError,
   HarnessTurnFailedError,
 } from '../../src/runtime/supervise/driver-attempt-evidence'
-import { runDriverWithRetry } from '../../src/runtime/supervise/driver-retry'
+import { type DriverRetryRun, runDriverWithRetry } from '../../src/runtime/supervise/driver-retry'
 
 const REOPEN = 'RpcBridge request "thread/resume" timed out after 600000ms'
 /** The two spellings in which one failure reached a lead, one attempt after the other. */
 const twoSpellings = (text: string) => [`codex execution failed: ${text}`, text]
 
 /** Drive a lead whose attempts fail with `errors` in turn while `workers` spend beside it. The run's
- *  check is unmet, so their spend is no progress toward it. */
-async function drive(errors: readonly string[], workers = 0) {
+ *  check is unmet, so their spend is no progress toward it. With `contextTransition` the run has no
+ *  check, so their spend is progress. */
+async function drive(
+  errors: readonly string[],
+  workers = 0,
+  contextTransition?: DriverRetryRun['contextTransition'],
+) {
   const attempts: DriverAttemptRecord[] = []
   let poolTokensSpent = 0
   let settledCount = 0
@@ -24,7 +29,13 @@ async function drive(errors: readonly string[], workers = 0) {
       const error = errors[(attempt - 1) % errors.length] as string
       throw new HarnessTurnFailedError('tangle-sandbox', { error })
     },
-    progress: () => ({ poolTokensSpent, settledCount, submitted: false, contract: 'unmet' }),
+    progress: () => ({
+      poolTokensSpent,
+      settledCount,
+      submitted: false,
+      ...(contextTransition === undefined ? { contract: 'unmet' as const } : {}),
+    }),
+    ...(contextTransition === undefined ? {} : { contextTransition }),
     budget: () => ({ tokensLeft: 1_000_000, iterationsLeft: 1_000, deadlineMs: 0 }) as never,
     signal: new AbortController().signal,
     policy: { maxConsecutiveFailures: 40, initialBackoffMs: 0, maxBackoffMs: 0 },
@@ -53,6 +64,27 @@ it.each([0, 3])(
     expect((error as Error).message).toContain('request "thread/resume" timed out after 600000ms')
   },
 )
+
+it('replaces a conversation once when no new one opens either, whatever its workers spend', async () => {
+  const { attempts, error } = await drive([REOPEN], 3, async () => ({
+    handoff: {
+      environmentId: 'environment-1',
+      from: { sessionId: 'session-1', executionId: 'execution-2', resultRef: 'result-2' },
+      lastTurn: { resultRef: 'result-1', at: '2026-12-30T18:28:33.000Z' },
+      taskRef: 'task-1',
+      journalRows: 9,
+      budget: { tokensLeft: 1_000_000, deadlineMs: 0 },
+    },
+    lastTurn: 'Two of three parts are done.',
+  }))
+  expect(attempts.map((record) => record.contextTransition?.outcome)).toEqual([
+    undefined,
+    'started',
+    'repeated',
+  ])
+  expect(attempts.map((record) => record.madeProgress)).toEqual([true, true, true])
+  expect(error).toMatchObject({ stop: 'repeated-failure' })
+})
 
 it('keeps two failures apart that begin alike or differ in one word', async () => {
   for (const errors of [
