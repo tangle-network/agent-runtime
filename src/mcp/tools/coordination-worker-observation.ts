@@ -36,35 +36,37 @@ function machineWaitReport({
 
 /**
  * Why a still-waiting worker has not started: the machine it has not been given, or the admission
- * gate it is held on, the gate's reopen time, and whether that reopen falls inside the worker's
- * own deadline. Empty when the node is not waiting. A manager reads this to decide whether to wait,
- * and to stop steering a worker that cannot act in this run.
+ * gate it is held on, the gate's reopen time, and whether that reopen falls before Runtime stops
+ * the worker for time. Empty when the node is not waiting. A manager reads this to decide whether
+ * to wait, and to stop steering a worker that cannot act in this run.
  */
 export function admissionWaitReport(node: {
   readonly gate?: 'budget' | 'slot' | 'seat'
   readonly resumeAt?: string
   readonly deadlineAt?: number
+  readonly stopAt?: number
   readonly machineWait?: MachineWait
 }): Record<string, unknown> {
   if (node.gate === undefined)
     return node.machineWait === undefined ? {} : machineWaitReport(node.machineWait)
   const resumeAtMs = node.resumeAt === undefined ? undefined : Date.parse(node.resumeAt)
   const willRunInThisRun =
-    resumeAtMs === undefined || !Number.isFinite(resumeAtMs) || node.deadlineAt === undefined
+    resumeAtMs === undefined || !Number.isFinite(resumeAtMs) || node.stopAt === undefined
       ? undefined
-      : resumeAtMs < node.deadlineAt
+      : resumeAtMs < node.stopAt
   return {
     gate: node.gate,
     ...(node.resumeAt === undefined ? {} : { resumeAt: node.resumeAt }),
     ...(node.deadlineAt === undefined
       ? {}
       : { deadlineAt: new Date(node.deadlineAt).toISOString() }),
+    ...(node.stopAt === undefined ? {} : { stopAt: new Date(node.stopAt).toISOString() }),
     ...(willRunInThisRun === undefined ? {} : { willRunInThisRun }),
     ...(willRunInThisRun === false
       ? {
           waitNote:
-            `this worker waits on the ${node.gate} gate until ${node.resumeAt}, after its own ` +
-            'deadline: it will not run in this run — cancel_worker it or do the work yourself',
+            `this worker waits on the ${node.gate} gate until ${node.resumeAt}, after its time ends ` +
+            '(stopAt): it will not run in this run — cancel_worker it or do the work yourself',
         }
       : {}),
   }
@@ -130,6 +132,10 @@ export function createWorkerObservation({
   // has not queued yet. Measured in Autopsy C: a root stopped 15 to 45 s after its
   // children returned without reading them, and the verification it had commissioned sat
   // unclaimed. The refusal names the open work so the manager can go and read it.
+  //
+  // A worker whose gate opens only after it is stopped for time is not open work: it can return
+  // nothing in this run, and waiting for it held a finished manager until the run's end
+  // (agent-runtime#3215). Its own time box is no such stop while check-ins are on.
   const openWork = () => {
     const received = new Set(ledger.map((worker) => worker.id))
     // A hand-built scope may expose no view at all; it then has no children to wait for.
@@ -158,7 +164,8 @@ export function createWorkerObservation({
   }
   const openWorkRefusal = (verb: 'submit_result' | 'stop'): Record<string, unknown> | undefined => {
     if (deadlineNoticeDelivered()) return undefined
-    const { running, unqueued, queued } = openWork()
+    const { running: live, unqueued, queued } = openWork()
+    const running = live.filter((node) => admissionWaitReport(node).willRunInThisRun !== false)
     if (
       running.length === 0 &&
       unqueued.length === 0 &&
@@ -167,8 +174,13 @@ export function createWorkerObservation({
     )
       return undefined
     const parts: string[] = []
-    const unstarted = running.filter((node) => node.machineWait !== undefined)
-    const working = running.filter((node) => node.machineWait === undefined)
+    const gated = running.filter((node) => node.gate !== undefined)
+    const unstarted = running.filter(
+      (node) => node.gate === undefined && node.machineWait !== undefined,
+    )
+    const working = running.filter(
+      (node) => node.gate === undefined && node.machineWait === undefined,
+    )
     if (working.length > 0)
       parts.push(
         `${working.length} worker${working.length === 1 ? ' is' : 's are'} still running (${working.map((node) => node.id).join(', ')})`,
@@ -176,6 +188,15 @@ export function createWorkerObservation({
     if (unstarted.length > 0)
       parts.push(
         `${unstarted.length} worker${unstarted.length === 1 ? ' has' : 's have'} no machine yet (${unstarted.map((node) => node.id).join(', ')}); cancel_worker one you no longer need`,
+      )
+    if (gated.length > 0)
+      parts.push(
+        `${gated.length} worker${gated.length === 1 ? ' is' : 's are'} not running (${gated
+          .map(
+            ({ id, gate, resumeAt }) =>
+              `${id} waits on the ${gate} gate${resumeAt === undefined ? '' : ` until ${resumeAt}`}`,
+          )
+          .join(', ')}); cancel_worker one you no longer need`,
       )
     const waiting = unqueued.length + queued.length
     if (waiting > 0)
@@ -189,7 +210,12 @@ export function createWorkerObservation({
       reason:
         `${parts.join(' and ')}. End your turn to wait: you will be woken with each result. Read each settled ` +
         `worker's output, and then call ${verb} again. Nothing was ${verb === 'stop' ? 'stopped' : 'checked'}.`,
-      running: running.map((node) => ({ id: node.id, label: node.label, status: node.status })),
+      running: running.map((node) => ({
+        id: node.id,
+        label: node.label,
+        status: node.status,
+        ...admissionWaitReport(node),
+      })),
       waiting: [
         ...queued.map((record) => ({
           type: record.event.type,

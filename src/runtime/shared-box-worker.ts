@@ -23,9 +23,9 @@ import {
 import type { CreateSandboxOptions, Process, PromptOptions } from '@tangle-network/sandbox'
 import { ValidationError } from '../errors'
 import { harnessInvocation } from '../mcp/local-harness-invocation'
-import { LEAF_CONTINUATION_TASK } from './environment-provider/provider-executor-lifecycle'
 import type { BoxLease } from './shared-box'
 import { resilientBox } from './shared-box-retry'
+import { LEAF_CONTINUATION_TASK } from './supervise/leaf-continuation'
 import { concreteProfileModel, profileProviderModel } from './supervise/model-policy'
 import {
   type UnavailablePausePolicy,

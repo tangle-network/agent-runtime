@@ -162,6 +162,8 @@ interface SteerAcknowledgerDeps {
   readonly deliverRoot?: (message: RootSteer) => boolean
   /** The stop-pause holding the root, read when a root steer waits for a turn. */
   readonly rootPause?: () => WorkerSteerAcknowledgement['pausedOn']
+  /** Why the root's running execution has not taken a root steer that waits for a turn. */
+  readonly rootRefusal?: (messageId: string) => string | undefined
   readonly dir: string
   readonly coord: {
     steerWorker(
@@ -200,7 +202,7 @@ function samePendingRootSteer(deps: SteerAcknowledgerDeps, message: LeadMessage)
     claim.worker === request.worker &&
     claim.requestDigest === request.requestDigest &&
     claim.requestedAt === request.at &&
-    claim.detail === QUEUED_ROOT_DETAIL + rootPauseDetail(claim.pausedOn)
+    claim.detail.startsWith(QUEUED_ROOT_DETAIL)
   )
 }
 
@@ -213,7 +215,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
 } {
   const iso = () => new Date(deps.now()).toISOString()
   const awaiting = new Map<string, WorkerSteerRequest>()
-  // The stop each queued root steer's acknowledgement last named: a new pause is written once,
+  // The stop and refusal each queued root steer's acknowledgement last named: each is written once,
   // never again as a live child's spend moves `tokensLeft`.
   const named = new Map<string, string>()
   // The exclusive claim has one owner. Serialize its provisional writes with its final receipt.
@@ -228,7 +230,8 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
     // A receipt answered while an earlier write was awaited has already written the outcome.
     if (!awaiting.has(request.operationId)) return
     const { pausedOn, why } = paused()
-    const key = pausedOn?.stop ?? ''
+    const refusal = deps.rootRefusal?.(request.operationId)
+    const key = JSON.stringify([pausedOn?.stop, refusal])
     if (named.get(request.operationId) === key) return
     named.set(request.operationId, key)
     const write = (provisional.get(request.operationId) ?? Promise.resolve()).then(() =>
@@ -236,7 +239,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
         ...base(request),
         effect: 'unknown',
         observedAt: iso(),
-        detail: QUEUED_ROOT_DETAIL + why,
+        detail: `${QUEUED_ROOT_DETAIL}${why}${refusal === undefined ? '' : `; the running turn could not take it: ${refusal}`}`,
         ...(pausedOn === undefined ? {} : { pausedOn }),
       }),
     )

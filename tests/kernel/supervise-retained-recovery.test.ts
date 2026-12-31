@@ -379,7 +379,7 @@ describe('supervised retained provider recovery', () => {
       })
       return 'inspected'
     })
-    expect(rejection).toEqual({ ok: false, reason: 'in-doubt' })
+    expect(rejection).toMatchObject({ ok: false, reason: 'in-doubt' })
     expect(fixture.creations()).toBe(1)
   })
 

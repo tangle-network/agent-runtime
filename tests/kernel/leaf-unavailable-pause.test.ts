@@ -6,6 +6,7 @@ import type {
   AgentEnvironment,
   AgentEnvironmentEvent,
   AgentEnvironmentProvider,
+  AgentSession,
   AgentSessionStatus,
 } from '@tangle-network/agent-interface/environment-provider'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -13,7 +14,6 @@ import {
   type ProviderExecutorOptions,
   providerAsExecutor,
 } from '../../src/runtime/environment-provider/provider-executor-admission'
-import { LEAF_CONTINUATION_TASK } from '../../src/runtime/environment-provider/provider-executor-lifecycle'
 import {
   type BoundHarnessSession,
   captureBoundHarnessTranscript,
@@ -21,6 +21,8 @@ import {
   harnessTranscriptArtifact,
 } from '../../src/runtime/harness-transcript'
 import { readHarnessTranscriptSessions } from '../../src/runtime/harness-transcript-sessions'
+import { withRuntimeLimits } from '../../src/runtime/runtime-limits'
+import { LEAF_CONTINUATION_TASK } from '../../src/runtime/supervise/leaf-continuation'
 import { BUDGET_CONTINUATION_TASK } from '../../src/runtime/supervise/retained-executor'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { createExecutor } from '../../src/runtime/supervise/runtime'
@@ -51,6 +53,64 @@ interface Dispatch {
   readonly executionId: string | undefined
 }
 
+interface SilentTurn {
+  /** Whether the model says something and calls a tool before it goes silent. */
+  readonly works: boolean
+  /** The execution had ended by itself when its stop arrives, and this is what its readers get:
+   *  its connections break, or they hang and only a new read is answered. */
+  readonly endedBefore?: 'breaks' | 'hangs'
+}
+
+/** One execution's session: its model goes silent, and it ends when Runtime asks it to stop. */
+function silentSession(turn: SilentTurn): (session: AgentSession) => Partial<AgentSession> {
+  let ended = false
+  let end = (): void => {}
+  const ending = new Promise<void>((resolve) => {
+    end = () => {
+      ended = true
+      resolve()
+    }
+  })
+  const never = new Promise<void>(() => {})
+  const part = (fields: object, delta?: string): AgentEnvironmentEvent => ({
+    type: 'message.part.updated',
+    data: { part: { id: 'part-1', ...fields }, ...(delta === undefined ? {} : { delta }) },
+  })
+  const tool = { type: 'tool', tool: 'bash', callID: 'call-1' }
+  return (session) => ({
+    status: async () => (!ended ? 'running' : turn.endedBefore ? 'completed' : 'cancelled'),
+    async *events(): AsyncIterable<AgentEnvironmentEvent> {
+      yield { type: 'execution.started', data: {} }
+      if (turn.works) {
+        yield part({ ...tool, state: { status: 'running', input: {} } })
+        yield part({ ...tool, state: { status: 'completed', input: {}, output: 'ok' } })
+        yield part({ id: 'part-2', type: 'text', text: 'Next I will' }, 'Next I will')
+      }
+      await (turn.endedBefore === 'hangs' ? never : ending)
+    },
+    async result() {
+      if (turn.endedBefore === 'hangs' && !ended) await never
+      await ending
+      if (turn.endedBefore === 'breaks') throw new Error('the result could not be read')
+      return {
+        ...(await session.result()),
+        ...(turn.endedBefore ? {} : { text: '', success: false, error: 'cancelled' }),
+        usage: { inputTokens: 0, outputTokens: 0 },
+      }
+    },
+    async cancelRun(request) {
+      end()
+      return {
+        operationId: request.operationId,
+        requestDigest: request.requestDigest,
+        run: request.run,
+        status: 'accepted',
+        effect: turn.endedBefore ? 'not_live' : 'cancelled',
+      }
+    },
+  })
+}
+
 /**
  * A retained provider whose Nth dispatch fails with `failure(N)` as the turn's outcome. A refused
  * turn reports no usage, the way a refusal before any model output does; a served turn reports
@@ -70,6 +130,8 @@ async function leafFixture(options: {
   readonly terminalStatus?: AgentSessionStatus
   /** Refused turns spend this much before their refusal. */
   readonly refusedUsage?: { readonly inputTokens: number; readonly outputTokens: number }
+  /** The turns whose model goes silent. */
+  readonly silent?: (dispatch: number) => SilentTurn | undefined
 }) {
   const root = await mkdtemp(join(tmpdir(), 'leaf-unavailable-'))
   roots.push(root)
@@ -79,6 +141,7 @@ async function leafFixture(options: {
   const dispatches: Dispatch[] = []
   const executors: ReturnType<ExecutorFactory<unknown>>[] = []
   const failedExecutions = new Map<string, string>()
+  const silentExecutions = new Map<string, (session: AgentSession) => Partial<AgentSession>>()
   let creates = 0
   const provider = (): AgentEnvironmentProvider => {
     const base = durableRetainedProvider(stateFile)
@@ -104,11 +167,16 @@ async function leafFixture(options: {
         const failure = options.failure(dispatches.length)
         if (failure !== undefined)
           failedExecutions.set(dispatched.controlRef!.executionId!, failure)
+        const silent = options.silent?.(dispatches.length)
+        if (silent !== undefined)
+          silentExecutions.set(dispatched.controlRef!.executionId!, silentSession(silent))
         return dispatched
       },
       session: (id, sessionOptions) => {
         const session = environment.session!(id, sessionOptions)
         const failure = failedExecutions.get(sessionOptions?.controlRef?.executionId ?? '')
+        const silent = silentExecutions.get(sessionOptions?.controlRef?.executionId ?? '')
+        if (silent !== undefined) return { ...session, ...silent(session) }
         return {
           ...session,
           ...(options.terminalStatus === undefined
@@ -941,6 +1009,79 @@ describe('a leaf whose model provider refuses its turn for capacity', () => {
     })
     expect(fixture.dispatches).toHaveLength(2)
     expect(await fixture.liveEnvironments()).toHaveLength(1)
+  })
+})
+
+describe('a leaf whose model goes silent', () => {
+  const settle = async (options: Parameters<typeof leafFixture>[0]) => {
+    const fixture = await leafFixture(options)
+    let settled = 'still waiting'
+    await withRuntimeLimits({ 'model-silence-seconds': 0.1 }, () =>
+      fixture.run(async (scope) => {
+        scope.spawn(fixture.worker(), 'task', {
+          key: 'work',
+          budget: { maxIterations: 1, maxTokens: 100 },
+        })
+        settled = await Promise.race([
+          scope.next().then((child) => child?.kind ?? 'none'),
+          new Promise<string>((resolve) => setTimeout(resolve, 5_000, 'still waiting')),
+        ])
+        return 'inspected'
+      }),
+    )
+    return { fixture, settled }
+  }
+  const working = { works: true }
+
+  it.each<[string, Parameters<typeof leafFixture>[0]]>([
+    [
+      'the turns before it worked, without reported use',
+      { failure: () => undefined, silent: (n) => (n <= 3 ? working : undefined) },
+    ],
+    [
+      'the turns before it were refused for capacity',
+      {
+        failure: (n) => (n <= 2 ? ROUTER_QUOTA : undefined),
+        silent: (n) => (n === 3 ? working : undefined),
+      },
+    ],
+  ])('continues after its third idle turn when %s', { timeout: 20_000 }, async (_why, turns) => {
+    const { fixture, settled } = await settle(turns)
+    expect(fixture.dispatches).toHaveLength(4)
+    expect(settled).toBe('done')
+  })
+
+  it('ends after three silent turns in a row that did nothing', { timeout: 20_000 }, async () => {
+    const { fixture, settled } = await settle({
+      failure: () => undefined,
+      // The first turn shows that this harness reports a call when it starts.
+      silent: (n) => ({ works: n === 1 }),
+    })
+    expect(fixture.dispatches).toHaveLength(3)
+    expect(settled).toBe('down')
+  })
+
+  it('never does the work of an execution again that had ended by itself', {
+    timeout: 20_000,
+  }, async () => {
+    const { fixture, settled } = await settle({
+      failure: () => undefined,
+      silent: (n) => (n === 1 ? { works: true, endedBefore: 'breaks' } : undefined),
+    })
+    // Nobody could read its result. It stays to be read; it is not a lost connection to retry.
+    expect(fixture.dispatches).toHaveLength(1)
+    expect(settled).not.toBe('done')
+  })
+
+  it('reads the result of an ended execution again when the first read hangs', {
+    timeout: 20_000,
+  }, async () => {
+    const { fixture, settled } = await settle({
+      failure: () => undefined,
+      silent: (n) => (n === 1 ? { works: true, endedBefore: 'hangs' } : undefined),
+    })
+    expect(settled).toBe('done')
+    expect(fixture.dispatches).toHaveLength(1)
   })
 })
 

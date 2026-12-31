@@ -509,14 +509,20 @@ function startedSpawnReport(
 // that, a driver reads "budget" and walks its request down until it gives up.
 function refusedSpawnReport(state: AdmissionState, res: Extract<SpawnResult, { ok: false }>) {
   const usdStop = state.opts.scope.budget?.usdStop
+  // Runtime reads a Bridge run (`cli`) only while its worker is live, so nobody can recover one that
+  // settled in doubt here. A prior process's worker is not in this view: a resume may recover it.
+  const lostBridgeRun =
+    res.priorId !== undefined &&
+    state.opts.scope.view.nodes.find((node) => node.id === res.priorId)?.runtime === 'cli'
   return {
     error: res.reason,
     ...(res.reason === 'budget-exhausted' && usdStop !== undefined ? { dollarLimit: usdStop } : {}),
     reason: spawnRefusalReason(res.reason, res.shortfalls, {
       usdUnbudgeted:
         "this run's root budget declares no maxUsd, so a child budget naming maxUsd can never be admitted at any amount — spawn with a budget that omits maxUsd",
-      inDoubt:
-        'this key has a prior worker recorded as started without a terminal receipt; no replacement was started because that remote worker may still be running — inspect or recover the exact prior execution before retrying',
+      inDoubt: lostBridgeRun
+        ? 'this key belongs to a CLI Bridge worker whose run may have finished unread; no replacement was started because its work may be done and paid for'
+        : 'this key has a prior worker recorded as started without a terminal receipt; no replacement was started because that remote worker may still be running — inspect or recover the exact prior execution before retrying',
       // Nothing is exhausted and nothing was cancelled: this run's driver already
       // finished and the supervisor is joining. A caller that reaches here is working
       // past the end of its own request; the honest report is that the stage never
@@ -535,7 +541,9 @@ function refusedSpawnReport(state: AdmissionState, res: Extract<SpawnResult, { o
         }
       : res.reason === 'in-doubt'
         ? {
-            hint: 'Do not retry this key. Use the recorded prior worker identity to inspect or recover that exact execution. A terminal receipt or explicit recovery is required before replacement work can start.',
+            hint: lostBridgeRun
+              ? 'Do not retry this key: nothing in this run can recover a CLI Bridge run. If you still need the work, spawn it under a new key. The old run may have finished and cost money, or still be running, so look for what it left before you pay for the work again.'
+              : 'Do not retry this key. Use the recorded prior worker identity to inspect or recover that exact execution. A terminal receipt or explicit recovery is required before replacement work can start.',
           }
         : {}),
     live: state.liveWorkerCount(),

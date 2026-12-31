@@ -8,6 +8,7 @@ import type { DriverAttemptStop } from './driver-attempt-evidence'
 import type { RootSteer } from './driver-control-acknowledgers'
 import { createInbox, INBOX_RECEIPT_KEY, type Inbox, type InboxReceipt } from './inbox'
 import { machineBoundDrives } from './machine-wait'
+import { createMessageRefusals, type MessageRefusals } from './parked-messages'
 import { isPeerMailEnvelope, PEER_MAIL_WIRE_KEY } from './peer-mail'
 import { reportScopeOwnerMachine } from './scope-owner-materialization'
 import { createProgressTracker, progressStop, type SettledLedger } from './stop-rules'
@@ -78,6 +79,8 @@ export interface ManagerActState {
   readonly stopController: AbortController
   readonly coordinationLifetime: ReturnType<typeof linkAbort>
   harnessInvocationActive: boolean
+  /** Why running executions refused the lead messages that still wait. */
+  readonly refusals: MessageRefusals
   /** The stop this root pauses on between drives; a drive's start clears it. */
   pausedOn: DriverAttemptStop | undefined
   progressStopReason: string | undefined
@@ -122,6 +125,7 @@ export async function openManagerSession(
     stopController: new AbortController(),
     coordinationLifetime: linkAbort(scope.signal),
     harnessInvocationActive: false,
+    refusals: createMessageRefusals(),
     pausedOn: undefined,
     progressStopReason: undefined,
     ledger: undefined,
@@ -278,7 +282,7 @@ function managerInboxRoute(
   const { nextTurnInbox } = state
   const withNextTurnFallback = (message: unknown): unknown => {
     if (message === null || typeof message !== 'object') return message
-    const original = (message as Record<string, unknown>)[INBOX_RECEIPT_KEY]
+    const { [INBOX_RECEIPT_KEY]: original, messageId } = message as Record<string, unknown>
     return {
       ...message,
       [INBOX_RECEIPT_KEY]: (receipt: InboxReceipt) => {
@@ -286,6 +290,12 @@ function managerInboxRoute(
           receipt.status === 'failed' &&
           ((receipt.cause === 'unavailable' && controls.receiveLeadMessage(message)) ||
             (receipt.cause === 'closed' && nextTurnInbox.deliver(message)))
+        if (
+          receipt.status === 'failed' &&
+          receipt.cause === 'unavailable' &&
+          typeof messageId === 'string'
+        )
+          state.refusals.refused(messageId, receipt.reason)
         if (!queued && typeof original === 'function') original(receipt)
       },
     }
@@ -329,6 +339,12 @@ export function observeManagerControls(
       ? {}
       : {
           deliverRoot: (message: RootSteer) => live.inbox?.(message) ?? false,
+          rootRefusal: (messageId: string) => {
+            const { harnessInvocationActive, refusals } = session.state
+            if (!harnessInvocationActive) return undefined
+            if (config.deliver === undefined) return 'this harness takes no message inside a turn'
+            return refusals.reason(messageId) ?? 'it takes no message yet'
+          },
           rootPause: () => {
             const stop = session.state.pausedOn
             if (stop === undefined) return undefined

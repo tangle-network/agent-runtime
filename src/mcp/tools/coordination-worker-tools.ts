@@ -60,7 +60,7 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'reserves only the channels capped by the pool. workerSlots sets concurrency. A funded ' +
       'worker waits with `status: "queued"` when every slot is busy and starts when one frees. ' +
       'A worker held at admission carries `gate` (`slot`, `budget` or `seat`) and, for a model ' +
-      "seat, the `resumeAt` that seat reopens; when that falls after the worker's own deadline the " +
+      'seat, the `resumeAt` that seat reopens; when that falls after `stopAt`, its last time, the ' +
       'result says `willRunInThisRun: false`, so cancel_worker it or do the work yourself. ' +
       'A new worker whose budget cannot fit is refused immediately. Wait for settlements or ' +
       'request a smaller allocation before trying again. End your turn to be woken with results. ' +
@@ -74,7 +74,8 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'key when the executor provably died with the process (an inline worker — the same ' +
       '`resumed: "retried"`, naming the interruption). A key with no terminal receipt whose ' +
       'execution may still exist elsewhere (sandbox, CLI bridge, router) is refused ' +
-      '(`error: "in-doubt"`) until its exact prior execution is recovered; the first spawn of a ' +
+      '(`error: "in-doubt"`) until its exact prior execution is recovered, and the refusal says ' +
+      'what to do when nobody can recover it; the first spawn of a ' +
       'recovered key returns that worker (`resumed: "recovered"`), any other spawn of a key still ' +
       'running is refused (`error: "duplicate-key"`). ' +
       'Returns `freeSlots`: how many MORE workers start at once (`null` = no slot bound), and ' +
@@ -363,7 +364,7 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       '`progress.team` counts the agents below it (working, queued, done, down) and its idle ' +
       'clock reads the newest activity anywhere in that team, so a lead whose workers are busy ' +
       'is not stalled. A queued worker says WHY it waits: `gate` (`slot`, `budget` or `seat`) and, ' +
-      "for a model seat, `resumeAt`. When `resumeAt` falls after the worker's own deadline it " +
+      'for a model seat, `resumeAt`. When `resumeAt` falls after `stopAt`, its last time, it ' +
       'reports `willRunInThisRun: false` — it will not act in this run, so cancel_worker it or do ' +
       'the work yourself. A worker with `waitingForMachine` has no machine and does no work until it gets one: ' +
       'it says since when, how often the provider refused one, why, and when it asks again. You may ' +

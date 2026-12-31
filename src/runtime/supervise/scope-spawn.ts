@@ -84,7 +84,12 @@ interface ScopeSpawnerDeps {
 
 type SpawnResult<C> =
   | { ok: true; handle: Handle<C>; prior?: SpawnPrior<C> }
-  | { ok: false; reason: SpawnRejection; shortfalls?: readonly ReservationShortfall[] }
+  | {
+      ok: false
+      reason: SpawnRejection
+      shortfalls?: readonly ReservationShortfall[]
+      priorId?: NodeId
+    }
 
 /** The agent a spawn runs, prepared far enough to compare its identity with the journal. */
 interface PreparedAgent<C> {
@@ -198,7 +203,7 @@ class ScopeSpawner<Out> {
     const existing = this.keys.get(opts.key)
     if (existing?.state === 'in-doubt' && recovery?.spawned.id !== existing.id) {
       // No terminal receipt does not prove the remote execution stopped: no replacement beside it.
-      return { ok: false, reason: 'in-doubt' }
+      return { ok: false, reason: 'in-doubt', priorId: existing.id }
     }
     if (existing === undefined) return {}
     const prepared = prepareOnce(request)
@@ -666,6 +671,9 @@ class ScopeSpawner<Out> {
     const { args, now } = this.deps
     const rootDeadline = args.rootDeadlineAtMs ?? args.pool.readout().deadlineMs
     const timeBox = !(rootDeadline > 0 && deadlineAtMs >= rootDeadline)
+    // A child that is told at its time box goes on after it while it progresses.
+    const goesOn = timeBox && args.deadlineCheckIn !== false
+    child.admission.stopAtMs = goesOn ? rootDeadline || undefined : deadlineAtMs
     let clearCheckIn: (() => void) | undefined
     const remainingMs = Math.max(0, deadlineAtMs - now())
     // A tool-free leaf hands in by finishing its answer. A reminder on a retained

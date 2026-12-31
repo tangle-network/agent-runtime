@@ -2,7 +2,7 @@
  * agent-runtime#3215: a worker held at the seat gate showed its manager as an ordinary `queued`
  * worker, so the manager steered a worker that could not act in the run. The journal fold must keep
  * the gate and its `resumeAt` (even across the `reconciled` floor the seat pause writes), and the
- * observation must say the worker will not run when the seat reopens after its own deadline.
+ * observation must say the worker will not run when the seat reopens after Runtime stops it.
  */
 import { describe, expect, it } from 'vitest'
 import { materializeTreeView } from '../../src/durable/spawn-journal/tree-view'
@@ -112,12 +112,12 @@ describe('a worker held at the seat gate', () => {
     expect(admissionWaitReport(node ?? {})).toEqual({})
   })
 
-  it('says the worker will not run when the seat reopens after its deadline', () => {
+  it('says the worker will not run when the seat reopens after it is stopped', () => {
     expect(
       admissionWaitReport({
         gate: 'seat',
         resumeAt: '2026-12-16T20:00:00Z',
-        deadlineAt: Date.parse('2026-12-15T06:12:40Z'),
+        stopAt: Date.parse('2026-12-15T06:12:40Z'),
       }),
     ).toMatchObject({
       gate: 'seat',
@@ -127,12 +127,13 @@ describe('a worker held at the seat gate', () => {
     })
   })
 
-  it('says the worker will run when the seat reopens before its deadline', () => {
+  it('says the worker will run when the seat reopens before it is stopped', () => {
     expect(
       admissionWaitReport({
         gate: 'seat',
         resumeAt: '2026-12-15T06:00:00Z',
-        deadlineAt: Date.parse('2026-12-15T06:12:40Z'),
+        deadlineAt: Date.parse('2026-12-15T05:00:00Z'),
+        stopAt: Date.parse('2026-12-15T06:12:40Z'),
       }),
     ).toMatchObject({ gate: 'seat', willRunInThisRun: true })
   })

@@ -178,6 +178,9 @@ export interface ChildAdmission {
   reservation?: Budget
   grantedAtMs?: number
   deadlineAtMs?: number
+  /** When Runtime stops this child for time, whatever it does: the run's deadline, or its own time
+   *  box when check-ins are off. Absent when nothing does. */
+  stopAtMs?: number
   /** The admission gate this child currently waits on; absent once admitted. Mirrored onto the
    *  live tree so a manager can see WHY a queued worker has not started. */
   gate?: 'budget' | 'slot' | 'seat'

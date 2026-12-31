@@ -1,6 +1,7 @@
 import type { Settled } from '../../runtime'
 import { createEventBus, type EventBus } from '../../runtime/supervise/event-bus'
 import type { InboxReceipt } from '../../runtime/supervise/inbox'
+import type { ParkedMessage } from '../../runtime/supervise/parked-messages'
 import { createPeerMailbox, type PeerMailbox } from '../../runtime/supervise/peer-mail'
 import { bindScopeParkingDrain } from '../../runtime/supervise/run-parking'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
@@ -65,6 +66,8 @@ export function createCoordinationToolsForManager(
   ): Promise<Array<{ id: string; text: string }>>
   offerManagerInput(id: string, executionId: string): boolean
   attachLeadMessages(append: (text: string) => void): ((written: boolean) => void) | undefined
+  /** The lead messages no reader holds, leased until each is answered or released. */
+  leaseLeadMessages(): ReadonlyArray<ParkedMessage>
 } {
   // The one child→parent pipe. Keep the event-first callback and also pass its exact stamp, so a
   // durable subscriber retains causal sequence, original timestamp, and priority.
@@ -134,6 +137,23 @@ export function createCoordinationToolsForManager(
       const delivery = { record, attempt: state.driverAttempt, acknowledged: false }
       state.deliveries.push(delivery)
       answerLeadReceipt({ opts, state, leadReceipts }, delivery, stage, inputExecutionId)
+    },
+    answerSteer: (seq, receipt) => {
+      const record = bus.take?.(seq)
+      if (record === undefined) return
+      // A failed receipt proves no delivery, so this turn's log does not claim one.
+      if (receipt.status !== 'failed')
+        state.deliveries.push({ record, attempt: state.driverAttempt, acknowledged: false })
+      const { event } = record
+      const messageId = event.type === 'lead-message' ? event.message.messageId : undefined
+      if (messageId === undefined) return
+      const sender = leadReceipts.get(messageId)
+      leadReceipts.delete(messageId)
+      try {
+        sender?.(receipt)
+      } catch {
+        // A sender's receipt handler cannot change what this manager processed.
+      }
     },
   })
   const ackEnv: AcknowledgementEnv = { opts, bus, state, leadReceipts }
@@ -257,6 +277,7 @@ export function createCoordinationToolsForManager(
     },
     offerManagerInput: journal.offerManagerInput,
     attachLeadMessages: journal.attachLeadMessages,
+    leaseLeadMessages: journal.leaseLeadMessages,
   }
 }
 
