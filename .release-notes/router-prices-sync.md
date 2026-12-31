@@ -1,3 +1,3 @@
 type: patch
 ---
-Model prices from the Router catalog at efd489cfab (committed 2026-12-31): 152 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+Model prices from the Router catalog at e3aa1aa774 (committed 2027-01-01): 152 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
