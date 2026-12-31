@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { NATIVE_STOP_UNCONFIRMED } from '../runtime/environment-close-answer'
 import type { SupervisedResult } from '../runtime/supervise/types'
 import {
   acquireRunDirectoryLock,
@@ -11,7 +12,8 @@ import { readSettleRecord } from './settle-record'
 /**
  * Read each unconfirmed environment of a settled run by the provider's own id, delete only
  * the ones the provider still holds, and report which were already gone, which this call
- * deleted, and which could not be decided. A kept environment is never read or deleted.
+ * deleted, and which could not be decided. A kept environment is never read or deleted. One that
+ * was closed without proof that its agent stopped is not proven gone by being absent.
  * The port reads and deletes one id at a time; a fleet listing cannot hide a named worker.
  */
 
@@ -35,7 +37,8 @@ export type EnvironmentDeletion =
 
 /**
  * The caller's provider adapter. `read` and `delete` take the provider's own id.
- * A delete that finds the environment already gone reports `absent`.
+ * A delete that finds the environment already gone reports `absent`, and one after which an agent
+ * may still be running reports `unknown`.
  */
 export interface UnconfirmedEnvironmentPort {
   read(target: EnvironmentTarget): Promise<EnvironmentPresence>
@@ -143,6 +146,7 @@ async function oneNode(
     id?: unknown
     environments?: unknown
     kept?: unknown
+    stopUnproven?: unknown
   }
   const nodeId = typeof record.id === 'string' && record.id.length > 0 ? record.id : undefined
   const environments = Array.isArray(record.environments) ? record.environments : []
@@ -169,7 +173,12 @@ async function oneNode(
   for (const target of sweepable) {
     const outcome = await decisionFor(port, decided, target)
     const row = { ...(nodeId === undefined ? {} : { nodeId }), ...target }
-    if (outcome.kind === 'confirmed') confirmed.push(row)
+    if (outcome.kind === 'confirmed' && record.stopUnproven === true)
+      unknown.push({
+        ...row,
+        detail: `the environment is not found, and nothing proves that its agent stopped; ${NATIVE_STOP_UNCONFIRMED}`,
+      })
+    else if (outcome.kind === 'confirmed') confirmed.push(row)
     else if (outcome.kind === 'deleted') deleted.push(row)
     else unknown.push({ ...row, detail: outcome.detail })
   }
@@ -225,7 +234,8 @@ async function decide(
       }
     }
     const removed = await port.delete(target)
-    if (removed?.state === 'deleted' || removed?.state === 'absent') return { kind: 'deleted' }
+    if (removed?.state === 'absent') return { kind: 'confirmed' }
+    if (removed?.state === 'deleted') return { kind: 'deleted' }
     return {
       kind: 'unknown',
       detail: detailOf(removed?.state === 'unknown' ? removed.detail : undefined),

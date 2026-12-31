@@ -133,9 +133,15 @@ export function unprovenStops(forest: SpawnForest): UnprovenStop[] {
       event.kind === 'environment-teardown' && event.stopUnproven === true ? [keyOf(event)] : [],
     ),
   )
-  // A nested node's closes are in the tree of its manager, its confirmation in the root's.
+  // A nested node's closes are in the tree of its manager, its confirmation in the root's. Only the
+  // clock orders two trees. Inside one the records do: a later process may have an earlier clock.
+  const latest = new Map<NodeId, number>()
   const events = forest.events
-    .map(({ event, treeRoot }) => ({ event, treeRoot, at: Date.parse(event.at) }))
+    .map(({ event, treeRoot }) => {
+      const at = Math.max(latest.get(treeRoot) ?? 0, Date.parse(event.at))
+      latest.set(treeRoot, at)
+      return { event, treeRoot, at }
+    })
     .sort((a, b) => a.at - b.at)
   for (const { event, treeRoot, at } of events) {
     if (event.kind === 'teardown-confirmed')

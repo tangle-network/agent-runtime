@@ -300,8 +300,16 @@ async function retireCheckpointed(
     try {
       assertProvenClose(name, answer)
     } catch (error) {
-      // The next process finds no environment here, and must not read that as gone.
-      await teardown({ destroyed: false, detail: errMessage(error), stopUnproven: true })
+      // The next process finds no environment here, and must not read that as gone. One record says
+      // so, however often a provider that builds the environment again answers the same.
+      const recorded = owned.some(
+        (event) =>
+          event.kind === 'environment-teardown' &&
+          event.stopUnproven === true &&
+          event.environmentId === environmentId,
+      )
+      if (!recorded)
+        await teardown({ destroyed: false, detail: errMessage(error), stopUnproven: true })
       throw error
     }
   }

@@ -266,6 +266,7 @@ describe('reconcileUnconfirmedTeardowns', () => {
       tree: { root: 'root' },
       teardownUnconfirmed: [
         node('gone', [target('env-gone')]),
+        { ...node('unproven', [target('env-unproven')]), stopUnproven: true },
         node('live', [target('env-live')]),
         node('same', [target('env-live')]),
         node('unread', [target('env-unread')]),
@@ -297,12 +298,24 @@ describe('reconcileUnconfirmedTeardowns', () => {
       { nodeId: 'same', ...target('env-live') },
     ])
     expect(first.unknown).toEqual([
+      {
+        nodeId: 'unproven',
+        ...target('env-unproven'),
+        detail: expect.stringMatching(/not found.*it may still be running/),
+      },
       { nodeId: 'unread', ...target('env-unread'), detail: 'timeout' },
       { nodeId: 'stuck', ...target('env-stuck'), detail: 'delete answered 409' },
       { nodeId: 'throws', ...target('env-throws'), detail: 'socket reset' },
       { nodeId: 'intent', detail: 'no environment id' },
     ])
-    expect(port.reads).toEqual(['env-gone', 'env-live', 'env-unread', 'env-stuck', 'env-throws'])
+    expect(port.reads).toEqual([
+      'env-gone',
+      'env-unproven',
+      'env-live',
+      'env-unread',
+      'env-stuck',
+      'env-throws',
+    ])
     expect(port.deletes).toEqual(['env-live', 'env-stuck'])
     expect(port.held.has('env-kept')).toBe(true)
     expect(port.held.has('env-both')).toBe(true)

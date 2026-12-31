@@ -96,6 +96,7 @@ async function service() {
     resultLost: false,
     /** It has no retained control: Runtime only streams a turn and journals no admission. */
     streams: false,
+    creates: 0,
     closes: [] as string[],
   }
   const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
@@ -126,7 +127,11 @@ async function service() {
     ...base,
     capabilities: async () =>
       state.streams ? ({} as AgentEnvironmentCapabilities) : await base.capabilities(),
-    create: async (input) => wrap(await base.create(input)),
+    create: async (input) => {
+      // Runtime gives a streamed turn's create no key.
+      const idempotencyKey = input.idempotencyKey ?? `streamed-${++state.creates}`
+      return wrap(await base.create({ ...input, idempotencyKey }))
+    },
     get: async (id) => {
       const environment = await base.get!(id)
       if (environment) return wrap(environment)
@@ -197,13 +202,15 @@ describe('an environment closed without proof that its agent stopped, after a re
     ])
     expect(waited.teardownUnconfirmed).toContainEqual(expect.objectContaining(left))
 
-    // The provider builds the environment again and now has proof.
+    // The provider builds the environment again and now has proof. This process has an earlier
+    // clock.
     const third = await startProcess(directory)
     state.rebuilds = true
     state.answer = STOPPED
     const freed = await third.supervisor.run(rootOf(third, 'third'), 'task', {
       ...RUN,
       ...third.context,
+      now: () => Date.now() - 3_600_000,
       environmentPlaces: third.createEnvironmentPlaces(1),
     })
     expect(freed).toMatchObject({ kind: 'winner', out: 'done' })
@@ -214,6 +221,17 @@ describe('an environment closed without proof that its agent stopped, after a re
     expect(freed.teardownUnconfirmed ?? []).not.toContainEqual(
       expect.objectContaining({ label: 'first' }),
     )
+
+    // The proof came after the unproven close, whatever the clocks say.
+    state.rebuilds = false
+    const fourth = await startProcess(directory)
+    const last = await fourth.supervisor.run(rootOf(fourth, 'fourth'), 'task', {
+      ...RUN,
+      ...fourth.context,
+      signal: AbortSignal.timeout(20_000),
+      environmentPlaces: fourth.createEnvironmentPlaces(1),
+    })
+    expect(last).toMatchObject({ kind: 'winner', out: 'done' })
   }, 60_000)
 
   it('leaves a streamed worker its result, and its place until a close has proof', async () => {
