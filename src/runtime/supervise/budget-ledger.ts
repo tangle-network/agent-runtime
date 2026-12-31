@@ -187,6 +187,10 @@ const inDollars = (usd: number): string => `$${Number(usd.toPrecision(6))}`
 /** What a limit counts for `spend` beyond its exact prices. */
 export const highestPricedUsd = (spend: Spend): number => budgetUsd(spend) - listedUsd(spend)
 
+/** What to set instead of a dollar limit whose work reports no cost. */
+export const UNPRICED_WAY_OUT =
+  'without `maxUsd`, with `maxIterations` or `deadlineMs`, or `maxTokens` where the workers report tokens'
+
 /**
  * The one dollar rule: why nothing below a limit may start paid work any more. The limit is this
  * pool's own or any above it, closed once its dollars are used up or can't be known. Work that is
@@ -204,7 +208,7 @@ export function ledgerDollarStop(
     const highest = pool.highestUsd + pool.activeHighestUsd
     const part = `, ${inDollars(highest)} of it the highest price of turns without an exact one`
     const why = unknown
-      ? 'work under it has no known dollar cost'
+      ? `work under it has no known dollar cost, so the limit cannot be kept. To go on, run again ${UNPRICED_WAY_OUT}`
       : `${inDollars(used)} is spent${highest > 0 ? part : ''}`
     return { reason: `${whose} dollar limit of $${pool.maxUsd} is closed: ${why}`, unknown }
   }

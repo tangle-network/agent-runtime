@@ -686,7 +686,7 @@ describe('pursuit projection usage and totals', () => {
         const shortfalls = [{ channel: 'usd', free: 0 }]
         const refused = { ok: false, reason: 'budget-exhausted', shortfalls }
         expect(late).toMatchObject([refused, refused])
-        expect(stop).toBe(`the run's dollar limit of $20 is closed: ${why}`)
+        expect(stop).toContain(`the run's dollar limit of $20 is closed: ${why}`)
       } finally {
         release()
         server.close()
@@ -801,7 +801,7 @@ describe('pursuit projection usage and totals', () => {
       )
       expect(known).toEqual(row.known)
       expect(replies).toBe(row.bills.length)
-      expect(stop).toBe(
+      expect(stop).toContain(
         "the run's dollar limit of $10 is closed: work under it has no known dollar cost",
       )
       expect(result.spentTotal).toMatchObject({ usd: row.usd, usdKnown: false })

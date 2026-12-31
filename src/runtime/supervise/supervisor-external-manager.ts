@@ -2,6 +2,7 @@ import { ValidationError } from '../../errors'
 import { acceptedSubmission } from '../../mcp/tools/coordination-manager-state'
 import { errorMessage } from '../util'
 import type { CoordinationMcpHandle } from './coordination-mcp'
+import { noFurtherTurn } from './driver-budget-guards'
 import { settledResult } from './finalizer'
 import { attestRuntimeOwnedScopeOwner, runtimeOwnedScopeOwnerRuntime } from './materialization'
 import { providerVisibleProfile } from './provider-visible-profile'
@@ -175,9 +176,9 @@ async function actExternalManager(
 }
 
 function unacceptedEnd(scope: Scope<unknown>): Error {
-  const { usdStop } = scope.budget
-  const limit = usdStop === undefined ? '' : ` It could start no further turn: ${usdStop}.`
-  return new Error(`The worker ended without an accepted result for its assignment.${limit}`)
+  return new Error(
+    `The worker ended without an accepted result for its assignment.${noFurtherTurn(scope)}`,
+  )
 }
 
 /** Return the manager's output in eligibility order, closing its analysis with it. */

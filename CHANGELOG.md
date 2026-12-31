@@ -40,6 +40,8 @@ A worker's round that fails after its prompt was sent no longer reads as a known
 
 A run with a dollar limit now tells its manager, in the budget argument of `spawn_worker`, that the limit closes for good once a worker finishes whose cost nobody reported. When it has closed that way, the refusal says to run again without `maxUsd`, with `maxIterations` or `deadlineMs`, or with `maxTokens` where the workers report tokens. Before, it asked for a larger limit, which closes the same way.
 
+A run whose dollar limit was closed when it ended now says so in `dollarLimit` on its result, and so in `result.json`: which limit, why, and what to set instead when nobody reported a cost. Before, a lead that got no further turn ended without a word about it, as `budget-exhausted` or as a winner with the work of one worker.
+
 ## 17.0.2
 
 Runtime installs beside `@tangle-network/agent-eval` 4 as well as 2 and 3. Nothing Runtime uses changed in 4.0.0. `@tangle-network/agent-bench` stays on 3, because its stored results were measured there.

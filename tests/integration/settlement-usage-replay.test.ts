@@ -419,7 +419,7 @@ it.each([
     )
     expect(next?.ok, 'the next hire of the lead').toBe(row.stop === undefined)
     if (row.stop === undefined) expect(stop).toBeUndefined()
-    else expect(stop).toBe(`the run's dollar limit of $${row.maxUsd} is closed: ${row.stop}`)
+    else expect(stop).toContain(`the run's dollar limit of $${row.maxUsd} is closed: ${row.stop}`)
     expect(left).toBeCloseTo(row.counted === undefined ? 0 : row.maxUsd - row.counted, 8)
     // The highest price is no cost: the report keeps the receipts as they arrived.
     expect(result).toMatchObject({ kind: 'winner', out: 'the answer', spentTotal: { usd: 0 } })

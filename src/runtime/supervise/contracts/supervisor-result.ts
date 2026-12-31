@@ -90,6 +90,9 @@ export type SupervisedResult<Out> =
       verdict?: DefaultVerdict
       tree: TreeView
       spentTotal: Spend
+      /** The dollar limit that was closed when the run ended, and why. No further turn or worker
+       *  could start, so the lead's answer may be missing. */
+      readonly dollarLimit?: string
       readonly usage?: SettledUsage
       readonly rootProviderModel?: RootProviderModelEvidence
       readonly rootStream?: RootStreamReceipt
@@ -109,6 +112,7 @@ export type SupervisedResult<Out> =
       tree: TreeView
       downCount: number
       spentTotal: Spend
+      readonly dollarLimit?: string
       readonly usage?: SettledUsage
       readonly rootProviderModel?: RootProviderModelEvidence
       readonly rootStream?: RootStreamReceipt
@@ -152,6 +156,7 @@ export type SupervisedResult<Out> =
       tree: TreeView
       downCount: number
       spentTotal: Spend
+      readonly dollarLimit?: string
       readonly usage?: SettledUsage
       readonly rootProviderModel?: RootProviderModelEvidence
       readonly rootStream?: RootStreamReceipt
