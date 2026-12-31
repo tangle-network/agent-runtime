@@ -133,9 +133,12 @@ export type SpawnEvent =
       taskRef: string
       /** Supervisor operations carried by this exact task. Older input records carry none. */
       leadMessageIds?: readonly string[]
-      /** Exact model selection this native session inherited at an independent turn boundary. */
+      /** The model choice this turn runs on: one staged for it, else the last one its predecessor
+       *  accepted mid-turn (that receipt's boundary is `next_model_request`), else the one its
+       *  predecessor ran on. */
       modelSelection?: AgentRunModelChangeCapability['selection']
-      /** Immediate supervised predecessor this turn is authorized to continue. */
+      /** Immediate supervised predecessor the provider verifies before this turn. A choice carried
+       *  past a turn that left no native session identity names none. */
       previousRun?: AgentExactRunControlRef
       /** @internal Whether this owner must preserve an unreceipted provider workspace on resume. */
       workspaceRetention?: boolean
@@ -155,6 +158,9 @@ export type SpawnEvent =
       kind: 'execution-result'
       id: NodeId
       traceRoot?: TraceRootReceipt
+      /** Each model this turn's harness accepted for its next request, in order, with the provider's
+       *  receipt. `providerModel` evidence, never this record, says which model answered. */
+      modelChanges?: readonly NonNullable<AgentRunModelChangeCapability['selection']>[]
       seq: number
       at: string
     } & Omit<ExecutorResult<unknown>, 'out' | 'teardown'>)
@@ -525,6 +531,10 @@ export type SpawnEvent =
       environmentId: string
       destroyed: boolean
       detail?: string
+      /** The model an operator had staged in this environment's session for the next turn. Runtime
+       *  journals it on a `destroyed: false` receipt before it asks for the delete, so that a lost
+       *  answer or process does not lose the choice. The last one seals the manager's next input. */
+      modelSelection?: AgentRunModelChangeCapability['selection']
       /** Present when the environment was held after a budget stop: why the hold ended. */
       heldRelease?: HeldRelease
       /** Runtime stopped continuing in this environment without destroying it, outside any

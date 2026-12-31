@@ -3,7 +3,11 @@ import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/e
 import type { RuntimeHooks } from '../../runtime-hooks'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
-import type { RetainedExecutorContext, RetainedWorkspaceRestore } from './retained-executor'
+import type {
+  AcceptedModelChange,
+  RetainedExecutorContext,
+  RetainedWorkspaceRestore,
+} from './retained-executor'
 import type {
   NodeExecutionIdentity,
   NodeId,
@@ -29,6 +33,8 @@ export interface OwnerState {
   readonly args: OwnerRegistration
   modelSelection?: RetainedExecutorContext['modelSelection']
   previousRun?: RetainedExecutorContext['previousRun']
+  /** What the current invocation's harness accepted for its next request, in order. */
+  readonly modelChanges: AcceptedModelChange[]
   inputSequence?: number
   /** No later read returns the committed result; the next prepare starts a new invocation. */
   acceptedConsumed?: boolean

@@ -58,6 +58,12 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
   const state: OwnerState = {
     args,
     admissions,
+    // Events before the recorded read position are not read again, so their changes come with it.
+    modelChanges: admissions.some(
+      (row) => row.phase === 'dispatched' && row.controlRef.executionId === observed?.executionId,
+    )
+      ? [...(observed?.modelChanges ?? [])]
+      : [],
     nextSequence: () => {
       state.journaledAt = Date.now()
       return ++sequence
@@ -87,6 +93,9 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
       get modelSelection() {
         return state.modelSelection
       },
+      get modelChanges() {
+        return state.modelChanges
+      },
       get priorSession() {
         return state.priorSession
       },
@@ -115,7 +124,9 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
         })
       },
       get observed() {
-        return observed
+        return observed === undefined || state.modelChanges.length === 0
+          ? observed
+          : { ...observed, modelChanges: [...state.modelChanges] }
       },
       onObserved: (position) => {
         observed = position
@@ -192,6 +203,7 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
           ...(result.verdict ? { verdict: result.verdict } : {}),
           ...(result.outcome ? { outcome: result.outcome } : {}),
           ...(result.outputFormat === undefined ? {} : { outputFormat: result.outputFormat }),
+          ...(state.modelChanges.length ? { modelChanges: [...state.modelChanges] } : {}),
           seq: ++sequence,
           at: new Date(args.now()).toISOString(),
         }
@@ -618,6 +630,7 @@ export async function prepareScopeRetainedOwnerTask(
     at: new Date(args.now()).toISOString(),
   })
   state.taskRef = taskRef
+  state.modelChanges.length = 0
   state.modelSelection = continuation?.modelSelection
   state.previousRun = continuation?.previousRun
   state.leadMessageIds = messages.map((message) => message.id)

@@ -54,6 +54,14 @@ const outageSince: Partial<Record<CapacityPhase, number>> = {}
 const probedKeys = new Set<string>()
 let observationStreamed = false
 let rootReadOutage = false
+/** The computer is suspended: a session read answers 503 until something wakes it. */
+let suspended = false
+/** The capability request fails, so the provider cannot say what this deployment supports. */
+let discoveryUnavailable = false
+/** A turn that names a predecessor gets no answer and is not admitted. */
+let holdSuccessor = false
+/** The settled turn reported no native session id, so no successor can name it. */
+let nativeSessionUnreported = false
 let rootStartup:
   | {
       seatGranted: boolean
@@ -63,6 +71,8 @@ let rootStartup:
   | undefined
 const ledger = join(directory, 'service-ledger.jsonl')
 const stopping = new AbortController()
+/** The scenarios whose service takes a model for the next turn, and fences that turn's predecessor. */
+const selectsNextTurn = scenario === 'model-selection' || scenario.includes('-transport-')
 const staged = new Map<string, NonNullable<AgentRunModelChangeCapability['selection']>>()
 
 let releaseSteeredRun!: () => void
@@ -610,10 +620,14 @@ async function runtime(
     return json(response, 503, { error: { message: 'fixture does not measure compute resources' } })
   }
   if (path === '/capabilities') {
+    if (discoveryUnavailable) {
+      note('capabilities-refused', { environmentId })
+      return jsonError(response, 503, { message: 'capabilities are unavailable' })
+    }
     if (scenario.startsWith('dispatch-')) note('required-capture-capabilities', { environmentId })
     return json(response, 200, {
       ...runtimeCapabilities,
-      ...(scenario === 'model-selection' && {
+      ...(selectsNextTurn && {
         dispatch: { ...runtimeCapabilities.dispatch, previousRun: true },
       }),
       ...(scenario.startsWith('dispatch-')
@@ -694,6 +708,17 @@ async function runtime(
     note('stream-http-request', { environmentId, executionId, input, bodyDigest: digest(input) })
     const existing = state.runs.find((candidate) => candidate.executionId === executionId)
     if (input.previousRun !== undefined && !existing) {
+      if (holdSuccessor) {
+        note('successor-held', { environmentId, executionId })
+        holds.add(response)
+        response.once('close', () => holds.delete(response))
+        return
+      }
+      if (nativeSessionUnreported)
+        return jsonError(response, 409, {
+          code: 'NATIVE_PREDECESSOR_UNVERIFIED',
+          message: 'Previous execution has no retained native session identity',
+        })
       const previous = state.runs
         .filter(
           (entry) => entry.environmentId === environmentId && entry.sessionId === input.sessionId,
@@ -782,6 +807,7 @@ async function runtime(
       ...(typeof input.turnId === 'string' ? { turnId: input.turnId } : {}),
     }
     state.runs.push(run)
+    suspended = false
     if (
       scenario.startsWith('create-') ||
       scenario === 'accepted' ||
@@ -853,12 +879,18 @@ async function runtime(
     )
       return jsonError(response, 409, { message: 'steer does not match the active execution' })
     // The Sidecar acknowledges that the exact execution has stopped instead of failing the request.
-    const status = current.status === 'running' ? 'queued' : 'not_live'
+    // A model for the next turn is also taken between turns, while the session still has this run.
+    const boundary =
+      'modelChange' in instruction ? instruction.modelChange.boundary : 'next_model_request'
+    const latest = state.runs.filter((run) => run.sessionId === sessionId).at(-1) === current
+    const status =
+      current.status === 'running' || (boundary === 'next_turn' && latest) ? 'queued' : 'not_live'
     if ('modelChange' in instruction) {
-      const live = scenario === 'overlapping-model-selection'
+      const live = boundary === 'next_model_request'
       if (
-        (!live && scenario !== 'model-selection') ||
-        instruction.modelChange.boundary !== (live ? 'next_model_request' : 'next_turn')
+        live
+          ? scenario !== 'overlapping-model-selection' && scenario !== 'model-selection'
+          : !selectsNextTurn
       )
         throw new Error('unexpected model selection for this service')
       const acknowledgement = {
@@ -950,16 +982,27 @@ async function runtime(
       return
     }
     if (rootReadUnavailable(run, response)) return
+    if (sessionMatch && suspended) {
+      note('suspended-session-read', { environmentId, executionId: run.executionId })
+      return jsonError(response, 503, {
+        code: 'project_suspended',
+        message: 'Sandbox is suspended',
+      })
+    }
     if (sessionMatch) {
       return json(response, 200, {
         id: run.sessionId,
         status: run.status,
         activeExecutionId: run.executionId,
         latestExecutionId: run.executionId,
-        ...((scenario === 'model-selection' || scenario === 'overlapping-model-selection') && {
+        ...((selectsNextTurn || scenario === 'overlapping-model-selection') && {
           modelChange: {
             run: run.runControlRef,
-            boundary: scenario === 'model-selection' ? 'next_turn' : 'next_model_request',
+            boundary: nativeSessionUnreported
+              ? 'unsupported'
+              : selectsNextTurn
+                ? 'next_turn'
+                : 'next_model_request',
             selection: staged.get(run.executionId),
           },
         }),
@@ -1052,6 +1095,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (control.releasePlacement === true) rootStartup?.placement.resolve()
     if (control.grantSeat === true && rootStartup) rootStartup.seatGranted = true
     if (typeof control.rootReadOutage === 'boolean') rootReadOutage = control.rootReadOutage
+    if (typeof control.suspended === 'boolean') suspended = control.suspended
+    if (typeof control.discoveryUnavailable === 'boolean')
+      discoveryUnavailable = control.discoveryUnavailable
+    if (typeof control.holdSuccessor === 'boolean') holdSuccessor = control.holdSuccessor
+    if (control.nativeSessionUnreported === true) nativeSessionUnreported = true
     if (typeof control.nativeExactResultObserved === 'string') {
       const result = observedResults.get(control.nativeExactResultObserved)
       if (!result) throw new Error('exact result acknowledgement requires admitted SQL execution')

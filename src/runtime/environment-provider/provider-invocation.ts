@@ -39,9 +39,10 @@ function invocationTurn(args: StreamProviderExecutorArgs) {
   const correction = isFormatCorrection(args.task) ? args.task : undefined
   const original = correction ? correction.originalTask : args.task
   const defaultTurn = taskToTurnInput(original, linked)
+  // The mapping reads the registered profile; a model an operator chose goes on the turn it returns.
   const mapped = providerTurnWithDefaults(
     providerTurnDefaults(args.options.promptOptions, `providerAsExecutor(${args.provider.name})`),
-    args.options.taskToTurn?.(original, args.profile, defaultTurn) ?? defaultTurn,
+    args.options.taskToTurn?.(original, args.scope.profile, defaultTurn) ?? defaultTurn,
     linked,
   )
   // Preserve the profile, route and turn defaults that were bound to the work. The
@@ -53,7 +54,7 @@ function invocationTurn(args: StreamProviderExecutorArgs) {
       : mapped,
   )
   if (args.options.defaults?.metadata?.runtimeProviderPlacement === undefined) return turn
-  if (turn.model !== undefined && turn.model !== concreteProfileModel(args.profile)) {
+  if (turn.model !== undefined && turn.model !== concreteProfileModel(args.scope.profile)) {
     throw new ValidationError('provider placement: taskToTurn cannot replace the profile model')
   }
   const declared = providerTurnDefaults(args.options.promptOptions, 'provider placement')
@@ -77,13 +78,11 @@ export async function* streamProviderExecutor(
   if (authoredTurn.previousRun !== undefined)
     throw new ValidationError('provider task mapping cannot replace the retained predecessor')
   const selection = args.retention?.modelSelection
-  if (selection && !args.retention?.previousRun)
-    throw new ValidationError('a sealed native model selection lacks its immediate predecessor')
   const turn = selection
     ? {
         ...authoredTurn,
         model: selection.request.modelChange.model,
-        previousRun: args.retention?.previousRun,
+        ...(args.retention?.previousRun && { previousRun: args.retention.previousRun }),
       }
     : authoredTurn
   if (

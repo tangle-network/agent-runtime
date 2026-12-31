@@ -42,6 +42,8 @@ export class ProviderExecutorState {
       ? this.dispatchedRun
       : this.retained.controlRef
   }
+  /** What the execution waits for between two turns; its lead reads it as `WorkerProgress.note`. */
+  waitingNote: string | undefined
   pending = false
   /**
    * The child's harness transcript, read out of the live environment. It is held HERE, not only in

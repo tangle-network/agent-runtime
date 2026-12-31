@@ -123,6 +123,23 @@ type RetainedOwnerEnvironmentState =
   /** The provider could not say. Nothing is concluded and nothing is journaled. */
   | { readonly state: 'unknown'; readonly environmentId: string }
 
+/** Whether a release of the environment began and no turn was dispatched there since. An admission
+ * before the dispatch proves nothing: the provider can still refuse that turn. */
+function releaseUnderWay(owned: readonly SpawnEvent[], environmentId: string): boolean {
+  let began = false
+  for (const event of owned) {
+    if (event.kind === 'environment-teardown' && event.environmentId === environmentId)
+      began ||= !event.destroyed
+    else if (
+      event.kind === 'execution-admitted' &&
+      event.admission.phase === 'dispatched' &&
+      event.admission.controlRef.environmentId === environmentId
+    )
+      began = false
+  }
+  return began
+}
+
 /**
  * Observe exact environment loss before replacing its invocation; preserve uncertain work.
  *
@@ -134,6 +151,7 @@ type RetainedOwnerEnvironmentState =
  * unconfirmed" 58 times in 31 minutes). `running` asks the same of any environment, for a seat
  * change that would checkpoint it. Such an environment is retired, never retried: the next
  * invocation starts in a new one, restored from the newest checkpoint, without the conversation.
+ * A turn the provider accepted there after the receipt ends this: the release did not take it.
  * `released` asks the provider only about an environment whose release began, for a restarted
  * run whose own recovery reconciles any other; that other reads `unknown`.
  */
@@ -214,12 +232,7 @@ export async function reconcileScopeRetainedOwnerEnvironment(
       )
     return { state: 'unknown', environmentId }
   }
-  const released = owned.some(
-    (event) =>
-      event.kind === 'environment-teardown' &&
-      event.environmentId === environmentId &&
-      !event.destroyed,
-  )
+  const released = releaseUnderWay(owned, environmentId)
   if (!provider.get || (need === 'released' && !released)) return unknown()
   let environment: Awaited<ReturnType<NonNullable<AgentEnvironmentProvider['get']>>>
   let terminalStatus: 'failed' | 'expired' | undefined

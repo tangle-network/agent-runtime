@@ -7,6 +7,8 @@ import { notifyExecutionAdmitted } from './executor-observation'
 import { executorFailureReason } from './executor-outcome'
 import { recordHarnessTranscriptEvidence } from './harness-transcript-evidence'
 import {
+  type AcceptedModelChange,
+  type CarriedModelSelection,
   executorEvidenceWriter,
   leafContinuationExecutionId,
   type RetainedChildRecovery,
@@ -77,6 +79,7 @@ export function createChildRetention({
   // number, so a recovery derives the same execution id from the journal.
   let admissions = [...(recovery?.admissions ?? [])]
   let inputSeq = recovery?.continuation?.inputSeq ?? ordinal
+  let modelChanges: AcceptedModelChange[] = []
   let pauseSeq = 0
   const onAdmission: RetainedExecutorContext['onAdmission'] = (admission) => {
     const write = async () => {
@@ -126,6 +129,7 @@ export function createChildRetention({
         ...(result.verdict ? { verdict: result.verdict } : {}),
         ...(result.outcome ? { outcome: result.outcome } : {}),
         ...(result.outputFormat === undefined ? {} : { outputFormat: result.outputFormat }),
+        ...(modelChanges.length ? { modelChanges: [...modelChanges] } : {}),
         seq: ordinal,
         at: new Date(now()).toISOString(),
       })
@@ -157,11 +161,11 @@ export function createChildRetention({
       : undefined
   const retainedContext = (
     continuing:
-      | {
+      | ({
           executionId: string
           priorSession: RetainedRunEnvironmentAdmission
           priorSpent?: Spend
-        }
+        } & Partial<CarriedModelSelection>)
       | undefined,
   ): RetainedExecutorContext => ({
     now,
@@ -181,7 +185,10 @@ export function createChildRetention({
           executionId: continuing.executionId,
           priorSession: continuing.priorSession,
           ...(continuing.priorSpent === undefined ? {} : { priorSpent: continuing.priorSpent }),
+          ...(continuing.modelSelection && { modelSelection: continuing.modelSelection }),
+          ...(continuing.previousRun && { previousRun: continuing.previousRun }),
         }),
+    modelChanges,
     admissions,
     // The scope builds this context before grant, when a queued child's cutoff is still unset.
     get deadlineMs() {
@@ -227,7 +234,7 @@ export function createChildRetention({
       readLive().transcriptEvidenceRecorded = true
     },
     onPause,
-    continueInvocation: async (nextTask) => {
+    continueInvocation: async (nextTask, selection) => {
       controller.signal.throwIfAborted()
       const live = readLive()
       // An input after a committed result starts a new invocation; before one, it would pay
@@ -253,6 +260,7 @@ export function createChildRetention({
           kind: 'execution-input',
           id,
           taskRef,
+          ...selection,
           seq: nextSeq,
           at: new Date(now()).toISOString(),
         })
@@ -261,6 +269,7 @@ export function createChildRetention({
       live.executionTask = snapshot
       live.transcriptEvidenceRecorded = false
       admissions = []
+      modelChanges = []
       // The committed result belongs to the invocation this one continues. A cancellation
       // from here on leaves this invocation pending, not that result accepted.
       const priorSpent = live.acceptedResult.spent
@@ -269,6 +278,7 @@ export function createChildRetention({
         executionId: leafContinuationExecutionId(id, nextSeq),
         priorSession: environment,
         priorSpent,
+        ...selection,
       })
     },
   })

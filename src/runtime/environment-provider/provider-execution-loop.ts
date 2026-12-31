@@ -6,7 +6,8 @@ import {
   finalizeRuntimeOwnedPendingExecutor,
   runtimeOwnedExecutorMaterialization,
 } from '../supervise/materialization'
-import type { RetainedExecutorContext } from '../supervise/retained-executor'
+import type { CarriedModelSelection, RetainedExecutorContext } from '../supervise/retained-executor'
+import { nextModelSelection } from '../supervise/retained-owner-model-selection'
 import type { MaterializedResources, Spend, UsageEvent } from '../supervise/types'
 import {
   reportedResetAt,
@@ -21,6 +22,7 @@ import {
   type StreamProviderExecutorArgs,
   streamProviderExecutor,
 } from './provider-invocation'
+import { profileOnModel } from './provider-turn-input'
 import { ValidationError } from './provider-validation-error'
 
 interface Invocation {
@@ -119,11 +121,12 @@ function invocationArgs(
   continued: boolean,
 ): StreamProviderExecutorArgs {
   const { state, options, provider, node, nativeControl } = scope
+  const selected = invocation.retention?.modelSelection?.request.modelChange.model
   return {
     provider,
     scope,
-    profile: scope.profile,
-    createProfile: scope.createProfile,
+    profile: profileOnModel(scope.profile, selected),
+    createProfile: profileOnModel(scope.createProfile, selected),
     task: invocation.task,
     signal,
     ...(node === undefined ? {} : { node }),
@@ -245,7 +248,10 @@ export async function* runProviderExecution(
       ) {
         linked.signal.throwIfAborted()
         const correction = formatCorrection(invocation.task, ended.formatError)
-        const next = await invocation.retention.continueInvocation(correction)
+        const next = await invocation.retention.continueInvocation(
+          correction,
+          await nextInvocationModel(scope, invocation.retention, linked.signal),
+        )
         if (
           !next.executionId ||
           next.priorSession?.sessionId !== state.retained?.controlRef.sessionId ||
@@ -282,6 +288,36 @@ export async function* runProviderExecution(
     linked.release()
     state.workspaceRunActive = false
     state.settleTranscript()
+  }
+}
+
+/** The model a continued worker runs on: an operator's change holds for the rest of its session. */
+async function nextInvocationModel(
+  scope: ProviderExecutorScope,
+  retention: RetainedExecutorContext | undefined,
+  signal: AbortSignal,
+): Promise<CarriedModelSelection | undefined> {
+  const run = scope.state.retained?.controlRef
+  if (run === undefined) return undefined
+  const { capacityRetryWindowMs } = scope.options
+  // A known choice can hold the worker here until its deadline, so its lead must see why.
+  scope.state.waitingNote = 'waiting for the provider to say which model the next turn runs on'
+  try {
+    return await nextModelSelection(
+      {
+        run,
+        provider: scope.provider,
+        known: retention?.modelChanges?.at(-1) ?? retention?.modelSelection,
+        signal,
+      },
+      {
+        ...(retention?.deadlineMs === undefined ? {} : { deadlineMs: retention.deadlineMs }),
+        ...(capacityRetryWindowMs === undefined ? {} : { capacityRetryWindowMs }),
+        onEvidence: retention?.onEvidence,
+      },
+    )
+  } finally {
+    scope.state.waitingNote = undefined
   }
 }
 
@@ -325,7 +361,10 @@ async function pauseForContinuation(
   // Cancelled or past its deadline during the pause: the refused turn's committed result is
   // the execution's outcome, and the kept environment is released by teardown.
   signal.throwIfAborted()
-  const next = await continueInvocation(scope.continuationTask)
+  const next = await continueInvocation(
+    scope.continuationTask,
+    await nextInvocationModel(scope, invocation.retention, signal),
+  )
   if (next.executionId === undefined) {
     throw new ValidationError(
       `providerAsExecutor(${provider.name}): a continuation has no execution id of its own`,

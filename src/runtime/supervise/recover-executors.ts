@@ -420,6 +420,8 @@ async function leafContinuation(
     executionId: leafContinuationExecutionId(node.id, latestInput.seq),
     priorSession,
     priorSpent: priorResult.spent,
+    ...(latestInput.modelSelection && { modelSelection: latestInput.modelSelection }),
+    ...(latestInput.previousRun && { previousRun: latestInput.previousRun }),
   }
 }
 
