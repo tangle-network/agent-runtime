@@ -211,14 +211,17 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     )
   })
   if (args.readWindow !== undefined) readWindows.set(scope, args.readWindow)
+  // Read as the owner ends: settling its reservation cuts its pool off from the limits above.
+  let dollarLimit: string | undefined
   admissionSeals.set(scope as Scope<unknown>, () => {
     admissionClosed = true
+    dollarLimit ??= args.pool.readout().usdStop
   })
   heldReleasers.set(scope, async () => {
     await Promise.all([...children.values()].map((child) => releaseHeld(child, 'scope-join')))
     await Promise.allSettled([...heldReleases])
   })
-  subtreeReaders.set(scope as Scope<unknown>, () => summarizeTeam(children.values()))
+  subtreeReaders.set(scope as Scope<unknown>, () => summarizeTeam(children.values(), dollarLimit))
   liveTeamReaders.set(scope as Scope<unknown>, () =>
     readLiveTeam(children.values(), meter.ownerTurns, meter.ownerLastTurnAt),
   )

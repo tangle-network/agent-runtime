@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
 import { SETTLE_RECORD_FILE } from '../../src/durable/settle-record'
+import { renderTopFrame } from '../../src/tui/top-frame'
+import { loadTopSnapshot } from '../../src/tui/top-snapshot'
 import { compileFixture } from '../helpers/compile-fixture'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
@@ -74,7 +76,8 @@ it.each([
 
     await execute(process.execPath, [fixture.path, directory, url, phase], { timeout: 60_000 })
 
-    const record = JSON.parse(await readFile(join(directory, 'run', SETTLE_RECORD_FILE), 'utf8'))
+    const runDir = join(directory, 'run')
+    const record = JSON.parse(await readFile(join(runDir, SETTLE_RECORD_FILE), 'utf8'))
     expect(record).toMatchObject({
       ...ending,
       dollarLimit:
@@ -82,6 +85,9 @@ it.each([
       spentTotal: { usdKnown: false },
     })
     expect(calls(), 'model calls of the lead').toBe(2)
+    // The text view prints it whole, at its default width, also below a run that is `done`.
+    const frame = renderTopFrame(await loadTopSnapshot(directory, { runDir }))
+    for (const sentence of record.dollarLimit.split('. ')) expect(frame).toContain(sentence)
   },
   90_000,
 )

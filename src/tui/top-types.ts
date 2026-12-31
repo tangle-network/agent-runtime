@@ -87,6 +87,8 @@ export interface SupervisorView extends SupervisorBase {
         readonly reason: string
         readonly providerTraceId?: string
       }
+  /** The dollar limit that was closed when the run ended, and why: its result may be a part. */
+  readonly dollarLimit?: string
   readonly lastRoute?: Extract<RouteFlowEvent, { kind: 'stopped' | 'unrouted' }>
   /** Epoch milliseconds of actual recorded executor activity, independent of tail truncation. */
   readonly lastActivityAt?: number

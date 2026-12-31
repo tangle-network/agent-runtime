@@ -623,6 +623,7 @@ export function buildSupervisorView(
     id: state.id,
     stateDir,
     ...(rootReason === undefined ? {} : { reason: rootReason }),
+    ...(settled?.dollarLimit === undefined ? {} : { dollarLimit: settled.dollarLimit }),
     ...workerEventTails.get(join(stateDir, ROOT_STREAM_FILE))?.activity,
     status:
       accounting?.status ??

@@ -153,7 +153,10 @@ export function readLiveTeam(
   }
 }
 
-export function summarizeTeam(children: Iterable<LiveChild>): SubtreeSummary | undefined {
+export function summarizeTeam(
+  children: Iterable<LiveChild>,
+  dollarLimit?: string,
+): SubtreeSummary | undefined {
   let agents = 0
   let depth = 0
   let done = 0
@@ -205,6 +208,7 @@ export function summarizeTeam(children: Iterable<LiveChild>): SubtreeSummary | u
     down,
     results: Object.freeze(listed),
     omitted: members - listed.length,
+    ...(dollarLimit === undefined ? {} : { dollarLimit }),
   })
 }
 

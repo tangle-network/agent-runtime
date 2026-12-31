@@ -146,6 +146,9 @@ export function renderTopFrameWithLayout(
       `${pad(`${formatTokens(supervisor.totals.tokensInput, supervisor.totals.tokensKnown)}/${formatTokens(supervisor.totals.tokensOutput, supervisor.totals.tokensKnown)}`, 16)} ` +
       `${pad(formatDuration(supervisor.totals.latencyMs), 12)} ${task}`
     push(rowFocus ? paint(line, rowFocus, color) : line, { kind: 'supervisor', id: supervisor.id })
+    // Below its status, which can be `done` on a part of the work. A sentence to a line.
+    for (const text of supervisor.dollarLimit?.split('. ') ?? [])
+      push(`    ${paint(text, 'yellow', color)}`)
   }
 
   if (!selectedSupervisor) return { frame: `${lines.join('\n')}\n`, targets }

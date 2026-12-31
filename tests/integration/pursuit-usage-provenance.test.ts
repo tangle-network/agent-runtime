@@ -626,6 +626,7 @@ describe('pursuit projection usage and totals', () => {
       const limits: Budget = { maxIterations: 1 }
       const late: Array<ReturnType<Scope<unknown>['spawn']>> = []
       let stop: string | undefined
+      let told: string | undefined
       let tried!: () => void
       const leadTried = new Promise<void>((resolve) => {
         tried = resolve
@@ -662,8 +663,11 @@ describe('pursuit projection usage and totals', () => {
               late.push(scope.spawn(beside, null, { label: 'beside', budget: limits }))
               release()
               let answer: unknown
-              for (let next = await scope.next(); next !== null; next = await scope.next())
-                if (next.kind === 'done' && next.out === 'the answer') answer = next.out
+              for (let next = await scope.next(); next !== null; next = await scope.next()) {
+                if (next.kind !== 'done' || next.out !== 'the answer') continue
+                answer = next.out
+                told = next.subtree?.dollarLimit
+              }
               return answer
             },
           },
@@ -680,6 +684,7 @@ describe('pursuit projection usage and totals', () => {
         if (why === undefined) {
           expect(late).toMatchObject([{ ok: true }, { ok: true }])
           expect(stop).toBeUndefined()
+          expect(told).toBeUndefined()
           return
         }
         // Neither the lead nor the run above it starts anything more.
@@ -687,6 +692,8 @@ describe('pursuit projection usage and totals', () => {
         const refused = { ok: false, reason: 'budget-exhausted', shortfalls }
         expect(late).toMatchObject([refused, refused])
         expect(stop).toContain(`the run's dollar limit of $20 is closed: ${why}`)
+        // The lead's own lead reads it beside an answer that looks complete.
+        expect(told).toBe(stop)
       } finally {
         release()
         server.close()
