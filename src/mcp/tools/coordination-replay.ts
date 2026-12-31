@@ -43,8 +43,7 @@ export function createJournalReplay(order: RecordedOrder | undefined, isEnded: (
   }
 
   return {
-    settle: (workerId: string, run: () => Promise<void>): void =>
-      void settles.set(workerId, run),
+    settle: (workerId: string, run: () => Promise<void>): void => void settles.set(workerId, run),
     /** False when the journal holds no decision for this visit: it is still to be asked. */
     decision(gate: string, visit: number, run: () => Promise<void>): boolean {
       const index = order?.decisions.findIndex((d) => d.gate === gate && d.visit === visit) ?? -1
