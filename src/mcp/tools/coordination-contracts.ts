@@ -279,6 +279,13 @@ export interface CoordinationToolsOptions {
     event: CoordinationEvent,
     record: BusRecord<CoordinationEvent>,
   ) => void | Promise<void>
+  /** The product's side of a question, called once `onEvent` has it, so that a log kept there holds
+   *  every question before anybody is shown it. A resumed run calls it again, with the same record,
+   *  for each question still undecided. */
+  readonly observeQuestion?: (
+    event: CoordinationEvent,
+    record: BusRecord<CoordinationEvent>,
+  ) => void | Promise<void>
   /** Re-publish resumed settlements through the awaited observer before the driver starts. This is
    *  the crash-window recovery path for product transactions; off preserves low-level legacy reads. */
   readonly replaySettlements?: boolean

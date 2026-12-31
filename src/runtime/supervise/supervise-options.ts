@@ -358,7 +358,9 @@ export interface SuperviseOptions {
    */
   readonly escalateQuestion?: EscalateQuestion
   /** Awaited product transaction hook for every coordination record. `eventId` is stable across a
-   * lost acknowledgement and durable restart; the record is not pull-visible until this commits. */
+   * lost acknowledgement and durable restart; the record is not pull-visible until this commits.
+   * With a `runDir`, a question is in the coordination log before this is called with it, and a
+   * resumed run calls it again, with the same `eventId`, for each question still undecided. */
   readonly onCoordinationEvent?: (
     context: SupervisorNodeContext,
     eventId: Sha256Digest,

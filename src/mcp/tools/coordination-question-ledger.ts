@@ -1,15 +1,18 @@
+import { randomBytes } from 'node:crypto'
 import type { EventBus } from '../../runtime/supervise/event-bus'
 import type { CoordinationToolsOptions } from './coordination-contracts'
 import type { CoordinationEvent } from './coordination-events'
 import { level, str, urgency, urgencyPriority } from './coordination-input'
 import type {
-  Question,
   QuestionDecision,
   QuestionEscalationOutcome,
   QuestionEscalationRecord,
   QuestionInput,
   QuestionRecord,
 } from './coordination-questions'
+
+const statusAfter = (decision: QuestionDecision): QuestionRecord['status'] =>
+  decision.kind === 'answer' ? 'answered' : decision.kind === 'defer' ? 'deferred' : 'escalated'
 
 export function createQuestionLedger({
   opts,
@@ -18,36 +21,18 @@ export function createQuestionLedger({
   readonly opts: CoordinationToolsOptions
   readonly bus: EventBus<CoordinationEvent>
 }) {
-  let questionSeq = 0
   const questions: QuestionRecord[] = [...(opts.priorQuestions ?? [])]
   const questionPolicy = opts.questionPolicy ?? 'auto'
 
-  const nextQuestionId = (from: string): string => {
-    for (;;) {
-      const id = `${from}:q${questionSeq++}`
-      if (!questions.some((question) => question.id === id)) return id
-    }
-  }
-  const normalizeQuestion = (q: QuestionInput, fallbackFrom: string): Question => {
-    const from = str(q.from ?? fallbackFrom, 'from')
-    return {
-      id: typeof q.id === 'string' && q.id.length > 0 ? q.id : nextQuestionId(from),
-      from,
-      level: level(q.level),
-      question: str(q.question, 'question'),
-      reason: str(q.reason, 'reason'),
-      ...(q.options ? { options: q.options } : {}),
-      urgency: urgency(q.urgency),
-    }
-  }
-  const addQuestion = (
+  // Never a count: a count starts again with the process, and an answer to the question it named
+  // before would then reach another one. No two managers or processes draw the same id.
+  const newQuestionId = (from: string): string => `${from}:q-${randomBytes(8).toString('hex')}`
+
+  /** Raise a question. It joins `questions` through `listQuestion`, once the log holds it. */
+  const raiseQuestion = async (
     raw: QuestionInput,
-    fallbackFrom: string,
     decision?: QuestionDecision,
-  ): { question: QuestionRecord; added: boolean } => {
-    const q = normalizeQuestion(raw, fallbackFrom)
-    const existing = questions.find((x) => x.id === q.id)
-    if (existing) return { question: existing, added: false }
+  ): Promise<QuestionRecord> => {
     const effectiveDecision =
       decision ??
       (questionPolicy === 'bubble'
@@ -57,33 +42,29 @@ export function createQuestionLedger({
             reason: 'question policy bubbled to parent',
           } as const)
         : undefined)
-    const status: QuestionRecord['status'] =
-      effectiveDecision?.kind === 'answer'
-        ? 'answered'
-        : effectiveDecision?.kind === 'defer'
-          ? 'deferred'
-          : effectiveDecision?.kind === 'escalate'
-            ? 'escalated'
-            : 'open'
-    const record: QuestionRecord = {
-      ...q,
-      status,
+    const from = str(raw.from, 'from')
+    const question: QuestionRecord = {
+      id: newQuestionId(from),
+      from,
+      ...(raw.askedAs ? { askedAs: raw.askedAs } : {}),
+      level: level(raw.level),
+      question: str(raw.question, 'question'),
+      reason: str(raw.reason, 'reason'),
+      ...(raw.options ? { options: raw.options } : {}),
+      urgency: urgency(raw.urgency),
+      status: effectiveDecision === undefined ? 'open' : statusAfter(effectiveDecision),
       openedAt: Date.now(),
       ...(effectiveDecision ? { decision: effectiveDecision } : {}),
     }
-    questions.push(record)
-    return { question: record, added: true }
+    await bus.publish(
+      { type: 'question', question },
+      { priority: urgencyPriority(question.urgency) },
+    )
+    return question
   }
-  const emitNewQuestion = async (record: {
-    question: QuestionRecord
-    added: boolean
-  }): Promise<QuestionRecord> => {
-    if (record.added)
-      await bus.publish(
-        { type: 'question', question: record.question },
-        { priority: urgencyPriority(record.question.urgency) },
-      )
-    return record.question
+  /** Runs between the log and the product's hook: from here on the question can be answered. */
+  const listQuestion = (question: QuestionRecord): void => {
+    if (!questions.some((known) => known.id === question.id)) questions.push(question)
   }
   /** The refusal every `answer_question` path returns for an id this manager has no question for.
    *  A THROW here reaches the manager as a transport error with no vocabulary it can act on, and
@@ -96,9 +77,7 @@ export function createQuestionLedger({
     const idx = questions.findIndex((q) => q.id === questionId)
     if (idx < 0) throw new Error(`unknown questionId ${JSON.stringify(questionId)}`)
     const prior = questions[idx] as QuestionRecord
-    const status: QuestionRecord['status'] =
-      decision.kind === 'answer' ? 'answered' : decision.kind === 'defer' ? 'deferred' : 'escalated'
-    const next: QuestionRecord = { ...prior, status, decision }
+    const next: QuestionRecord = { ...prior, status: statusAfter(decision), decision }
     questions[idx] = next
     return next
   }
@@ -155,8 +134,8 @@ export function createQuestionLedger({
 
   return {
     questions,
-    addQuestion,
-    emitNewQuestion,
+    raiseQuestion,
+    listQuestion,
     unknownQuestion,
     decideQuestion,
     escalations,

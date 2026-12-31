@@ -1,6 +1,9 @@
 import { ValidationError } from '../../errors'
 import type { McpToolDescriptor } from '../../mcp/server'
-import type { CoordinationTools } from '../../mcp/tools/coordination-contracts'
+import type {
+  CoordinationTools,
+  CoordinationToolsOptions,
+} from '../../mcp/tools/coordination-contracts'
 import { coordinationVerbNames } from '../../mcp/tools/coordination-events'
 import { detachedSnapshot } from './snapshot'
 import type {
@@ -176,19 +179,28 @@ export async function bindSupervisorTools(
   )
 }
 
+/**
+ * The product's hook and the coordination log, in the order each event needs. A question is logged
+ * first: an answer to one the log never held would find another question, or none, after a crash.
+ * The hook waits for that write, as the asker always did. Every other event goes to the hook first.
+ */
 export function bindSupervisorNodeObserver(
   context: SupervisorNodeContext | undefined,
   observeNodeEvent: ObserveSupervisorNodeEvent | undefined,
   onEvent: SupervisorAgentDeps['onEvent'],
-): SupervisorAgentDeps['onEvent'] {
-  if (!observeNodeEvent && !onEvent) return undefined
-  return async (event, record) => {
-    if (observeNodeEvent) {
-      if (!context) {
-        throw new ValidationError('supervisorAgent: observeNodeEvent has no trusted node context')
-      }
-      await observeNodeEvent(context, event, record)
+): Pick<CoordinationToolsOptions, 'onEvent' | 'observeQuestion'> {
+  if (!observeNodeEvent) return onEvent ? { onEvent } : {}
+  const observe: NonNullable<CoordinationToolsOptions['onEvent']> = async (event, record) => {
+    if (!context) {
+      throw new ValidationError('supervisorAgent: observeNodeEvent has no trusted node context')
     }
-    await onEvent?.(event, record)
+    await observeNodeEvent(context, event, record)
+  }
+  return {
+    onEvent: async (event, record) => {
+      if (event.type !== 'question') await observe(event, record)
+      await onEvent?.(event, record)
+    },
+    observeQuestion: observe,
   }
 }

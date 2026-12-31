@@ -1,5 +1,5 @@
 import type { Settled } from '../../runtime'
-import { createEventBus, type EventBus } from '../../runtime/supervise/event-bus'
+import { type BusRecord, createEventBus, type EventBus } from '../../runtime/supervise/event-bus'
 import type { InboxReceipt } from '../../runtime/supervise/inbox'
 import { createPeerMailbox, type PeerMailbox } from '../../runtime/supervise/peer-mail'
 import { bindScopeParkingDrain } from '../../runtime/supervise/run-parking'
@@ -109,6 +109,12 @@ export function createCoordinationToolsForManager(
     const cb = opts.onEvent
     bus.subscribe((rec) => cb(rec.event, rec))
   }
+  // After the log and before the product's hook, which may answer while it is being called.
+  bus.subscribe((rec) => {
+    if (rec.event.type !== 'question') return
+    questionLedger.listQuestion(rec.event.question)
+    return opts.observeQuestion?.(rec.event, rec)
+  })
   // The flow start hook: a flow's entries are spawned once, when the coordination opens and
   // before the manager's first turn, after any replayed settlements are published.
   const ready = async (): Promise<void> => {
@@ -571,7 +577,7 @@ function createPeerMail(
 // carried a child manager's question to the manager that spawned it.
 function registerChildQuestionInbox(
   opts: CoordinationToolsOptions,
-  { addQuestion, emitNewQuestion }: ReturnType<typeof createQuestionLedger>,
+  { raiseQuestion }: ReturnType<typeof createQuestionLedger>,
   workerByAssignment: ReadonlyMap<string, string>,
   nodeForWorker: (id: string) => unknown,
 ): void {
@@ -583,19 +589,15 @@ function registerChildQuestionInbox(
         reason: `the parent manager has no worker for assignment ${JSON.stringify(assignmentId)}`,
       }
     }
-    const record = await emitNewQuestion(
-      addQuestion(
-        {
-          from: workerId,
-          level: asked.level,
-          question: asked.question,
-          reason: asked.reason,
-          ...(asked.options ? { options: asked.options } : {}),
-          urgency: asked.urgency,
-        },
-        workerId,
-      ),
-    )
+    const record = await raiseQuestion({
+      from: workerId,
+      askedAs: asked.id,
+      level: asked.level,
+      question: asked.question,
+      reason: asked.reason,
+      ...(asked.options ? { options: asked.options } : {}),
+      urgency: asked.urgency,
+    })
     return { delivered: true, to: `parent manager question ${record.id}` }
   })
 }
@@ -655,7 +657,8 @@ function withPeerRead(
 }
 
 /**
- * Seed the settled ledger from a resumed scope and own the replay of its events onto the bus.
+ * Seed the settled ledger from a resumed scope and own the replay of its events onto the bus,
+ * after the undecided questions a prior process logged.
  * Replayed reviews remain findings. They cannot enter the completion pool or recursively
  * trigger another analyst, even when the resumed configuration changes its analyst routes.
  */
@@ -698,21 +701,46 @@ function createResumeReplay({
         ...resumedFindings,
       ]
     : []
-  let resumeEventIndex = 0
+  const replays = [
+    ...undecidedQuestions(opts).map((rec) => async () => opts.observeQuestion?.(rec.event, rec)),
+    ...resumeEvents.map((event) => async () => {
+      await bus.publish(event)
+    }),
+  ]
+  let replayIndex = 0
   let readyInFlight: Promise<void> | undefined
   return (): Promise<void> => {
-    if (resumeEventIndex >= resumeEvents.length) return Promise.resolve()
+    if (replayIndex >= replays.length) return Promise.resolve()
     if (readyInFlight) return readyInFlight
     readyInFlight = (async () => {
-      while (resumeEventIndex < resumeEvents.length) {
-        const event = resumeEvents[resumeEventIndex]
-        if (!event) break
-        await bus.publish(event)
-        resumeEventIndex += 1
+      while (replayIndex < replays.length) {
+        await replays[replayIndex]?.()
+        replayIndex += 1
       }
     })().finally(() => {
       readyInFlight = undefined
     })
     return readyInFlight
   }
+}
+
+/**
+ * The logged row of every question still undecided. The process that wrote one may have died before
+ * the product's hook saw it, so the hook gets the same row again, with the same event id. It is in
+ * the log already and is not written twice.
+ */
+function undecidedQuestions({
+  priorQuestions,
+  priorJournal,
+}: CoordinationToolsOptions): BusRecord<CoordinationEvent>[] {
+  const undecided = new Set(
+    priorQuestions
+      ?.filter(({ status }) => status === 'open' || status === 'escalated')
+      .map(({ id }) => id),
+  )
+  const rows = new Map<string, BusRecord<CoordinationEvent>>()
+  for (const row of priorJournal ?? [])
+    if (row.event.type === 'question' && undecided.has(row.event.question.id))
+      rows.set(row.event.question.id, row)
+  return [...rows.values()]
 }

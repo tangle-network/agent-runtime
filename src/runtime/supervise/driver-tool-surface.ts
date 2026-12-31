@@ -63,6 +63,7 @@ export async function openDriverToolSurface(
     ...(opts.escalateQuestion ? { escalateQuestion: opts.escalateQuestion } : {}),
     ...(opts.onChildQuestionInbox ? { onChildQuestionInbox: opts.onChildQuestionInbox } : {}),
     ...(opts.onEvent ? { onEvent: opts.onEvent } : {}),
+    ...(opts.observeQuestion ? { observeQuestion: opts.observeQuestion } : {}),
     ...(opts.replaySettlements ? { replaySettlements: true } : {}),
     ...(opts.priorCoordination?.questions.length
       ? { priorQuestions: opts.priorCoordination.questions }

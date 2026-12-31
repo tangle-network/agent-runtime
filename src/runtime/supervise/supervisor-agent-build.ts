@@ -226,7 +226,7 @@ function routerSupervisorAgent(arm: RouterSupervisorBuild): Agent<unknown, unkno
   const build = (
     priorCoordination?: PriorCoordination,
     nodeTools?: ReadonlyArray<McpToolDescriptor>,
-    onEvent?: SupervisorAgentDeps['onEvent'],
+    observers: ReturnType<typeof bindSupervisorNodeObserver> = {},
     slot?: VerbSlot,
   ) =>
     driverAgent({
@@ -268,7 +268,7 @@ function routerSupervisorAgent(arm: RouterSupervisorBuild): Agent<unknown, unkno
       ...(deps.onProgressStop ? { onProgressStop: deps.onProgressStop } : {}),
       ...(deps.maxTurns !== undefined ? { maxTurns: deps.maxTurns } : {}),
       ...(deps.compaction ? { compaction: deps.compaction } : {}),
-      ...(onEvent ? { onEvent } : {}),
+      ...observers,
       ...(deps.replaySettlements ? { replaySettlements: true } : {}),
       ...(priorCoordination ? { priorCoordination } : {}),
       ...(deps.finalizer ? { finalizer: deps.finalizer } : {}),
@@ -282,7 +282,7 @@ function routerSupervisorAgent(arm: RouterSupervisorBuild): Agent<unknown, unkno
       inbox,
     })
   if (!deps.loadPriorCoordination && !resolveTools && !observeNodeEvent) {
-    return build(deps.priorCoordination, undefined, deps.onEvent)
+    return build(deps.priorCoordination, undefined, deps.onEvent ? { onEvent: deps.onEvent } : {})
   }
   return {
     name,
@@ -304,8 +304,8 @@ function routerSupervisorAgent(arm: RouterSupervisorBuild): Agent<unknown, unkno
         resolveTools && context
           ? await bindSupervisorTools(resolveTools, context, scope.signal, slot)
           : undefined
-      const onEvent = bindSupervisorNodeObserver(context, observeNodeEvent, deps.onEvent)
-      return build(priorCoordination, nodeTools, onEvent, slot).act(task, scope)
+      const observers = bindSupervisorNodeObserver(context, observeNodeEvent, deps.onEvent)
+      return build(priorCoordination, nodeTools, observers, slot).act(task, scope)
     },
   }
 }

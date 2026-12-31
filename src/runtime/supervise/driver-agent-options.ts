@@ -3,6 +3,7 @@ import type { McpToolDescriptor } from '../../mcp/server'
 import type { AnalystRegistry, AnalyzeOnSettleRoute } from '../../mcp/tools/coordination-analysts'
 import type {
   CoordinationTools,
+  CoordinationToolsOptions,
   GraphSubtasks,
   MakeWorkerAgent,
   PeerAuditAccess,
@@ -177,6 +178,9 @@ export interface DriverAgentOptions {
     event: CoordinationEvent,
     record: BusRecord<CoordinationEvent>,
   ) => void | Promise<void>
+  /** The product's side of a question, called once `onEvent` has it, and again on resume while the
+   *  question is undecided. */
+  readonly observeQuestion?: CoordinationToolsOptions['observeQuestion']
   /** Re-publish resume-time settlements through the awaited observer before the first brain turn. */
   readonly replaySettlements?: boolean
   /** Questions, findings, and authorized continuation receipts loaded from a prior process.

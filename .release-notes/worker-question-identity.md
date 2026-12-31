@@ -1,0 +1,3 @@
+type: patch
+---
+A worker's question can no longer lose its answer to another question after a crash. A run with a `runDir` now writes the question to its log before `onCoordinationEvent` sees it, and question ids are random instead of counted. A resumed run calls `onCoordinationEvent` again, with the same event id, for every question still undecided, so treat a repeated event id as the same question. `answer_question` also accepts the question's text as `question` and refuses the answer when the id names a different question. An answer from a parent manager now carries the id its worker knows.
