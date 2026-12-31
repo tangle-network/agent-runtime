@@ -229,7 +229,8 @@ export const RUNTIME_LIMITS = Object.freeze([
       'tries again after 5 minutes, then at growing pauses up to an hour. Reached: it tries once ' +
       'more, then settles down with its computer kept asleep and its files in it. A worker whose ' +
       'provider cannot let a computer sleep waits like a manager: while another agent of the run ' +
-      'is at work, else for `same-cause-attempts` refusals.',
+      'is at work, else for `same-cause-attempts` refusals, and for an hour at most, because its ' +
+      'computer costs money meanwhile. Its computer and its files are then deleted.',
   ),
   spec(
     'same-cause-attempts',

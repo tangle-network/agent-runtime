@@ -54,6 +54,7 @@ import {
   sandboxFramesFromEnvironmentEvent,
   textFromEnvironmentEvent,
 } from './provider-event-projection'
+import type { SleepingEnvironment } from './provider-money-wait'
 import {
   assertRuntimeMcpAttachments,
   hasRuntimeMcpAttachments,
@@ -238,18 +239,23 @@ function createInputFromSandboxOptions(
 }
 
 export function environmentAsSandboxInstance(
-  environment: AgentEnvironment,
+  environment: SleepingEnvironment,
   options: {
     profile?: AgentProfile
     requireTerminalEvent: boolean
   },
 ): SandboxInstance {
+  const sleeps = environment.sleep !== undefined && environment.wake !== undefined
+  let status: AgentEnvironmentStatus = 'running'
   const box = {
     id: environment.id,
     name: environment.name,
-    status: 'running',
+    get status(): AgentEnvironmentStatus {
+      return status
+    },
     async refresh(): Promise<void> {
       await environment.refresh?.()
+      if (sleeps) status = await environment.status()
     },
     async *streamPrompt(
       message: string | PromptInputPart[],
@@ -398,6 +404,18 @@ export function environmentAsSandboxInstance(
             if (!forked)
               throw new ValidationError('providerAsSandboxClient: fork returned no environment')
             return environmentAsSandboxInstance(forked, options)
+          },
+        }
+      : {}),
+    ...(sleeps
+      ? {
+          async stop(stopOptions?: { signal?: AbortSignal }): Promise<void> {
+            await environment.sleep?.({ signal: stopOptions?.signal })
+            status = 'stopped'
+          },
+          async resume(resumeOptions?: { signal?: AbortSignal }): Promise<void> {
+            await environment.wake?.({ signal: resumeOptions?.signal })
+            status = 'running'
           },
         }
       : {}),

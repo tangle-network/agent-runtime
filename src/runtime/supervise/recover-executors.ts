@@ -30,6 +30,7 @@ import {
   prepareRetainedExecutor,
   type RetainedChildRecovery,
   type RetainedLeafContinuation,
+  type RetainedMoneyWait,
 } from './retained-executor'
 import type { ScopeArgs } from './scope'
 import { detachedSnapshot, shareParsedStrings } from './snapshot'
@@ -231,7 +232,7 @@ async function prepareInterruptedExecutors(
       !settleOnly &&
       opts.recoverExecutor &&
       opts.journal.appendEvents &&
-      moneySinceOf(current.slice(current.indexOf(recorded))) !== undefined
+      moneyWaitOf(current.slice(current.indexOf(recorded))) !== undefined
     ) {
       await assertRecordedResult(node, recorded, owned, opts)
       // Its refused turn is committed and its next one was not sent, so it starts here as the live
@@ -427,7 +428,8 @@ async function leafContinuation(
     )
   }
   await assertRecordedResult(node, priorResult, owned, opts)
-  const moneySince = moneySinceOf(owned)
+  // A pause before that result is one that this invocation's own turn ended.
+  const moneyWait = moneyWaitOf(owned.slice(owned.indexOf(priorResult)))
   const task = await opts.blobs.get(latestInput.taskRef)
   if (task === undefined || contentAddress(task) !== latestInput.taskRef) {
     throw new RuntimeRunStateError(`continuation task for '${node.id}' is missing or corrupt`)
@@ -440,14 +442,18 @@ async function leafContinuation(
     priorSpent: priorResult.spent,
     ...(latestInput.modelSelection && { modelSelection: latestInput.modelSelection }),
     ...(latestInput.previousRun && { previousRun: latestInput.previousRun }),
-    ...(moneySince === undefined ? {} : { moneySince }),
+    ...(moneyWait && { moneyWait }),
   }
 }
 
-/** Since when a leaf waits for its payer's money, by the last pause among its `events`. */
-function moneySinceOf(events: ReadonlyArray<SpawnEvent>): string | undefined {
+/** A leaf's wait for its payer's money, by the last pause among its `events`. */
+function moneyWaitOf(events: ReadonlyArray<SpawnEvent>): RetainedMoneyWait | undefined {
   const pause = events.filter((event) => event.kind === 'paused').at(-1)
-  return pause?.kind === 'paused' ? pause.moneySince : undefined
+  if (pause?.kind !== 'paused' || pause.moneySince === undefined) return undefined
+  const { moneySince: since, keptEnvironment } = pause
+  // A turn is admitted only once its computer runs again.
+  const runs = events.slice(events.indexOf(pause)).some(({ kind }) => kind === 'execution-admitted')
+  return { since, ...(keptEnvironment && !runs && { keptEnvironment }) }
 }
 
 /** Record the next input of a leaf whose process stopped while it waited for money. */

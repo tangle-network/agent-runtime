@@ -134,6 +134,11 @@ export class ProviderTurnSettlement {
         : {}),
       ...(outcome ? { outcome } : {}),
     }
+    const nativeFailure = failedTurnOutcome(outcome)
+    // What the payer cannot afford, by the codes a lead reads.
+    const money =
+      nativeFailure && unaffordableSignal({ ...nativeFailure, message: nativeFailure.error })
+    if (money !== undefined) usage.refusedForMoney()
     const executionSpent = usage.spend(this.started)
     // Scored HERE, before teardown: a validator that reads a file or runs a command needs the
     // environment alive. Every other supervised hook fires after teardown.
@@ -169,7 +174,6 @@ export class ProviderTurnSettlement {
             isFormatCorrection(args.task),
           )
         : { out: settledResult }
-    const nativeFailure = failedTurnOutcome(outcome)
     const settled: ExecutorResult<unknown> = {
       ...(jsonOutput ? { outputFormat: 'json' } : {}),
       ...(nativeFailure ? { outcome: nativeFailure } : {}),
@@ -185,8 +189,6 @@ export class ProviderTurnSettlement {
           : nativeFailure.failure.kind === 'infra'
             ? nativeFailure.failure.code
             : undefined
-      // What the payer cannot afford, by the codes a lead reads.
-      const money = unaffordableSignal({ ...nativeFailure, message: nativeFailure.error })
       // A seat's usage limit reads as the driver reads it (Codex's typographic text included).
       const signal =
         money ??

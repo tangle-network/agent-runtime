@@ -46,8 +46,9 @@ export class ProviderExecutorState {
   }
   /** What the execution waits for between two turns; its lead reads it as `WorkerProgress.note`. */
   waitingNote: string | undefined
-  /** Its computer is stopped while it waits for money. A request to it would start it again. */
-  asleep = false
+  /** Its computer, as its wait for money left it. `unsure`: a stop or a start was asked for and
+   *  not confirmed. Unless `awake`, only the wait asks anything of it: a request could start it. */
+  computer: 'awake' | 'unsure' | 'stopped' = 'awake'
   /** It ended without money after its longest wait, and its files are only in its environment. */
   keptForItsFiles = false
   pending = false

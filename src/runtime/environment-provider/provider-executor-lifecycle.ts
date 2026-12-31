@@ -161,6 +161,7 @@ export function createProviderExecutor(
   const state = new ProviderExecutorState(ctx.signal, executionId)
   state.fileOutputRequired = options.outputFile !== undefined
   state.pending = admittedEnvironmentId(retention) !== undefined
+  if (retention?.moneyWait?.keptEnvironment) state.computer = 'stopped'
   state.workspaceControlRef = admittedControlRef(retention)
   state.dispatchedRun = state.workspaceControlRef
   state.providerSessionId = state.workspaceControlRef?.sessionId ?? null
@@ -331,7 +332,7 @@ function liveSteer(state: ProviderExecutorState): RetainedRunHandle['steer'] {
   const retained = state.retained
   if (
     !retained?.steer ||
-    state.asleep ||
+    state.computer !== 'awake' ||
     !state.workspaceRunActive ||
     !state.workspaceControlRef ||
     state.runSignal?.aborted ||
@@ -346,7 +347,7 @@ async function cancelExecution(
   request: ExecutorCancellationRequest,
 ): Promise<ExecutorCancellation> {
   const { state, provider } = scope
-  if (state.asleep) {
+  if (state.computer !== 'awake') {
     scope.controller.abort(
       new RunCancellationReason('scope', request.reason ?? 'cancelled', request.operationId),
     )
@@ -437,7 +438,7 @@ async function teardownExecution(scope: ProviderExecutorScope): Promise<Teardown
   // A cancelled execution is not kept for a resume to reconcile, so its harness stops now
   // rather than at root release. Not awaited: teardown acknowledges within a short window,
   // and the release awaits this same stop before it records what it kept.
-  if (state.pending && !state.asleep && state.cancelledExplicitly())
+  if (state.pending && state.computer === 'awake' && state.cancelledExplicitly())
     void scope.nativeControl.stopNativeExecution()
   if (state.pending) {
     return {

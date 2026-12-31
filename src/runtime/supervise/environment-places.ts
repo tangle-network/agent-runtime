@@ -558,6 +558,11 @@ export class EnvironmentPlace {
     pump(this.state)
   }
 
+  /** Its worker ended and left it, asleep and with its files, to the run's owner. */
+  leave(at: EnvironmentRef): void {
+    this.gone(at)
+  }
+
   /** Wait for a place for this environment again, before it is woken. */
   async wake(at: EnvironmentRef, signal: AbortSignal): Promise<void> {
     const entry = [...this.entries.values()].find((known) => sameEnvironment(known, at))
@@ -577,17 +582,18 @@ export class EnvironmentPlace {
 
   /** @internal Hold the environments an earlier process or run may have left open under this node. */
   adopt(environments: ReadonlyArray<OpenEnvironment>): void {
-    for (const { key, environmentId, provider } of environments) {
+    for (const { key, environmentId, provider, asleep = false } of environments) {
       if (this.entries.has(key)) continue
       const counted = this.fromEndedRun(key)
-      if (counted === undefined || counted.asleep) this.state.held += 1
+      if (counted !== undefined && !counted.asleep) this.state.held -= 1
+      if (!asleep) this.state.held += 1
       const id = environmentId ?? counted?.environmentId
       this.entries.set(key, {
         ...counted,
         state: id === undefined ? 'asked' : 'open',
         provider,
         adoptedAt: Date.now(),
-        asleep: false,
+        asleep,
         // The resume may work in an environment that is known.
         ...(id === undefined ? {} : { environmentId: id, unused: false }),
       })
@@ -986,6 +992,8 @@ interface OpenEnvironment {
   readonly key: string
   readonly environmentId?: string
   readonly provider: string
+  /** Its computer is stopped while its worker waits for money. */
+  readonly asleep?: boolean
 }
 
 /** What the journal cannot prove closed under one node. */
@@ -1046,6 +1054,17 @@ function note(
   }
   if (event.kind === 'teardown-confirmed') node.environments.clear()
   if (event.kind === 'environment-teardown' && event.destroyed) take(nodes, event)
+  if (event.kind === 'paused') {
+    const { keptEnvironment: kept, moneySince, pauseMs } = event
+    // Its worker ended, and it stays with the run's owner with the only copy of its files.
+    if (kept !== undefined && (moneySince === undefined || (ended && pauseMs === 0)))
+      take(nodes, kept)
+    for (const [key, open] of node.environments)
+      node.environments.set(key, {
+        ...open,
+        asleep: kept !== undefined && sameEnvironment(open, kept),
+      })
+  }
   if (event.kind === 'spawned' && event.continues !== undefined && !ended) {
     // It continues in the environment of a worker that ended, so that one is still in use, also
     // before the first admission says so. One that ended first leaves it to that worker, whose
@@ -1080,6 +1099,7 @@ function note(
     ...known,
     key: admission.idempotencyKey,
     ...at,
+    asleep: false,
   })
   nodes.set(event.id, node)
 }

@@ -178,6 +178,7 @@ export interface WorkerSlotYield {
 export function workerSlotYield(handle: SlotPermit): WorkerSlotYield {
   let yielding = false
   let paused = false
+  let resuming = false
   const yieldNow = () => {
     if (!yielding || paused || !handle.granted) return
     pauseWorkerSlot(handle)
@@ -188,15 +189,32 @@ export function workerSlotYield(handle: SlotPermit): WorkerSlotYield {
       if (yielding) return
       yielding = true
       if (handle.granted) yieldNow()
-      else handle.ready.then(yieldNow, () => undefined)
+      else if (resuming) {
+        // It waits again before its turn in the queue came, so it gives up that turn.
+        withdrawWorkerSlot(handle)
+        resuming = false
+        paused = true
+      } else handle.ready.then(yieldNow, () => undefined)
     },
     async resume() {
       yielding = false
       if (!paused) return
       paused = false
+      resuming = true
       await resumeWorkerSlot(handle)
+      resuming = false
     },
   }
+}
+
+/** Leave the queue that {@link resumeWorkerSlot} entered. Its promise then never settles. */
+function withdrawWorkerSlot(handle: SlotPermit): void {
+  const inner = deferredPermits.get(handle)?.() ?? handle
+  const permit = permitStates.get(inner)
+  const owner = permitOwners.get(inner)
+  if (!permit || !owner || permit.released) return
+  permit.paused = true
+  withdraw(owner.allocator, permit)
 }
 
 /** Reacquire the same permit identity and child group using the ordinary fair queue. */

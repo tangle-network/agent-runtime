@@ -113,6 +113,20 @@ export class ProviderUsageAccount {
     this.sawUnknownCostReceipt = true
   }
 
+  /** The payer could not afford the call, so no model ran. With nothing used and nothing left open,
+   *  that is a known zero: a bill counted as missing would close the dollar limit of the run. */
+  refusedForMoney(): void {
+    if (
+      this.madeProgress ||
+      this.pendingUnpricedWork ||
+      this.sawIncompleteTokenReceipt ||
+      this.sawUnknownCostReceipt
+    )
+      return
+    this.sawCompleteTokenReceipt = true
+    this.sawCostReceipt = true
+  }
+
   *observe(
     event: SandboxEvent,
     observeRequestModel?: (model: string) => void,

@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
+  AgentEnvironmentEvent,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished } from 'vitest'
@@ -24,6 +25,14 @@ const NO_MONEY =
   'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 402) ' +
   "(upstream code balance_below_useful_answer): This key's remaining budget is below $2.4076"
 
+const USAGE = { inputTokens: 3, outputTokens: 2 }
+const BILL = {
+  id: 'bill',
+  type: 'usage',
+  data: { usageMode: 'delta', costProvenance: 'provider-receipt' },
+  usage: { ...USAGE, cost: 0.01 },
+} satisfies AgentEnvironmentEvent
+
 async function service() {
   const directory = await mkdtemp(join(tmpdir(), 'worker-waits-for-money-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
@@ -36,6 +45,14 @@ async function service() {
     money: (_name: string): boolean => false,
     /** What the provider answers before it starts a computer. */
     beforeWake: (): unknown => undefined,
+    /** What the provider does when it is asked to stop a computer. */
+    beforeSleep: (_stop: () => void): void => {},
+    /** What the provider answers to a lookup, which starts no computer here. */
+    beforeGet: (_id: string): unknown => undefined,
+    /** What happens before the provider takes a turn of the worker of this name. */
+    beforeTurn: (_name: string): unknown => undefined,
+    /** Whether a computer can sleep. */
+    pair: true,
     now: Date.now(),
     mostAwake: 0,
     turns: [] as Array<{ name: string; environmentId: string; sessionId: string | undefined }>,
@@ -45,11 +62,12 @@ async function service() {
     awake.add(id)
     seen.mostAwake = Math.max(seen.mostAwake, awake.size)
   }
-  const wrap = (environment: AgentEnvironment) => ({
-    ...environment,
+  const pair = (environment: AgentEnvironment) => ({
     sleep: async () => {
       seen.switches.push('sleep')
-      awake.delete(environment.id)
+      const stop = () => void awake.delete(environment.id)
+      seen.beforeSleep(stop)
+      stop()
     },
     wake: async () => {
       seen.now += HOUR
@@ -57,23 +75,32 @@ async function service() {
       await seen.beforeWake()
       runs(environment.id)
     },
+  })
+  const wrap = (environment: AgentEnvironment) => ({
+    ...environment,
+    ...(seen.pair ? pair(environment) : {}),
     dispatch: async (turn: Parameters<NonNullable<AgentEnvironment['dispatch']>>[0]) => {
       if (!awake.has(environment.id)) throw new Error('a turn was sent to a sleeping computer')
       const name = names.get(environment.id)!
       seen.turns.push({ name, environmentId: environment.id, sessionId: turn.sessionId })
+      await seen.beforeTurn(name)
       const sent = await environment.dispatch!(turn)
       if (!seen.money(name)) refused.add(sent.controlRef!.executionId!)
       return sent
     },
     session: (...args: Parameters<NonNullable<AgentEnvironment['session']>>) => {
       const session = environment.session!(...args)
+      const noMoney = refused.has(args[1]?.controlRef?.executionId ?? '')
       return {
         ...session,
+        // Only a turn that ran has a bill. A refused one reports no usage at all.
+        async *events(...options: Parameters<typeof session.events>) {
+          yield* session.events(...options)
+          if (!noMoney) yield BILL
+        },
         result: async () => ({
           ...(await session.result()),
-          ...(refused.has(args[1]?.controlRef?.executionId ?? '')
-            ? { success: false, error: NO_MONEY, usage: { inputTokens: 0, outputTokens: 0 } }
-            : { usage: { inputTokens: 3, outputTokens: 2 } }),
+          ...(noMoney ? { success: false, error: NO_MONEY } : { usage: USAGE }),
         }),
       }
     },
@@ -92,6 +119,7 @@ async function service() {
       return wrap(environment)
     },
     get: async (id) => {
+      await seen.beforeGet(id)
       const environment = await base.get!(id)
       return environment && wrap(environment)
     },
@@ -181,18 +209,79 @@ it('sleeps for hours, lets another worker use its place, and goes on where it st
   expect(waiting?.stalled).toBe(false)
   const rows = await pauses()
   expect(rows[0]!.note).toContain("Waiting for the payer's money since")
-  expect(new Set(rows.slice(0, -1).map((row) => row.moneySince)).size).toBe(1)
-  expect(rows.map((row) => row.signal)).toContain('host_slot_unavailable')
-  expect(rows.at(-1)!.note).toContain('The payer has money again')
+  expect(new Set(rows.map((row) => row.moneySince)).size).toBe(1)
+  expect(rows.map((row) => row.cause)).toContainEqual(expect.stringContaining('no room'))
+})
+
+it('keeps the dollar limit of the team open after a wait that ends well', async () => {
+  const { seen, worker, run, wakes } = await service()
+  seen.money = () => wakes() > 0
+  const stops: unknown[] = []
+  const result = await run(
+    async (scope) => {
+      scope.spawn(worker('poor'), 'task', { budget: { ...budget, maxUsd: 0.4 } })
+      stops.push((await scope.next())?.kind, scope.budget.usdStop)
+      return 'finished'
+    },
+    { budget: { maxIterations: 99, maxTokens: 1_000, maxUsd: 1 } },
+  )
+  // The refused turns had no bill, because no model ran: a known zero.
+  expect(stops).toEqual(['done', undefined])
+  expect(result.spentTotal.usd).toBeCloseTo(0.01, 5)
+})
+
+it('asks for the stop again after a wake that started the computer and then failed', async () => {
+  const { seen, awake, worker, run, wakes } = await service()
+  const running: number[] = []
+  let environment = ''
+  seen.money = () => wakes() > 1
+  seen.beforeWake = () => {
+    environment ||= seen.turns[0]!.environmentId
+    if (wakes() > 1) return
+    awake.add(environment)
+    throw new Error('it did not become ready in time')
+  }
+  seen.beforeSleep = () => void running.push(awake.size)
+  let kind: string | undefined
+  await run(async (scope) => {
+    scope.spawn(worker('poor'), 'task', { budget })
+    kind = (await scope.next())?.kind
+    return 'finished'
+  })
+  expect(kind).toBe('done')
+  expect(seen.switches).toEqual(['sleep', 'wake', 'sleep', 'wake', 'destroy'])
+  // Both stops met a computer that ran.
+  expect(running).toEqual([1, 1])
+})
+
+it('wakes a computer whose stop was not confirmed before it sends a turn', async () => {
+  const { seen, worker, run, wakes } = await service()
+  seen.money = () => wakes() > 0
+  seen.beforeSleep = (stop) => {
+    // It stops all the same, only its answer is lost.
+    stop()
+    throw new Error('the connection was lost')
+  }
+  let kind: string | undefined
+  await run(async (scope) => {
+    scope.spawn(worker('poor'), 'task', { budget })
+    kind = (await scope.next())?.kind
+    return 'finished'
+  })
+  // A turn to a stopped computer throws here.
+  expect(kind).toBe('done')
+  expect(seen.switches).toEqual(['sleep', 'wake', 'destroy'])
 })
 
 it('ends after a day without money, with its files in a computer that sleeps', async () => {
-  const { seen, awake, worker, run, pauses, standing } = await service()
+  const { directory, seen, awake, worker, factory, run, pauses, standing } = await service()
+  const stopped = join(directory, 'stopped')
   let reason = ''
   await run(async (scope) => {
     scope.spawn(worker('poor'), 'task', { budget })
     const settled = await scope.next()
     if (settled?.kind === 'down') reason = settled.reason
+    await cp(join(directory, 'run'), stopped, { recursive: true })
     return 'finished'
   })
   const [environment] = await standing()
@@ -204,6 +293,57 @@ it('ends after a day without money, with its files in a computer that sleeps', a
   // Two short pauses awake, and then one try an hour for a day.
   expect(seen.turns).toHaveLength(27)
   expect((await pauses()).at(-1)!.note).toContain('the longest it waits')
+
+  // A resume with one place starts another worker, and does not delete the environment for it.
+  seen.money = () => true
+  let next: string | undefined
+  await run(
+    async (scope) => {
+      scope.spawn(worker('other'), 'task', { label: 'other', budget })
+      // The settlement of the worker that ended may come once more.
+      for (let one = await scope.next(); one !== null; one = await scope.next())
+        if (one.handle.label === 'other') next = one.kind
+      return 'finished'
+    },
+    { resume: true, recoverExecutor: factory, environmentPlaces: 1 },
+    stopped,
+  )
+  expect(next).toBe('done')
+  expect(await standing()).toEqual([environment])
+  expect(seen.turns).toHaveLength(28)
+})
+
+it('ends after an hour where its computer cannot sleep, and deletes it', async () => {
+  const { seen, worker, run, standing } = await service()
+  seen.pair = false
+  let free!: () => void
+  const freed = new Promise<void>((resolve) => {
+    free = resolve
+  })
+  seen.money = (name) => name === 'other'
+  seen.beforeTurn = (name) => {
+    if (name === 'other') return freed
+    seen.now += HOUR / 3
+    return undefined
+  }
+  let reason = ''
+  let left: string[] = []
+  await run(async (scope) => {
+    // While this one is at work, its money can still come back, so the refusals alone end nothing.
+    scope.spawn(worker('other'), 'task', { budget })
+    await until(() => seen.turns.length === 1)
+    scope.spawn(worker('poor'), 'task', { budget })
+    const settled = await scope.next()
+    if (settled?.kind === 'down') reason = settled.reason
+    left = await standing()
+    free()
+    await scope.next()
+    return 'finished'
+  })
+  expect(reason).toContain('waiting there costs money. Its computer and its files are deleted')
+  // The first refusal, and one at each third of the hour.
+  expect(seen.turns.filter(({ name }) => name === 'poor')).toHaveLength(4)
+  expect(left).toEqual([seen.turns[0]!.environmentId])
 })
 
 it('a cancel ends the wait at once and deletes the sleeping computer', async () => {
@@ -287,4 +427,55 @@ it.each([
     expect(settled.reason).toContain(`since ${since}, the longest it waits`)
     expect(await standing()).toEqual([environment])
   }
+})
+
+it.each([
+  { lookup: 'answers', status: undefined, code: '' },
+  { lookup: 'is down once', status: 503, code: 'UNAVAILABLE' },
+  // A provider that starts the computer to answer a lookup has the payer pay for it.
+  { lookup: 'is refused for money', status: 402, code: 'INSUFFICIENT_BALANCE' },
+])('starts no computer beyond its places after a restart: a lookup $lookup', async (refusal) => {
+  const { directory, seen, awake, factory, worker, run, wakes } = await service()
+  const names = ['one', 'two', 'three']
+  const process = new AbortController()
+  seen.beforeWake = () => new Promise(() => {})
+  const before = run(
+    async (scope) => {
+      for (const name of names) scope.spawn(worker(name), 'task', { label: name, budget })
+      await scope.next()
+      return 'finished'
+    },
+    { retainedAtSettlement: 'keep', signal: process.signal },
+  )
+  await until(() => wakes() === names.length && awake.size === 0)
+  const runDir = join(directory, 'killed')
+  await cp(join(directory, 'run'), runDir, { recursive: true })
+  process.abort(new Error('the process stops'))
+  await before.catch(() => undefined)
+  seen.mostAwake = 0
+  seen.money = () => true
+  seen.beforeWake = () => undefined
+  const ended: Array<string | undefined> = []
+  let first: string | undefined
+  let refused = 0
+  seen.beforeGet = (id) => {
+    first ??= id
+    // Without money for the first worker, both others have to end before it goes on.
+    const refuses = refusal.status === 402 ? ended.length < 2 : refusal.status && refused === 0
+    if (id !== first || !refuses) return
+    refused += 1
+    throw Object.assign(new Error('refused'), { status: refusal.status, code: refusal.code })
+  }
+  await run(
+    async (scope) => {
+      for (let next = await scope.next(); next !== null; next = await scope.next())
+        ended.push(next.kind)
+      return 'finished'
+    },
+    { resume: true, recoverExecutor: factory, environmentPlaces: 1, workerSlots: 1 },
+    runDir,
+  )
+  expect(ended).toEqual(['done', 'done', 'done'])
+  expect(refused > 0).toBe(refusal.status !== undefined)
+  expect(seen.mostAwake).toBe(1)
 })

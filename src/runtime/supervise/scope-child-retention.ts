@@ -13,6 +13,7 @@ import {
   leafContinuationExecutionId,
   type RetainedChildRecovery,
   type RetainedExecutorContext,
+  type RetainedMoneyWait,
 } from './retained-executor'
 import { MoneyRefusals, type RunMoney } from './run-money'
 import { DEFAULT_BUDGET_STOP_HOLD_MS } from './scope-capabilities'
@@ -87,8 +88,8 @@ export function createChildRetention({
   let pauseSeq = 0
   // When the wait for money began that the running invocation follows, and the one its own refusal
   // is part of.
-  const moneySince = recovery?.continuation?.moneySince
-  let waitingSince = moneySince === undefined ? undefined : Date.parse(moneySince)
+  const moneyWait = recovery?.continuation?.moneyWait
+  let waitingSince = moneyWait === undefined ? undefined : Date.parse(moneyWait.since)
   let refusedSince: number | undefined
   const onAdmission: RetainedExecutorContext['onAdmission'] = (admission) => {
     const write = async () => {
@@ -112,6 +113,7 @@ export function createChildRetention({
       admissions.push(detachedSnapshot(admission, 'retained admission'))
       notifyExecutionAdmitted(args.hooks, args.root, id, admission, now, attemptId)
       readLive().recoveryPending = true
+      readLive().waitsForMoney = false
       controller.signal.throwIfAborted()
     }
     // A run that the provider accepted exists, also when Runtime no longer wants it. Its reference
@@ -202,7 +204,7 @@ export function createChildRetention({
           executionId: string
           priorSession: RetainedRunEnvironmentAdmission
           priorSpent?: Spend
-          moneySince?: string
+          moneyWait?: RetainedMoneyWait
         } & Partial<CarriedModelSelection>)
       | undefined,
   ): RetainedExecutorContext => ({
@@ -225,7 +227,7 @@ export function createChildRetention({
           ...(continuing.priorSpent === undefined ? {} : { priorSpent: continuing.priorSpent }),
           ...(continuing.modelSelection && { modelSelection: continuing.modelSelection }),
           ...(continuing.previousRun && { previousRun: continuing.previousRun }),
-          ...(continuing.moneySince && { moneySince: continuing.moneySince }),
+          ...(continuing.moneyWait && { moneyWait: continuing.moneyWait }),
         }),
     modelChanges,
     admissions,

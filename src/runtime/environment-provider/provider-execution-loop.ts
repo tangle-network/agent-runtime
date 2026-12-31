@@ -222,7 +222,7 @@ export async function* runProviderExecution(
     let carried: Spend | undefined = retention?.priorSpent
     let idle: IdleTurns = { refused: 0, silent: 0 }
     const money = new MoneyWait(scope, linked.signal)
-    await money.afterRestart(retention)
+    if (retention !== undefined) await money.afterRestart(retention)
     for (let attempt = 1; ; attempt += 1) {
       const continued = attempt > 1
       state.transcriptTask = invocation.task
@@ -241,12 +241,8 @@ export async function* runProviderExecution(
         state.workspaceControlRef = undefined
         state.providerSessionId = null
       }
-      const ended = yield* money.untilServed(
-        streamProviderExecutor(
-          invocationArgs(scope, invocation, linked.signal, carried, executionStartedAt, continued),
-        ),
-        attempt,
-        invocation.retention,
+      const ended = yield* streamProviderExecutor(
+        invocationArgs(scope, invocation, linked.signal, carried, executionStartedAt, continued),
       )
       const maxUsd = scope.node?.maxUsd
       if (
@@ -367,7 +363,6 @@ async function pauseForContinuation(
   }
   if (refusal.silent && idle.silent >= runtimeLimitCount('same-cause-attempts')) return undefined
   const now = Date.now()
-  const resetAt = reportedResetAt(refusal, now)
   const turn = {
     attempt,
     signal: refusal.signal,
@@ -379,9 +374,9 @@ async function pauseForContinuation(
   if (refusal.money) {
     if (retention?.refusedForMoney === undefined) return undefined
     const counted = retention.refusedForMoney(madeProgress)
-    if (!(await money.after({ ...turn, resetAt }, retention, counted))) return undefined
+    if (!(await money.after(turn, retention, counted))) return undefined
   } else {
-    const reset = unavailableResumeAt(resetAt, now)
+    const reset = unavailableResumeAt(reportedResetAt(refusal, now), now)
     const pauseMs =
       reset === undefined
         ? unavailablePauseMs(idle.refused, options.unavailablePause || {})

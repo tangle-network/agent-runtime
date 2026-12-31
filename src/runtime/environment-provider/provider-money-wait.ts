@@ -6,7 +6,13 @@
  * third on its computer sleeps, where the provider can stop one and start it again with its files:
  * a sleeping computer costs nothing, and gives its environment place and its worker slot to another
  * worker. Each try wakes it and sends one turn, which the payer's router refuses before any model
- * runs. Where a computer cannot sleep, the worker waits only as long as its manager would.
+ * runs. Where a computer cannot sleep, the worker waits only as long as its manager would, and for
+ * an hour at most.
+ *
+ * A stop or a start without a clear answer leaves the computer `unsure`: it may run and be billed.
+ * A refusal for money or for room is clear: it was not started.
+ * It then keeps its place and its slot, the stop is asked for again, and no turn is sent before a
+ * wake is confirmed.
  */
 
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
@@ -16,17 +22,15 @@ import { runAbortable } from '../supervise/abortable'
 import { endsWithItsRun } from '../supervise/deadline'
 import { environmentPlaceOf, type EnvironmentRef } from '../supervise/environment-places'
 import { errMessage, errorText } from '../supervise/error-message'
-import type { RetainedExecutorContext } from '../supervise/retained-executor'
+import type { RetainedExecutorContext, RetainedExecutorPause } from '../supervise/retained-executor'
 import type { MoneyRefusal } from '../supervise/run-money'
-import type { UsageEvent } from '../supervise/types'
 import {
   DEFAULT_INITIAL_BACKOFF_MS,
   LONG_PAUSE_FIRST_MS,
   LONG_PAUSE_MAX_MS,
-  placementRefusal,
+  refusedForRoom,
   unaffordableSignal,
   unavailablePauseMs,
-  unavailableResumeAt,
 } from '../supervise/upstream-unavailable'
 import { type WorkerSlotYield, workerSlotSeamKey } from '../supervise/worker-slots'
 import { sleep } from '../util'
@@ -37,12 +41,17 @@ const SHORT_PAUSES = 2
 /** How long the provider may take to stop a computer or to start it. */
 const SWITCH_MS = 5 * 60_000
 
+/** The longest wait with a computer that cannot sleep: it runs, and each hour costs money. The
+ *  run's `money-wait-seconds` applies too. */
+const AWAKE_WAIT_MS = 60 * 60_000
+
 const CANNOT_SLEEP =
-  'Its provider cannot let its computer sleep, so the computer runs on, only while another agent ' +
-  'of the run works or a refund can still come'
+  'Its provider cannot let its computer sleep, so waiting costs money: the worker waits an hour ' +
+  'at most, and less once no other agent of the run can give money back. Its computer and its ' +
+  'files are then deleted'
 
 /** The optional pair of an environment whose computer can stop and start again with its files. */
-type SleepingEnvironment = AgentEnvironment & {
+export type SleepingEnvironment = AgentEnvironment & {
   sleep?(options?: { readonly signal?: AbortSignal }): Promise<void>
   wake?(options?: { readonly signal?: AbortSignal }): Promise<void>
 }
@@ -60,16 +69,11 @@ export interface RefusedTurn {
   readonly cause: string
   readonly attemptMs: number
   readonly madeProgress: boolean
-  /** When the provider said that the money comes back (epoch ms). */
-  readonly resetAt?: number
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString()
 
 export class MoneyWait {
-  /** When the wait began that the running turn is to end. */
-  private since: number | undefined
-
   constructor(
     private readonly scope: ProviderExecutorScope,
     private readonly signal: AbortSignal,
@@ -85,66 +89,40 @@ export class MoneyWait {
     return (await this.wait(turn, retention, money, computer)) === undefined
   }
 
-  /** Go on with a wait that a restart cut. The computer may still sleep, so it is woken first. */
-  async afterRestart(retention: RetainedExecutorContext | undefined): Promise<void> {
-    if (retention?.moneySince === undefined || retention.refusedForMoney === undefined) return
-    this.since = Date.parse(retention.moneySince)
-    const { priorSession, admissions } = retention
-    // An admitted turn was sent to a computer that was awake.
-    if (priorSession === undefined || admissions.length > 0) return
+  /** Go on with a wait that a restart cut while the computer slept. */
+  async afterRestart(retention: RetainedExecutorContext): Promise<void> {
+    const { moneyWait, refusedForMoney } = retention
+    if (moneyWait?.keptEnvironment === undefined || refusedForMoney === undefined) return
+    const at = moneyWait.keptEnvironment
     const { state, provider } = this.scope
-    const { environmentId } = priorSession
-    let found: SleepingEnvironment | null | undefined
-    const computer: Computer = {
-      at: { provider: provider.name, environmentId },
-      sleep: async () => {},
-      // A provider can start a stopped computer to answer a lookup, so the lookup is the wake.
-      wake: async (signal) => {
-        found = await provider.get?.(environmentId, { signal })
-        await found?.wake?.({ signal })
-        if (found) state.environment = found
-      },
+    let found: SleepingEnvironment | undefined
+    // A provider can start a stopped computer to answer a lookup, so only a wake asks for one, or a
+    // stop that follows a failed wake.
+    const lookup = async (signal: AbortSignal): Promise<SleepingEnvironment | undefined> => {
+      found = (await provider.get?.(at.environmentId, { signal })) ?? undefined
+      state.environment = found ?? state.environment
+      return found
     }
-    state.asleep = true
+    const computer: Computer = {
+      at,
+      sleep: async (signal) => (found ?? (await lookup(signal)))?.sleep?.({ signal }),
+      wake: async (signal) => (await lookup(signal))?.wake?.({ signal }),
+    }
+    state.computer = 'stopped'
+    state.harnessStopped = true
+    // A recovered worker starts with a slot, past the bound if need be.
+    this.lendPlace(computer)
     try {
-      await this.wake(computer, SWITCH_MS)
+      const left = waitEnd(Date.parse(moneyWait.since), computer) - (retention.now ?? Date.now)()
+      await this.wake(computer, Math.max(SWITCH_MS, left))
     } catch (error) {
       this.throwIfAborted()
-      // Without the pair or a refusal by name, this is a lookup that failed, as in any recovery.
-      if (found?.wake === undefined && !refusedByName(error)) {
-        state.asleep = false
-        return
-      }
-      const money = retention.refusedForMoney(false)
-      const end = await this.wait(refusedWake(error, 0), retention, money, computer)
+      const end = await this.wait(unwoken(error, 0), retention, refusedForMoney(false), computer)
       // The refused turn's result is the journal's, not this process's, so the end is an error.
       if (end !== undefined) throw new Error(end)
     }
-  }
-
-  /** Pass a turn's events on, and tell the owner that the money is back once the model works. */
-  async *untilServed<Ended extends { readonly madeProgress: boolean }>(
-    turn: AsyncGenerator<UsageEvent, Ended>,
-    attempt: number,
-    retention: RetainedExecutorContext | undefined,
-  ): AsyncGenerator<UsageEvent, Ended> {
-    try {
-      for (;;) {
-        const next = await turn.next()
-        const served = next.done
-          ? next.value.madeProgress
-          : next.value.kind === 'progress' && next.value.progress.kind === 'tool_call'
-        if (served && this.since !== undefined) {
-          const line = `The payer has money again, after a wait since ${iso(this.since)}.`
-          this.since = undefined
-          await retention?.onPause?.(lastRow(attempt, line))
-        }
-        if (next.done) return next.value
-        yield next.value
-      }
-    } finally {
-      await turn.return(undefined as never)
-    }
+    // Its next turn is not admitted yet, so nothing is left to reconcile.
+    state.pending = false
   }
 
   /** Undefined once the turn may be tried again, else the line that ended the worker. */
@@ -156,70 +134,50 @@ export class MoneyWait {
   ): Promise<string | undefined> {
     const { state, provider } = this.scope
     const now = retention.now ?? Date.now
-    const until = money.since + runtimeLimitMs('money-wait-seconds')
-    this.since = money.since
+    const until = waitEnd(money.since, computer)
+    const moneySince = iso(money.since)
     let last = turn
     try {
       // A computer that sleeps already was refused as often as it takes to let it sleep.
-      for (let refusals = Math.max(money.inARow, state.asleep ? SHORT_PAUSES + 1 : 0); ; ) {
-        const moneySince = iso(money.since)
+      const before = state.computer === 'awake' ? 0 : SHORT_PAUSES + 1
+      for (let refusals = Math.max(money.inARow, before); ; refusals += 1) {
         const left = until - now()
-        if (left <= 0) return await this.timeIsUp(last, retention, moneySince, computer)
-        if (computer === undefined && money.answer === 'gone')
-          return await this.end(
-            last,
-            retention,
-            `The payer has had no money for this worker since ${moneySince}. Its provider cannot ` +
-              'let its computer sleep, so it waited no longer.',
-          )
-        const reset =
-          computer === undefined ? undefined : unavailableResumeAt(last.resetAt, Date.now())
-        const sleeps = computer !== undefined && (refusals > SHORT_PAUSES || reset !== undefined)
-        const wanted =
-          reset === undefined
-            ? this.pauseMs(sleeps ? refusals - SHORT_PAUSES : undefined, money.streak)
-            : Math.max(1_000, reset - Date.now())
+        if (left <= 0 || (computer === undefined && money.answer === 'gone'))
+          return await this.timeIsUp(last, retention, moneySince, computer)
+        const sleeps = computer !== undefined && refusals > SHORT_PAUSES
+        const wanted = this.pauseMs(sleeps ? refusals - SHORT_PAUSES : undefined, money.streak)
         const pauseMs = Math.min(wanted, left)
-        const { resetAt: _resetAt, ...row } = last
-        const tell = async (computerNow: string): Promise<void> => {
-          const ends = computer !== undefined && Number.isFinite(until)
-          const note =
-            `Waiting for the payer's money since ${moneySince}. ${computerNow}. ` +
-            `Next try at ${iso(now() + pauseMs)}` +
-            (ends ? `; without money it ends at ${iso(until)}.` : '.')
-          state.waitingNote = note
-          await retention.onPause?.({ ...row, pauseMs, moneySince, note })
-        }
+        const line = (computerNow: string): string =>
+          `Waiting for the payer's money since ${moneySince}. ${computerNow}. ` +
+          `Next try at ${iso(now() + pauseMs)}` +
+          (Number.isFinite(until) ? `; without money it ends by ${iso(until)}.` : '.')
+        const awake =
+          computer === undefined ? CANNOT_SLEEP : 'Its computer runs on for a short wait'
+        const note = line(sleeps ? 'Its computer sleeps with its files' : awake)
+        state.waitingNote = note
         // Before the computer stops: a process that dies here leaves a wait that a resume goes on.
-        if (computer === undefined) await tell(CANNOT_SLEEP)
-        else if (!sleeps) await tell('Its computer runs on for a short wait')
-        else {
-          await tell('Its computer sleeps with its files')
-          // One that could not be stopped is asked again after the next refusal.
-          if (!(await this.sleep(computer))) await tell('Its computer did not confirm its stop')
-        }
+        const kept = sleeps ? { keptEnvironment: computer.at } : {}
+        await retention.onPause?.({ ...last, pauseMs, moneySince, note, ...kept })
+        if (sleeps && !(await this.sleep(computer)))
+          state.waitingNote = line('Its provider did not confirm that its computer stopped')
         await this.pause(pauseMs, money)
-        if (!state.asleep || computer === undefined) return undefined
+        if (computer === undefined || state.computer === 'awake') return undefined
         try {
           await this.wake(computer, Math.max(SWITCH_MS, until - now()))
           return undefined
         } catch (error) {
           this.throwIfAborted()
-          // Not asked after a refusal by name: a lookup can itself start the computer.
           if (
-            !refusedByName(error) &&
+            state.computer !== 'stopped' &&
             (await environmentMissing(provider, computer.at.environmentId, this.signal))
-          ) {
-            state.asleep = false
+          )
             return await this.end(
               last,
               retention,
               'The computer of this worker is gone at its provider. The worker had waited for ' +
                 `the payer's money since ${moneySince}.`,
             )
-          }
-          last = refusedWake(error, turn.attempt)
-          refusals += 1
+          last = unwoken(error, turn.attempt)
         }
       }
     } finally {
@@ -241,39 +199,57 @@ export class MoneyWait {
     return unavailablePauseMs(streak, { ...policy, unavailablePauseMs: short })
   }
 
-  /** The end of the longest wait: the files stay in the computer, which sleeps. */
+  /** The end of the wait. A computer that can sleep stays with the files, and the run's owner has
+   *  it from here on. */
   private async timeIsUp(
     last: RefusedTurn,
     retention: RetainedExecutorContext,
-    since: string,
+    moneySince: string,
     computer: Computer | undefined,
   ): Promise<string> {
-    let line = `The payer has had no money for this worker since ${since}, the longest it waits.`
-    if (computer !== undefined) {
-      const slept = await this.sleep(computer)
-      this.scope.state.keptForItsFiles = true
-      line +=
-        ` Its files are kept in environment ${computer.at.environmentId} of ` +
-        `${computer.at.provider}, ${slept ? 'which sleeps' : 'which did not confirm its stop'}.`
-    }
-    return await this.end(last, retention, line)
+    const { state, ctx } = this.scope
+    const line = `The payer has had no money for this worker since ${moneySince}`
+    if (computer === undefined)
+      return await this.end(
+        last,
+        retention,
+        `${line}. It ended because its provider cannot let its computer sleep, and waiting there ` +
+          'costs money. Its computer and its files are deleted.',
+      )
+    const slept = await this.sleep(computer)
+    state.keptForItsFiles = true
+    state.pending = false
+    const { provider, environmentId } = computer.at
+    const end = await this.end(
+      last,
+      retention,
+      `${line}, the longest it waits. Its files are kept in environment ${environmentId} of ` +
+        `${provider}, ${slept ? 'which sleeps' : 'which did not confirm its stop'}.`,
+      {
+        keptEnvironment: computer.at,
+        // Without its refused turn's result here, a restarted worker stays open for a later resume.
+        ...(state.artifact === undefined ? { moneySince } : {}),
+      },
+    )
+    environmentPlaceOf(ctx)?.leave(computer.at)
+    return end
   }
 
   /** Tell the owner why the worker ends, and settle it with that line before the refusal. */
   private async end(
     last: RefusedTurn,
     retention: RetainedExecutorContext,
-    line: string,
+    note: string,
+    kept: Pick<RetainedExecutorPause, 'keptEnvironment' | 'moneySince'> = {},
   ): Promise<string> {
     const { state } = this.scope
-    this.since = undefined
-    await retention.onPause?.(lastRow(last.attempt, line))
+    await retention.onPause?.({ ...last, pauseMs: 0, note, ...kept })
     const { artifact } = state
     if (artifact?.outcome !== undefined) {
-      const error = `${line} ${artifact.outcome.error ?? ''}`.trim()
+      const error = `${note} ${artifact.outcome.error ?? ''}`.trim()
       state.artifact = { ...artifact, outcome: { ...artifact.outcome, error } }
     }
-    return line
+    return note
   }
 
   /** Pause, unless another agent of the run gives money back first. */
@@ -298,18 +274,19 @@ export class MoneyWait {
     return this.scope.ctx.seams?.[workerSlotSeamKey] as WorkerSlotYield | undefined
   }
 
+  /** Ask for the stop until it is confirmed once. False when it is not. */
   private async sleep(computer: Computer): Promise<boolean> {
     const { state } = this.scope
-    if (state.asleep) return true
-    // From here on nothing may be asked of the computer: a request would wake it.
-    state.asleep = true
+    if (state.computer === 'stopped') return true
+    state.computer = 'unsure'
     try {
       await this.within(SWITCH_MS, (signal) => computer.sleep(signal))
     } catch {
-      state.asleep = false
       this.throwIfAborted()
       return false
     }
+    state.computer = 'stopped'
+    state.harnessStopped = true
     this.lendPlace(computer)
     return true
   }
@@ -322,12 +299,25 @@ export class MoneyWait {
         await this.slot?.resume()
         await environmentPlaceOf(ctx)?.wake(computer.at, signal)
       })
-      await this.within(SWITCH_MS, (signal) => computer.wake(signal))
     } catch (error) {
-      if (!this.signal.aborted) this.lendPlace(computer)
+      // Its provider was not asked, so it still sleeps and gives back what it got or queues for.
+      if (state.computer === 'stopped' && !this.signal.aborted) this.lendPlace(computer)
       throw error
     }
-    state.asleep = false
+    const slept = state.computer === 'stopped'
+    state.computer = 'unsure'
+    try {
+      await this.within(SWITCH_MS, (signal) => computer.wake(signal))
+    } catch (error) {
+      // Refused for money or for room, it was not started and sleeps on.
+      const refused = unaffordableSignal(error) !== undefined || refusedForRoom(error)
+      if (slept && refused && !this.signal.aborted) {
+        state.computer = 'stopped'
+        this.lendPlace(computer)
+      }
+      throw error
+    }
+    state.computer = 'awake'
   }
 
   private lendPlace(computer: Computer): void {
@@ -353,31 +343,19 @@ export class MoneyWait {
   }
 }
 
-/** Whether the provider said that it has no room for the computer, or its payer no money. */
-const refusedByName = (error: unknown): boolean =>
-  unaffordableSignal(error) !== undefined || placementRefusal(error) !== undefined
+/** When a wait that began at `since` ends without money. */
+const waitEnd = (since: number, computer: Computer | undefined): number =>
+  since +
+  Math.min(
+    runtimeLimitMs('money-wait-seconds'),
+    computer === undefined ? AWAKE_WAIT_MS : Number.POSITIVE_INFINITY,
+  )
 
-/** A computer that was not started again: its host has no room, or its payer still no money. */
-const refusedWake = (error: unknown, attempt: number): RefusedTurn => {
-  const room = placementRefusal(error)
-  return {
-    attempt,
-    signal:
-      unaffordableSignal(error) ??
-      (room === undefined ? 'wake-refused' : String(Reflect.get(room, 'code')).toLowerCase()),
-    cause: errorText(errMessage(error)),
-    attemptMs: 0,
-    madeProgress: false,
-  }
-}
-
-/** The row that ends a wait. It has no `moneySince`, so a resume finds none to go on with. */
-const lastRow = (attempt: number, note: string) => ({
+/** A computer that was not started again, whatever kept its provider from it. */
+const unwoken = (error: unknown, attempt: number): RefusedTurn => ({
   attempt,
-  signal: 'money-wait-ended',
-  cause: note,
+  signal: 'wake-refused',
+  cause: errorText(errMessage(error)),
   attemptMs: 0,
-  pauseMs: 0,
   madeProgress: false,
-  note,
 })
