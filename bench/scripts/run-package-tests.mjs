@@ -52,12 +52,13 @@ async function collectTests(dir) {
 async function run(command, args, env = process.env) {
   const timeoutMs = resolvePackageTestTimeoutMs(env)
   try {
-    await execFileAsync(command, args, {
+    const { stdout } = await execFileAsync(command, args, {
       cwd: benchDir,
       env,
       maxBuffer: 10 * 1024 * 1024,
       ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
     })
+    return stdout
   } catch (error) {
     if (error?.stdout) await new Promise((resolve) => process.stdout.write(error.stdout, resolve))
     if (error?.stderr) await new Promise((resolve) => process.stderr.write(error.stderr, resolve))
@@ -79,10 +80,16 @@ async function main() {
   const python = (await execFileAsync('python3', ['-c', 'import sys; print(sys.executable)'])).stdout.trim()
   const testEnv = { ...process.env, AGENT_BENCH_PYTHON: process.env.AGENT_BENCH_PYTHON ?? python }
   if (process.argv.includes('--publishers')) {
-    await run(process.execPath, packageNodeTestArgs(publisherTests), {
+    for (const [tool, ...args] of [['uv', '--version'], ['docker', 'info']]) {
+      await execFileAsync(tool, args, { timeout: 60_000 }).catch((error) => {
+        throw new Error(`the publisher tests need ${tool}: \`${tool} ${args.join(' ')}\` failed`, { cause: error })
+      })
+    }
+    const report = await run(process.execPath, packageNodeTestArgs(publisherTests), {
       ...testEnv,
       TSX_TSCONFIG_PATH: 'tsconfig.public.json',
     })
+    console.log(report)
     console.log(`publisher tests passed: ${publisherTests.join(', ')}`)
     return
   }

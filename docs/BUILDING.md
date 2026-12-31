@@ -125,7 +125,8 @@ line and gate-proof policy. Qualification reuses only the latest tree-bound stat
 issued by `drewstone`; missing, untrusted or mismatching evidence runs `release:check`.
 A matching tree builds and qualifies exact archives without rerunning the source suite.
 The local release gate runs the source suite, optimizer and benchmark verification once. The benchmark
-publishers' own harnesses run only in an `agent-bench` release (`test:publishers`). `Publish` runs every
+publishers' own harnesses run only in an `agent-bench` release (`test:publishers`), which needs `uv` and a
+running Docker, starts containers, and fails without either. `Publish` runs every
 upstream contract once, in its one `evidence` job on the qualified archive; `publish-npm` needs it.
 `scripts/run-upstream-contract.mjs --candidate --check all` previews them before tagging without
 a release tag; default mode still requires exact tagged source. Publication retains cohort
