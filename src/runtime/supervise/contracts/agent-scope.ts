@@ -248,6 +248,8 @@ export interface UnconfirmedTeardown {
   readonly attempts?: number
   /** Why the last attempt did not confirm destruction. */
   readonly detail?: string
+  /** Nothing is left to release; only the stop of the node's agent is without proof. */
+  readonly stopUnproven?: boolean
 }
 
 /**

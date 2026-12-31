@@ -3,6 +3,7 @@ import type { AgentProfile, AgentProfileMcpServer } from '@tangle-network/agent-
 import { BackendTransportError, ValidationError } from '../../errors'
 import { dollarLimitPricingRefusal } from '../../pricing/router-prices'
 import { defaultRedactor } from '../../redact'
+import { NATIVE_STOP_UNCONFIRMED } from '../environment-close-answer'
 import { mergeObservedModelIdentity, reportedServedModel } from '../model-identity'
 import { runtimeLimitCount, runtimeLimitMs } from '../runtime-limits'
 import { linkAbort, runAbortable } from './abortable'
@@ -21,6 +22,7 @@ import {
 import {
   type ActiveBridgeRun,
   assertBridgeExecutionCapabilities,
+  type BridgeRunEnding,
   cancelBridgeRunToTerminal,
   reconnectBackoff,
   requestBridgeRunCancellation,
@@ -497,14 +499,16 @@ async function settleFailedTurn(
   external: AbortSignal,
 ): Promise<FailedBridgeTurn> {
   const { seam } = args
-  // Wait for terminal proof before resume, or two processes share one session.
+  // Wait for proof that the agent stopped before resume, or two processes share one session.
   const interruptAbort =
     signals.interrupt.aborted && !args.signal.aborted && !args.controller.signal.aborted
   if (interruptAbort) {
-    const terminal = await cancelBridgeRunToTerminal(seam, activeRun, 'infinity', external)
-    if (!terminal) {
+    const ending = await cancelBridgeRunToTerminal(seam, activeRun, 'infinity', external)
+    if (ending !== 'stopped') {
       throw new ValidationError(
-        `bridgeExecutor: interrupted run ${activeRun.id} did not reach terminal state`,
+        ending === 'unknown'
+          ? `bridgeExecutor: the Bridge closed interrupted run ${activeRun.id} without proof that its agent stopped, so its session was not continued; ${NATIVE_STOP_UNCONFIRMED}`
+          : `bridgeExecutor: interrupted run ${activeRun.id} did not reach terminal state`,
       )
     }
     return { kind: 'interrupted' }
@@ -513,19 +517,20 @@ async function settleFailedTurn(
   if (signals.silent && !signals.timedOut && error !== activeRun.upstreamError) {
     // Silence is the same accident as a deadline, found sooner. The next turn uses this session, so
     // this one must have ended first: only the run's own end stops this wait.
-    let terminal: boolean
+    let ending: BridgeRunEnding
     try {
-      terminal = await cancelSilentRun(args, activeRun, external)
+      ending = await cancelSilentRun(args, activeRun, external)
     } catch (failure) {
       if (external.aborted) throw failure
       throw pendingBridgeRun(activeRun, 'its cancellation could not be confirmed', failure)
     }
     // The run can end between its last frame and the cancel. Its work is paid: never run it again.
-    if (terminal && activeRun.endedAs !== 'cancelled') {
+    if (ending !== 'live' && activeRun.endedAs !== 'cancelled') {
       if (activeRun.endedAs === 'done' || activeRun.endedAs === 'error') return { kind: 'ended' }
       const end = activeRun.endedAs ?? 'none'
       throw pendingBridgeRun(activeRun, `the bridge gives its end as ${end}`)
     }
+    const terminal = ending === 'stopped'
     const silence = new HarnessTurnFailedError('bridge', {
       error: `the model sent nothing for ${signals.silenceMs} ms with no tool call open; bridge run ${activeRun.id} ${terminal ? 'was cancelled' : 'did not confirm its cancellation'}`,
       errorCode: 'timeout',
@@ -551,7 +556,7 @@ async function cancelSilentRun(
   args: StreamBridgeArgs,
   run: ActiveBridgeRun,
   external: AbortSignal,
-): Promise<boolean> {
+): Promise<BridgeRunEnding> {
   for (let reconnects = 1; ; reconnects += 1) {
     try {
       return await cancelBridgeRunToTerminal(args.seam, run, 'infinity', external)

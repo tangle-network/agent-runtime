@@ -135,6 +135,10 @@ export interface Executor<Out> {
      *  execution held for reconciliation) or cannot destroy it at all. The settlement retry stops
      *  asking. */
     permanent?: boolean
+    /** With `destroyed: false`: nothing is left to release, and only the stop of the agent is
+     *  without proof. A turn that had completed keeps its result; the node is still named as
+     *  unconfirmed. */
+    stopUnproven?: boolean
   }>
   /**
    * Optional acknowledgement window for a remote cleanup requested as `'brutalKill'`.

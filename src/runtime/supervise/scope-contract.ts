@@ -326,6 +326,8 @@ export interface LiveChild {
   teardownDetail?: string
   /** The executor answered that asking again cannot change its answer. */
   teardownPermanent?: boolean
+  /** The last teardown left only the stop of the agent without proof. */
+  stopUnproven?: boolean
   /** The settlement retry's pass over this child still in flight, so a later pass awaits it. */
   teardownRetry?: Promise<void>
   /** What the judge said, kept so a teardown failure after it does not lose the answer. */

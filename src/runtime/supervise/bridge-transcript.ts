@@ -36,7 +36,7 @@ export function bridgeTranscript(
             throw new Error(`Bridge run ${run.id} has no authenticated request digest`)
           return { runId: run.id, requestDigest: run.requestDigest }
         })
-        const terminal = await Promise.all(
+        const endings = await Promise.all(
           [...runs.values()].map((run) =>
             cancelBridgeRunToTerminal(
               seam,
@@ -46,7 +46,9 @@ export function bridgeTranscript(
             ),
           ),
         )
-        if (!terminal.every(Boolean))
+        // A run the Bridge closed as `unknown` still has a record worth saving. The host judges it
+        // from its own evidence; this capture releases nothing.
+        if (endings.includes('live'))
           throw new Error('Bridge native capture has no terminal proof for every admitted run')
         return seam.harnessTranscript!({
           sessionId,

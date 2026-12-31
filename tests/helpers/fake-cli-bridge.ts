@@ -28,6 +28,8 @@ export interface FakeBridge {
 
 export async function startFakeBridge(
   turn: (body: FakeBridgeTurn, res: ServerResponse) => void | Promise<void>,
+  /** The status with which the nth cancel answer, counted from 1, closes the run. */
+  endingOf: (ask: number) => string | undefined = () => 'cancelled',
 ): Promise<FakeBridge> {
   const cancelled: string[] = []
   const server: Server = createServer((req, res) => {
@@ -67,7 +69,12 @@ export async function startFakeBridge(
       res.end(
         JSON.stringify({
           terminal: true,
-          run: { id: runId, requestDigest: FAKE_BRIDGE_RUN_DIGEST, terminal: true },
+          run: {
+            id: runId,
+            requestDigest: FAKE_BRIDGE_RUN_DIGEST,
+            terminal: true,
+            status: endingOf(cancelled.length),
+          },
         }),
       )
       return

@@ -446,7 +446,7 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
     metered(): Spend | undefined {
       return meteredSpend
     },
-    async teardown(): Promise<{ destroyed: boolean; detail?: string }> {
+    async teardown() {
       try {
         await closeActive('driver executor teardown')
       } finally {
@@ -454,12 +454,17 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
       }
       if (cleanupFailure !== undefined) throw cleanupFailure
       const unconfirmed = unconfirmedDescendants().filter(cleanupFailed)
-      return unconfirmed.length > 0
+      if (unconfirmed.length === 0) return { destroyed: true }
+      const names = unconfirmed.map((node) => node.id).join(', ')
+      const detail = `Nested executor cleanup is unconfirmed: ${names}`
+      // This manager's own agent, or one below it, may still run; its answer stands all the same.
+      return unconfirmed.every((node) => node.stopUnproven === true)
         ? {
             destroyed: false,
-            detail: `Nested executor cleanup is unconfirmed: ${unconfirmed.map((node) => node.id).join(', ')}`,
+            detail: `${detail}; ${unconfirmed.map((node) => node.detail).join('; ')}`,
+            stopUnproven: true,
           }
-        : { destroyed: true }
+        : { destroyed: false, detail }
     },
     heldEnvironments() {
       // Kept descendants stay marked `keptFor`, so the parent scope keeps them out of what a
