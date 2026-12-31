@@ -260,7 +260,7 @@ async function main(): Promise<void> {
           id: 'box-default-shot',
           async exec(command: string, options?: { sessionId?: string }) {
             order.push(`exec:${command}:streams=${order.filter((x) => x.startsWith('stream:')).length}:session=${options?.sessionId ? 'yes' : 'no'}`)
-            return { exitCode: setupFails && command === 'setup-repo' ? 1 : 0, stdout: command === 'extract-patch' ? 'PATCH' : '', stderr: '' }
+            return { exitCode: setupFails && command === 'setup-repo' ? 1 : 0, stdout: command === 'extract-patch' ? 'PATCH\n\n' : '', stderr: '' }
           },
           async *streamPrompt(_prompt: string, options?: { sessionId?: string }) {
             order.push(`stream:session=${options?.sessionId ? 'yes' : 'no'}`)
@@ -278,10 +278,11 @@ async function main(): Promise<void> {
     const boxAdapter: RuntimeBenchmark = runtimeBenchmark({
       id: 'boxy',
       loadAll: async () => [{ id: 'boxy-0', payload: { prompt: 'edit repo' }, metadata: {} }],
-      evaluate: async (_task, artifact) => ({ passed: artifact === 'PATCH', score: artifact === 'PATCH' ? 1 : 0, raw: {} }),
+      // The blank lines are part of the patch: `git apply` refuses one that lost them.
+      evaluate: async (_task, artifact) => ({ passed: artifact === 'PATCH\n\n', score: artifact === 'PATCH\n\n' ? 1 : 0, raw: {} }),
       runtime: {
         preflight: async () => {},
-        goldArtifact: async () => 'PATCH',
+        goldArtifact: async () => 'PATCH\n\n',
         workspaceSetup: () => ({ command: 'setup-repo' }),
         workspaceExtract: () => ({ command: 'extract-patch' }),
       },
@@ -299,7 +300,7 @@ async function main(): Promise<void> {
       },
     })
     assert.equal(boxy.rows[0]!.resolveRate, 1, 'workspaceExtract artifact is judged instead of fallback text')
-    assert.equal(boxy.perTask[0]?.artifact, 'PATCH')
+    assert.equal(boxy.perTask[0]?.artifact, 'PATCH\n\n')
     assert.deepEqual(boxy.perTask[0]?.usage, { input: 23, output: 7, costUsd: 0.04 })
     assert.deepEqual(boxy.perTask[0]?.execution, { phase: 'started', terminalOutcome: 'succeeded' })
     assert.equal(boxy.perTask[0]?.measurement, 'available')

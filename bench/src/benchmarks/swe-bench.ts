@@ -90,8 +90,8 @@ function scorerNamespace(): 'swebench' | 'none' {
   return namespace
 }
 /** Paths left out of a graded patch. The judge applies the gold `test_patch` itself, so an edit to a
- *  test would collide with it. Build output is not work, and a binary file in a text patch makes the
- *  whole patch fail to apply. */
+ *  test would collide with it. Build output is not work. Product code under such a path, for example
+ *  `django/test/`, is left out too. */
 export const SWE_PATCH_EXCLUDES: readonly string[] = [
   '**/tests/**',
   '**/test/**',
@@ -132,13 +132,19 @@ function stringIds(report: Record<string, unknown>, key: keyof SweReport): strin
  *  and 5.0.2 write them in `run_evaluation.py`. SWE-bench counts both as failures. */
 const PATCH_FAILURES = [/^Test timed out after \d+ seconds\.$/, /^>>>>> Patch Apply Failed:$/]
 
+const EVALUATION_ERROR = 'swebench.harness.utils.EvaluationError: '
+
 /** What `EvaluationError` said, from the instance's `run_instance.log`. The log ends each traceback
  *  with `swebench.harness.utils.EvaluationError: <id>: <message>` in 4.1.0, and with
  *  `Error in evaluation for ` before the id in 5.0.2. In 4.1.0, printing the error logs it again
- *  until Python gives up, so some lines have no message. */
+ *  until Python gives up, so some lines have no message. The log also holds the agent's diff, where
+ *  only `\n` ends a line: `^` in a regular expression would also match after a `\r` or U+2028 that
+ *  the agent wrote, and let it add an error of its own. */
 function evaluationErrors(taskId: string, log: string): string[] {
-  const lines = [...log.matchAll(/^swebench\.harness\.utils\.EvaluationError: (.*)$/gm)]
-    .map((match) => (match[1] ?? '').replace(/^Error in evaluation for /, ''))
+  const lines = log
+    .split('\n')
+    .filter((line) => line.startsWith(EVALUATION_ERROR))
+    .map((line) => line.slice(EVALUATION_ERROR.length).replace(/^Error in evaluation for /, ''))
     .filter((line) => line !== '<exception str() failed>')
     .map((line) => (line.startsWith(`${taskId}: `) ? line.slice(taskId.length + 2) : line))
   return [...new Set(lines)]
@@ -354,7 +360,8 @@ print(json.dumps(out))
 
       // Extract the patch from repo STATE, not printed text: stage every edit the
       // agent made in the cloned repo and diff it against the checked-out
-      // base_commit (`HEAD`), without `SWE_PATCH_EXCLUDES`. The
+      // base_commit (`HEAD`), without `SWE_PATCH_EXCLUDES`. Without `--binary`, one
+      // binary file makes `git apply` refuse the whole patch. The
       // paths come out `a/<repo-relative>` (cwd = repo root), matching the gold
       // patch format the swebench judge's `git apply` expects.
       // Pre-stage: clone the instance repo at base_commit into SWE_REPO_DIR so the
@@ -368,7 +375,7 @@ print(json.dumps(out))
       },
       workspaceExtract() {
         return {
-          command: `git -C ${shellQuote(SWE_REPO_DIR)} add -A && git -C ${shellQuote(SWE_REPO_DIR)} diff --cached -- . ${SWE_PATCH_EXCLUDES.map(shellQuote).join(' ')}`,
+          command: `git -C ${shellQuote(SWE_REPO_DIR)} add -A && git -C ${shellQuote(SWE_REPO_DIR)} diff --cached --binary -- . ${SWE_PATCH_EXCLUDES.map(shellQuote).join(' ')}`,
         }
       },
 

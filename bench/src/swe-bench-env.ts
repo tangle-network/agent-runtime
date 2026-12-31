@@ -151,7 +151,8 @@ export const jailPath = (_root: string, p: string): string | null => {
 export const isInsideJail = (jailRoot: string, real: string): boolean => real === jailRoot || real.startsWith(jailRoot + sep)
 
 /** Everything the agent changed, as the official flow takes it: stage all, then diff what is staged.
- *  A plain `git diff` leaves out new files. The staging uses a copy of the index, so `git status` and
+ *  A plain `git diff` leaves out new files, and without `--binary` one binary file makes `git apply`
+ *  refuse the whole patch. The staging uses a copy of the index, so `git status` and
  *  `git diff` in the workspace stay as the worker knows them. */
 async function workspacePatch(dir: string): Promise<string> {
   const scratch = mkdtempSync(join(absoluteSweTempDir(), 'swe-index-'))
@@ -164,7 +165,7 @@ async function workspacePatch(dir: string): Promise<string> {
       timeout: 60_000,
     }
     await exec('git', ['-C', dir, 'add', '-A'], options)
-    const { stdout } = await exec('git', ['-C', dir, 'diff', '--cached', '--', '.', ...SWE_PATCH_EXCLUDES], options)
+    const { stdout } = await exec('git', ['-C', dir, 'diff', '--cached', '--binary', '--', '.', ...SWE_PATCH_EXCLUDES], options)
     return stdout
   } finally {
     rmSync(scratch, { recursive: true, force: true })

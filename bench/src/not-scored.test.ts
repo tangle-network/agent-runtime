@@ -105,6 +105,8 @@ it('SWE-bench grades new files, without tests and build output, and leaves the w
   for (const dir of ['package', 'tests', '__pycache__']) mkdirSync(join(handle.id, dir))
   const paths = ['package/new.py', 'tests/helper.py', 'test_new.py', '__pycache__/a.pyc', 'fast.so']
   for (const path of paths) writeFileSync(join(handle.id, path), 'z = 3\n')
+  const binary = Buffer.from([0, 255, 1, 254])
+  writeFileSync(join(handle.id, 'package', 'table.bin'), binary)
   appendFileSync(join(handle.id, 'source.py'), 'y = 2\n')
   const status = () =>
     execFileSync('git', ['-C', handle.id, 'status', '--porcelain'], { encoding: 'utf8' })
@@ -117,10 +119,16 @@ it('SWE-bench grades new files, without tests and build output, and leaves the w
   const files = [...(sent?.model_patch ?? '').matchAll(/^diff --git a\/(\S+)/gm)]
   assert.deepEqual(
     files.map(([, path]) => path),
-    ['package/new.py', 'source.py'],
+    ['package/new.py', 'package/table.bin', 'source.py'],
   )
   assert.equal(status(), before)
   await environment.close(handle)
+  // The evaluator applies the patch to a fresh checkout.
+  const fresh = await environment.open(task)
+  execFileSync('git', ['-C', fresh.id, 'apply', '-'], { input: sent?.model_patch ?? '' })
+  assert.equal(readFileSync(join(fresh.id, 'source.py'), 'utf8'), 'x = 1\ny = 2\n')
+  assert.deepEqual(readFileSync(join(fresh.id, 'package', 'table.bin')), binary)
+  await environment.close(fresh)
 })
 
 it('the Lean verifier rejects a proof only when Lean ran', async () => {

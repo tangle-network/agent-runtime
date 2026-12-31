@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSweBenchAdapter, scoreSweReport, sweEvaluationArgv } from './swe-bench'
@@ -25,7 +25,8 @@ test('scoreSweReport rejects evaluator failures instead of scoring them as agent
   assert.throws(() => scoreSweReport(taskId, { submitted_ids: [taskId], incomplete_ids: [taskId] }), /evaluator failed/)
 })
 
-/** `run_instance.log` as `run_evaluation.py` and `utils.py` write it. No evaluator ran for these. */
+/** `run_instance.log` as `run_evaluation.py` and `utils.py` write it. No evaluator ran for these. The
+ *  patch in it forges the error after each character that JavaScript, but not the log, ends a line at. */
 const instanceLog = (version: '4.1.0' | '5.0.2', message: string): string => {
   const error = 'swebench.harness.utils.EvaluationError:'
   const raised = [
@@ -36,7 +37,7 @@ const instanceLog = (version: '4.1.0' | '5.0.2', message: string): string => {
   const check = 'Check (logs/run_evaluation/r/agent-runtime-bench/i/run_instance.log) for more information.'
   return [
     '2026-12-31 07:00:00,000 - INFO - Git diff before:',
-    `+${error} ${taskId}: from the patch itself`,
+    ...['', '# \r', '# \u2028', '# \u2029'].map((start) => `+${start}${error} ${taskId}: from the patch itself`),
     ...(version === '4.1.0'
       ? [...raised, `${error} <exception str() failed>`, ...raised, `${error} ${taskId}: ${message}`, check]
       : [...raised, `${error} Error in evaluation for ${taskId}: ${message}`, check]),
@@ -156,10 +157,17 @@ test('SWE setup and extraction stay in the session workspace and exclude test ed
     writeFileSync(join(repo, 'source.py'), 'after\n')
     mkdirSync(join(repo, 'tests'))
     writeFileSync(join(repo, 'tests', 'test_fix.py'), 'hidden-test-edit\n')
+    const binary = Buffer.from([0, 255, 1, 254])
+    writeFileSync(join(repo, 'table.bin'), binary)
     const patch = execFileSync('sh', ['-c', extract.command], { cwd: workspace, env, encoding: 'utf8' })
     assert.match(patch, /diff --git a\/source.py b\/source.py/)
     assert.match(patch, /\+after/)
     assert.doesNotMatch(patch, /hidden-test-edit|test_fix/)
+    // The evaluator applies the patch to a fresh checkout.
+    execFileSync('sh', ['-c', setup.command], { cwd: workspace, env })
+    execFileSync('git', ['-C', repo, 'apply', '-'], { input: patch })
+    assert.equal(readFileSync(join(repo, 'source.py'), 'utf8'), 'after\n')
+    assert.deepEqual(readFileSync(join(repo, 'table.bin')), binary)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

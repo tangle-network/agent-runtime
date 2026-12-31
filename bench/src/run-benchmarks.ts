@@ -421,10 +421,11 @@ const openSandboxShot: BenchShot = async ({ adapter, task, cell, prompt, attempt
           sessionId: run.sessionId,
           ...(ex.cwd ? { cwd: ex.cwd } : {}),
         })
-        const boxArtifact = (res.stdout ?? '').trim()
+        // Not trimmed: a patch may end in blank lines, and `git apply` refuses it without them.
+        const boxArtifact = res.stdout ?? ''
         if (res.exitCode !== 0)
           workspaceExtractError = `exit ${res.exitCode}: ${(res.stderr ?? '').slice(0, 160)}`
-        else if (boxArtifact.length > 0) artifact = boxArtifact
+        else if (boxArtifact.trim().length > 0) artifact = boxArtifact
         if (process.env.BENCH_ARTIFACT_DIR) {
           try {
             mkdirSync(process.env.BENCH_ARTIFACT_DIR, { recursive: true })
