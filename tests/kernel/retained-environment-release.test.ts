@@ -1850,7 +1850,9 @@ describe('retained environments at root settlement', () => {
       'task',
       { ...options, resume: true, recoverExecutor, retainedAtSettlement: 'keep' },
     )
-    const pending = ['root:s0', 'root:s1', 'root:s0', 'root:s1'].map((id) => ({
+    // `next()` tells of each manager as it settles, and a restart promises no order for that.
+    ends.sort((one, other) => (one?.handle.id ?? '').localeCompare(other?.handle.id ?? ''))
+    const pending = ['root:s0', 'root:s0', 'root:s1', 'root:s1'].map((id) => ({
       kind: 'down',
       handle: { id },
       retainedExecution: 'pending',
@@ -2018,7 +2020,9 @@ describe('retained environments at root settlement', () => {
       'task',
       { ...options, resume: true, recoverExecutor, retainedAtSettlement: 'keep' },
     )
-    const pending = ['root:s0', 'root:s1', 'root:s0', 'root:s1'].map((id) => ({
+    // `next()` tells of each manager as it settles, and a restart promises no order for that.
+    ends.sort((one, other) => (one?.handle.id ?? '').localeCompare(other?.handle.id ?? ''))
+    const pending = ['root:s0', 'root:s0', 'root:s1', 'root:s1'].map((id) => ({
       kind: 'down',
       handle: { id },
       retainedExecution: 'pending',
