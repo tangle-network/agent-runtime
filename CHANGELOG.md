@@ -1,5 +1,7 @@
 ## 17.0.3
 
+A turn's price and its token count are now known or unknown separately. A turn whose end carries a complete charge keeps that price when its token count is incomplete, and the count stays a floor with `tokensKnown: false`. A cumulative receipt that disagrees with earlier usage puts in doubt only the part that disagrees, tokens or dollars. An environment transcript whose file listing was cut at 1,000 files no longer reads as a complete native session.
+
 A manager no longer ends between two turns because its next prompt holds half a character, such as an emoji cut in two by a length limit. The half becomes `�`, and the turn runs. Before, the run failed with "candidate document must be finite, acyclic RFC 8785 JSON" and its workers' results stayed unread. Comparing two attempts of which only one names platform attachments also says what changed now instead of failing with that sentence.
 
 A manager or worker now waits for its computer, within its deadline, when Sandbox says that no host is registered yet, that a host agent or the controller is restarting, or that no spare capacity is free. Before, three such answers in a row ended it. A computer already at work still gets three minutes for a restarting host agent. `streamAgentTurn` also accepts a prompt that holds half a character and sends `�` in its place.
