@@ -819,10 +819,9 @@ export type SpawnEvent =
   | {
       /** A spawned worker ran WITHOUT the run's trace context because its backend has no channel
        *  to carry one — the severed distributed-trace hop, journaled so a disconnected child trace
-       *  is a queryable fact instead of a silent stranger tree. The child-side twin is the
-       *  `tangle.trace.unpropagated=true` span attribute a fallback-minted root stamps.
-       *  Informational: replay, `materializeTreeView`, and cost readers skip it; `seq` shares the
-       *  spawn-ordinal namespace of the `spawned` event it annotates. */
+       *  is a queryable fact instead of a silent stranger tree. Informational: replay,
+       *  `materializeTreeView`, and cost readers skip it; `seq` shares the spawn-ordinal namespace
+       *  of the `spawned` event it annotates. */
       kind: 'trace-unpropagated'
       id: NodeId
       /** The trace id the worker SHOULD have inherited. */

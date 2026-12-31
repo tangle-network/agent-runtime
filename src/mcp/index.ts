@@ -74,8 +74,3 @@ export {
   type SpawnResourceReader,
   type TemporaryReadFailure,
 } from './tools/spawn-resource-paths'
-export {
-  createPropagatingTraceEmitter,
-  readTraceContextFromEnv,
-  type TraceContext,
-} from './trace-propagation'

@@ -164,8 +164,7 @@ export interface SupervisorOpts {
    * machine emits spans that join THIS run's trace instead of opening its own root. Supply
    * `SupervisorSpanRecorder.workerTrace`; the `Scope` seeds the resolved context onto every child's
    * `ExecutorContext` and the backends with an environment channel stamp it as
-   * `TRACEPARENT` plus the legacy `TRACE_ID` / `PARENT_SPAN_ID` pair (see `worker-trace.ts` for
-   * the precedence rule and for which backends propagate). Omit and no worker environment is
+   * `TRACEPARENT` (see `worker-trace.ts` for the precedence rule and for which backends propagate). Omit and no worker environment is
    * touched at all.
    */
   readonly workerTrace?: WorkerTraceResolver

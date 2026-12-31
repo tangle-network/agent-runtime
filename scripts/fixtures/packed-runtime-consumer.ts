@@ -1,6 +1,5 @@
 
       import type {
-        AgentCandidateProfileActivation,
         AgentImprovementActivationOutcome,
         AgentImprovementProposal,
         AgentProfile,
@@ -67,7 +66,6 @@
         agentImprovementTargetProfileDiffs,
         exactProcessCandidateExperimentExecutionSupport,
         isAgentImprovementProfileSurface,
-        parseCandidateProfileMaterialization,
         prepareAgentImprovementProfileActivation,
         verifyCandidateExecutionEvidence,
         type AgentImprovementEvaluation,
@@ -202,11 +200,6 @@
       })
       const execution: Promise<CandidateExecutionEvidence> = executor.execute(executionInput)
       const evidence = verifyCandidateExecutionEvidence(storedEvidence, verification)
-      const activation: AgentCandidateProfileActivation =
-        parseCandidateProfileMaterialization(
-          evidence.materializationReceipt.profileActivation,
-          evidence.materializationReceipt.profileActivation.profilePlan.digest,
-        )
       const outcome: 'output' = exactProcessCandidateExperimentExecutionSupport.outcomes[0]
       const desiredInput: unknown = transitionInput.targets[0].desiredInput
       const currentInput: unknown = agentImprovementProfileSurfaceInput(activeProfile, 'prompt')
@@ -274,7 +267,7 @@
       void observationInput
       void observationOptions
       void execution
-      void activation
+      void evidence
       void outcome
       void desiredInput
       void currentInput

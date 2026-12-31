@@ -55,7 +55,6 @@ export type {
   AgentImprovementReviewDecision,
   CandidateExecutionEvidence,
 } from '@tangle-network/agent-interface'
-export { parseAgentCandidateProfileActivation as parseCandidateProfileMaterialization } from '../candidate-execution/profile'
 export type { Redactor } from '../redact'
 export { defaultRedactor } from '../redact'
 export type {

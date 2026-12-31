@@ -151,8 +151,8 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
   // resume off this exactly as a box id keys a sandbox session.
   const sessionId = seam.sessionId ?? `bridge-${spec.profile.name ?? 'worker'}-${randomUUID()}`
   const attemptId = ctx.node?.attemptId ?? newExecutionAttemptId(sessionId)
-  // The bridge's trace channel is the request, not an env field: the `traceparent` (+ legacy
-  // pair) headers ride every turn POST, and the bridge stamps them into the harness child's
+  // The bridge's trace channel is the request, not an env field: the `traceparent`
+  // header rides every turn POST, and the bridge stamps it into the harness child's
   // environment at spawn. Empty when the run records no spans, adding no header at all. Session
   // lineage (`x-tangle-*`, see `worker-lineage.ts`) rides the same headers when this process
   // carries a `TANGLE_RUN_ID`; one spawn is one run across all of its turns.

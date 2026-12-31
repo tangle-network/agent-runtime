@@ -689,12 +689,12 @@ export interface ExecCtx {
   /**
    * Trace id for OTEL correlation. When set alongside `traceEmitter`, the
    * exporter uses this as the parent trace for all emitted spans. Typically
-   * inherited from TRACE_ID env var in MCP subprocess mode.
+   * the caller's own trace.
    */
   traceId?: string
   /**
    * Parent span id for OTEL correlation. Loop events become children of
-   * this span. Typically inherited from PARENT_SPAN_ID env var.
+   * this span.
    */
   parentSpanId?: string
 }
