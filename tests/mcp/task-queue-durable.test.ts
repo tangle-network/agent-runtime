@@ -7,10 +7,7 @@ import {
   type DelegationStore,
   FileDelegationStore,
 } from '../../src/mcp/delegation-store'
-import {
-  type DelegationResumeDriver,
-  DelegationTaskQueue,
-} from '../../src/mcp/task-queue'
+import { type DelegationResumeDriver, DelegationTaskQueue } from '../../src/mcp/task-queue'
 import type { DelegateCodeArgs } from '../../src/mcp/types'
 
 const codeArgs: DelegateCodeArgs = { goal: 'fix bug', repoRoot: '/repo' }
