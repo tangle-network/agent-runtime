@@ -316,39 +316,67 @@ it('a machine that the end of a run finds and cannot delete is deleted for the n
   expect([ended.next, places.open]).toEqual(['done', 0])
 })
 
-it('a late first answer does not give up the machine that a second create under its key uses', async () => {
-  const { provider, standing } = await service({})
+/** A provider whose first create ignores its signal, and answers once `answer` is called. */
+function lateProvider(provider: AgentEnvironmentProvider) {
   let answer = () => {}
   const answered = new Promise<void>((resolve) => {
     answer = resolve
   })
   let asks = 0
+  const create: Create = async (input) => {
+    if (asks++ === 0) await answered
+    return provider.create(input)
+  }
+  return { provider: { ...provider, create }, answer: () => answer(), asks: () => asks }
+}
+const keyed = (key: string) => ({
+  profile: testAgentProfile(key),
+  idempotencyKey: key,
+  metadata: { retainedIdempotencyKey: key },
+})
+
+it('a late first answer does not give up the machine that a second create under its key uses', async () => {
+  const { provider, standing } = await service({})
+  const late = lateProvider(provider)
   const places = createEnvironmentPlaces(1)
   const run = new RunEnvironmentPlaces(places, new AbortController().signal, false)
-  const placed = run.of('worker', 1).provider({
-    ...provider,
-    create: async (input) => {
-      // The first request ignores its signal, and is answered after the second one.
-      if (asks++ === 0) await answered
-      return provider.create(input)
-    },
-  })
-  const input = {
-    profile: testAgentProfile('used'),
-    idempotencyKey: 'used',
-    metadata: { retainedIdempotencyKey: 'used' },
-  }
+  const placed = run.of('worker', 1).provider(late.provider)
   const limit = new AbortController()
-  const first = placed.create({ ...input, signal: limit.signal })
-  await vi.waitUntil(() => asks === 1, { timeout: 5_000 })
+  const first = placed.create({ ...keyed('used'), signal: limit.signal })
+  await vi.waitUntil(() => late.asks() === 1, { timeout: 5_000 })
   limit.abort(new Error('no answer in time'))
-  const second = await placed.create({ ...input, signal: new AbortController().signal })
-  answer()
+  const second = await placed.create({ ...keyed('used'), signal: new AbortController().signal })
+  late.answer()
   expect((await first).id).toBe(second.id)
   // Its worker left it standing, as one does whose machine is kept as evidence.
   await run.close(false)
   expect(await standing()).toEqual([second.id])
   expect(places.open).toBe(1)
+})
+
+it('a machine that answers a resumed create after the deadline is deleted at the end of the run', async () => {
+  const { provider, standing } = await service({})
+  const late = lateProvider(provider)
+  const places = createEnvironmentPlaces(1)
+  const run = new RunEnvironmentPlaces(places, new AbortController().signal, false)
+  // The journal of the process before holds the intent of the create, and no environment.
+  const intent = new Map([['cut', { key: 'cut', provider: provider.name }]])
+  run.restore(
+    [{ nodeId: 'worker', treeRoot: 'root', ended: false, environments: intent }],
+    async () => 'released',
+  )
+  const deadline = new AbortController()
+  const created = run
+    .of('worker', 1)
+    .provider(late.provider)
+    .create({ ...keyed('cut'), signal: deadline.signal })
+  await vi.waitUntil(() => late.asks() === 1, { timeout: 5_000 })
+  deadline.abort(new Error('the deadline'))
+  late.answer()
+  await created
+  expect(await standing()).toHaveLength(1)
+  await run.close(false)
+  expect([places.open, await standing()]).toEqual([0, []])
 })
 
 it('a provider whose list never answers does not hold the end of a run', async () => {

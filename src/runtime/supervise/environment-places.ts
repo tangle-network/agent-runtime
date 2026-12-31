@@ -561,9 +561,8 @@ export class EnvironmentPlace {
         state: id === undefined ? 'asked' : 'open',
         provider,
         adoptedAt: Date.now(),
-        // The resume may work in it.
-        unused: false,
-        ...(id === undefined ? {} : { environmentId: id }),
+        // The resume may work in an environment that is known.
+        ...(id === undefined ? {} : { environmentId: id, unused: false }),
       })
     }
   }
