@@ -213,26 +213,25 @@ export function sweEvaluationArgv(args: {
   readonly cacheLevel: SweBenchCacheLevel
   readonly namespace?: 'swebench' | 'none'
 }): string[] {
-  return sweEvaluationArgvForHarness(args, true)
-}
-
-function sweEvaluationArgvForHarness(args: {
-  readonly predictionsPath: string
-  readonly runId: string
-  readonly instanceId: string
-  readonly cacheLevel: SweBenchCacheLevel
-  readonly namespace?: 'swebench' | 'none'
-}, legacyFlags: boolean): string[] {
-  const common = [
+  return [
     '-m', 'swebench.harness.run_evaluation',
     '--dataset_name', DATASET,
     '--predictions_path', args.predictionsPath,
     '--run_id', args.runId,
     '--instance_ids', args.instanceId,
     '--max_workers', '1',
+    '--namespace', args.namespace ?? scorerNamespace(),
+    '--cache_level', args.cacheLevel,
   ]
-  if (!legacyFlags) return common
-  return [...common, '--namespace', args.namespace ?? scorerNamespace(), '--cache_level', args.cacheLevel]
+}
+
+/** Throws when the installed harness cannot grade `DATASET`. Version 5 reads the columns `image`,
+ *  `eval_script`, `log_parser` and `eval_type`, which are not in it, so every task would fail. */
+export async function requireGradingHarness(): Promise<void> {
+  const script = "import importlib.metadata; print(importlib.metadata.version('swebench'))"
+  const version = (await runVenvPython(script)).trim()
+  if (version.startsWith('4.')) return
+  throw new Error(`swe-bench: swebench ${version} cannot grade ${DATASET}; install swebench==4.1.0`)
 }
 
 function shellQuote(value: string): string {
@@ -263,7 +262,7 @@ export function createSweBenchAdapter(options: SweBenchAdapterOptions = {}): Run
     && typeof options.captureEvaluatorArtifacts !== 'function'
   ) throw new Error('swe-bench: captureEvaluatorArtifacts must be a function')
   let attemptSequence = 0
-  let legacyFlags: boolean | undefined
+  let harnessChecked = false
   return runtimeBenchmark({
     id: 'swe-bench-verified',
 
@@ -315,7 +314,8 @@ print(json.dumps(out))
     },
 
     async evaluate(task: BenchTask, artifact: string): Promise<BenchEvaluation> {
-      const useLegacyFlags = await ensureLegacyFlags()
+      if (!harnessChecked) await requireGradingHarness()
+      harnessChecked = true
       const runId = safeRunId('bench', task.id)
       const capture = options.captureEvaluatorArtifacts?.({
         taskId: task.id,
@@ -339,13 +339,13 @@ print(json.dumps(out))
         },
         // The official evaluation harness. Pulls/builds the instance image, applies
         // the patch, runs the test spec, writes a per-run report JSON in cwd.
-        argv: (dir) => sweEvaluationArgvForHarness({
+        argv: (dir) => sweEvaluationArgv({
           predictionsPath: join(dir, 'preds.json'),
           runId,
           instanceId: task.id,
           cacheLevel,
           namespace: scorerNamespace(),
-        }, useLegacyFlags),
+        }),
         async parseReport(dir) {
           const report = await readJsonReport<SweReport>(join(dir, `${MODEL_NAME}.${runId}.json`))
           const logDir = join(dir, 'logs', 'run_evaluation', runId, MODEL_NAME, task.id)
@@ -384,10 +384,10 @@ print(json.dumps(out))
           modules: ['swebench'],
           requireDocker: true,
           fix:
-            `Fix: (1) python3 -m venv bench/.venv && bench/.venv/bin/pip install 'swebench>=4,<6' ; ` +
+            `Fix: (1) python3 -m venv bench/.venv && bench/.venv/bin/pip install swebench==4.1.0 ; ` +
             `(2) ensure the Docker daemon is running (the judge builds per-instance images).`,
         })
-        legacyFlags = await detectLegacyFlags()
+        await requireGradingHarness()
       },
 
       async goldArtifact(task: BenchTask) {
@@ -396,20 +396,4 @@ print(json.dumps(out))
       },
     },
   })
-
-  async function detectLegacyFlags(): Promise<boolean> {
-    const script = `
-import subprocess, sys
-result = subprocess.run([sys.executable, '-m', 'swebench.harness.run_evaluation', '--help'], capture_output=True, text=True)
-if result.returncode != 0:
-    raise SystemExit(result.stderr or result.stdout or str(result.returncode))
-print('legacy' if '--namespace' in result.stdout and '--cache_level' in result.stdout else 'modern')
-`
-    return (await runVenvPython(script)).trim() === 'legacy'
-  }
-
-  async function ensureLegacyFlags(): Promise<boolean> {
-    if (legacyFlags === undefined) legacyFlags = await detectLegacyFlags()
-    return legacyFlags
-  }
 }

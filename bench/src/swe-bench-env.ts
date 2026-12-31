@@ -18,7 +18,7 @@ import { join, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { AgenticSurface, AgenticTask, AgenticTool, ArtifactHandle, SurfaceScore } from '@tangle-network/agent-runtime/kernel'
 import { runVenvPython } from './benchmarks/_harness'
-import { createSweBenchAdapter, SWE_PATCH_EXCLUDES, type SweBenchAdapterOptions } from './benchmarks/swe-bench'
+import { createSweBenchAdapter, requireGradingHarness, SWE_PATCH_EXCLUDES, type SweBenchAdapterOptions } from './benchmarks/swe-bench'
 import type { BenchTask } from './benchmarks/types'
 import { absoluteSweTempDir } from './swe-temp'
 
@@ -124,11 +124,6 @@ for namespace in ("swebench", None):
     except Exception:
         pass
 print(json.dumps(candidates))
-`
-
-const SWEBENCH_VERSION_SCRIPT = `
-import importlib.metadata
-print(importlib.metadata.version("swebench"))
 `
 
 /**
@@ -308,6 +303,8 @@ export async function createSweBenchEnvironment(
   tasks: (offset: number, n: number) => Promise<AgenticTask[]>
   adapter: ReturnType<typeof createSweBenchAdapter>
 }> {
+  // Before a worker spends anything: with the wrong harness no task could be scored.
+  await requireGradingHarness()
   const adapter = createSweBenchAdapter(opts.adapterOptions)
   // WITH-TOOLS arm: expose the jailed `run` tool + use the run-aware seed prompt. Default OFF keeps
   // the established read/edit-only baseline byte-identical.

@@ -421,7 +421,7 @@ const openSandboxShot: BenchShot = async ({ adapter, task, cell, prompt, attempt
           sessionId: run.sessionId,
           ...(ex.cwd ? { cwd: ex.cwd } : {}),
         })
-        // Not trimmed: a patch may end in blank lines, and `git apply` refuses it without them.
+        // Not trimmed: `git apply` refuses a patch that lost its last line ending.
         const boxArtifact = res.stdout ?? ''
         if (res.exitCode !== 0)
           workspaceExtractError = `exit ${res.exitCode}: ${(res.stderr ?? '').slice(0, 160)}`

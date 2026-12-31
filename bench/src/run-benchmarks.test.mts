@@ -278,7 +278,7 @@ async function main(): Promise<void> {
     const boxAdapter: RuntimeBenchmark = runtimeBenchmark({
       id: 'boxy',
       loadAll: async () => [{ id: 'boxy-0', payload: { prompt: 'edit repo' }, metadata: {} }],
-      // The blank lines are part of the patch: `git apply` refuses one that lost them.
+      // The line endings are part of the patch: `git apply` refuses one that lost the last.
       evaluate: async (_task, artifact) => ({ passed: artifact === 'PATCH\n\n', score: artifact === 'PATCH\n\n' ? 1 : 0, raw: {} }),
       runtime: {
         preflight: async () => {},

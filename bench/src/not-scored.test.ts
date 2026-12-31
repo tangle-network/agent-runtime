@@ -49,6 +49,7 @@ async function openSwe() {
     problem_statement: 'x should be 2',
   }
   writeFileSync(join(root, 'rows.json'), JSON.stringify([row]))
+  writeFileSync(join(root, 'version'), '4.1.0')
   // The interpreter is read when the module loads. GitHub addresses lead to the fixture. With a
   // file `error`, the evaluator reports an error and logs that message; without one, it crashes.
   process.env.AGENT_BENCH_PYTHON = program(
@@ -56,7 +57,10 @@ async function openSwe() {
     `root='${root}'
 case "$*" in
   *load_dataset*) cat "$root/rows.json"; exit;;
-  *--help*) echo modern; exit;;
+  *importlib.metadata*) cat "$root/version"; exit;;
+  *docker.from_env*) echo ok; exit;;
+  *--run_id*) ;;
+  *) echo "unexpected call: $*" >&2; exit 1;;
 esac
 [ -f "$root/error" ] || { echo 'evaluator down' >&2; exit 1; }
 while [ $# -gt 0 ]; do
@@ -65,7 +69,7 @@ while [ $# -gt 0 ]; do
 done
 log="logs/run_evaluation/$run/agent-runtime-bench/example-1"
 mkdir -p "$log"
-{ printf 'swebench.harness.utils.EvaluationError: Error in evaluation for example-1: '; cat "$root/error"; } > "$log/run_instance.log"
+{ printf 'swebench.harness.utils.EvaluationError: example-1: '; cat "$root/error"; } > "$log/run_instance.log"
 echo '{"submitted_ids":["example-1"],"error_ids":["example-1"]}' > "agent-runtime-bench.$run.json"`,
   )
   process.env.GIT_CONFIG_COUNT = '1'
@@ -129,6 +133,19 @@ it('SWE-bench grades new files, without tests and build output, and leaves the w
   assert.equal(readFileSync(join(fresh.id, 'source.py'), 'utf8'), 'x = 1\ny = 2\n')
   assert.deepEqual(readFileSync(join(fresh.id, 'package', 'table.bin')), binary)
   await environment.close(fresh)
+})
+
+it('SWE-bench refuses a harness that cannot grade its dataset, before any work', async () => {
+  await swe
+  const { createSweBenchEnvironment } = await import('./swe-bench-env')
+  const { createSweBenchAdapter } = await import('./benchmarks/swe-bench')
+  const { preflight } = createSweBenchAdapter().runtime
+  await preflight?.()
+  writeFileSync(join(root, 'version'), '5.0.2')
+  const refusal = /swebench 5\.0\.2 cannot grade .+; install swebench==4\.1\.0$/
+  await assert.rejects(createSweBenchEnvironment(1), refusal)
+  await assert.rejects(async () => preflight?.(), refusal)
+  writeFileSync(join(root, 'version'), '4.1.0')
 })
 
 it('the Lean verifier rejects a proof only when Lean ran', async () => {
