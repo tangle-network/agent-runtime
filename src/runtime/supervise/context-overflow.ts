@@ -160,7 +160,8 @@ export function contextOverflowOf(error: unknown): ContextOverflow | undefined {
       return { kind, code, ...(status === undefined ? {} : { status }), source: 'typed' }
     const reported = ownString(link, 'reported') ?? ''
     const [unopened] = PRINTED_NOT_REOPENED.exec(reported) ?? []
-    if (unopened !== undefined)
+    // A failure its producer typed as something else is that, whatever its text quotes.
+    if (typed === undefined && unopened !== undefined)
       return {
         kind: 'not-reopened',
         code: NOT_REOPENED_CODE,

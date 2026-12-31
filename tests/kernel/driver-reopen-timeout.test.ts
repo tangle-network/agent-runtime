@@ -13,6 +13,11 @@ const CODED = {
   errorCode: 'session_rehydration_failed',
   statusCode: 409,
 }
+/** Another failure, typed as such, whose text quotes the reopening. */
+const OTHERWISE_TYPED = {
+  error: REOPEN,
+  failure: { kind: 'caller', code: 'model_credential_refused' },
+} as const
 /** The two spellings in which one failure reached a lead, one attempt after the other. */
 const twoSpellings = (text: string) => [`codex execution failed: ${text}`, text]
 
@@ -20,9 +25,10 @@ const twoSpellings = (text: string) => [`codex execution failed: ${text}`, text]
  *  check is unmet, so their spend is no progress toward it. With `contextTransition` the run has no
  *  check, so their spend is progress. */
 async function drive(
-  errors: readonly (string | typeof CODED)[],
+  errors: readonly (string | typeof CODED | typeof OTHERWISE_TYPED)[],
   workers = 0,
   contextTransition?: DriverRetryRun['contextTransition'],
+  stopSignal?: AbortSignal,
 ) {
   const attempts: DriverAttemptRecord[] = []
   let poolTokensSpent = 0
@@ -47,6 +53,7 @@ async function drive(
     ...(contextTransition === undefined ? {} : { contextTransition }),
     budget: () => ({ tokensLeft: 1_000_000, iterationsLeft: 1_000, deadlineMs: 0 }) as never,
     signal: new AbortController().signal,
+    ...(stopSignal === undefined ? {} : { stopSignal }),
     policy: { maxConsecutiveFailures: 40, initialBackoffMs: 0, maxBackoffMs: 0 },
     onAttempt: (record) => {
       attempts.push(record)
@@ -74,18 +81,20 @@ it.each([0, 3])(
   },
 )
 
+const HANDOFF = {
+  handoff: {
+    environmentId: 'environment-1',
+    from: { sessionId: 'session-1', executionId: 'execution-2', resultRef: 'result-2' },
+    lastTurn: { resultRef: 'result-1', at: '2026-12-30T18:28:33.000Z' },
+    taskRef: 'task-1',
+    journalRows: 9,
+    budget: { tokensLeft: 1_000_000, deadlineMs: 0 },
+  },
+  lastTurn: 'Two of three parts are done.',
+}
+
 it('replaces a conversation once when no new one opens either, whatever its workers spend', async () => {
-  const { attempts, error } = await drive([CODED], 3, async () => ({
-    handoff: {
-      environmentId: 'environment-1',
-      from: { sessionId: 'session-1', executionId: 'execution-2', resultRef: 'result-2' },
-      lastTurn: { resultRef: 'result-1', at: '2026-12-30T18:28:33.000Z' },
-      taskRef: 'task-1',
-      journalRows: 9,
-      budget: { tokensLeft: 1_000_000, deadlineMs: 0 },
-    },
-    lastTurn: 'Two of three parts are done.',
-  }))
+  const { attempts, error } = await drive([CODED], 3, async () => HANDOFF)
   expect(attempts.map((record) => record.contextTransition?.outcome)).toEqual([
     undefined,
     'started',
@@ -93,6 +102,29 @@ it('replaces a conversation once when no new one opens either, whatever its work
   ])
   expect(attempts.map((record) => record.madeProgress)).toEqual([true, true, true])
   expect(error).toMatchObject({ stop: 'repeated-failure' })
+})
+
+it('sends nothing again once the run was stopped, before the failure or while it reads the handoff', async () => {
+  const before = await drive([CODED], 0, async () => HANDOFF, AbortSignal.abort('accepted'))
+  expect(before.attempts).toHaveLength(1)
+  expect(before.error).toMatchObject({ stop: 'terminal-error' })
+
+  const stop = new AbortController()
+  const handoff = async () => {
+    stop.abort('accepted')
+    return HANDOFF
+  }
+  const during = await drive([CODED], 0, handoff, stop.signal)
+  // The failure and its one retry: no new conversation starts.
+  expect(during.attempts.map((record) => record.contextTransition)).toEqual([undefined, undefined])
+  expect(during.error).toMatchObject({ stop: 'terminal-error' })
+})
+
+it('leaves a conversation alone when its producer typed another failure', async () => {
+  const { attempts } = await drive([OTHERWISE_TYPED], 0, async () => HANDOFF)
+  expect(attempts).toHaveLength(1)
+  expect(attempts[0]).toMatchObject({ classification: 'terminal' })
+  expect(attempts[0]?.contextTransition).toBeUndefined()
 })
 
 it('keeps two failures apart that begin alike or differ in one word', async () => {

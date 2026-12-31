@@ -1296,10 +1296,10 @@ export class DriverRetryLoop {
     try {
       verdict = await run.contextTransition(overflow)
     } catch (verification) {
-      // A cancel during verification ends the run as a cancel does.
-      if (run.signal.aborted) return false
       verdict = { refused: `the handoff could not be verified: ${errMessage(verification)}` }
     }
+    // A cancel or a stop during verification ends the run as such, and starts no conversation.
+    if (run.signal.aborted || run.stopSignal?.aborted === true) return false
     if ('refused' in verdict)
       return stop({ outcome: 'refused', transition, overflow, reason: verdict.refused })
     charge()
