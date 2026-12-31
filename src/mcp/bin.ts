@@ -7,9 +7,7 @@
  * Serves the ONE generic `delegate` verb (opt-in via `MCP_ENABLE_DELEGATE=1`): one intent → a
  * supervisor that authors + drives its own worker over `supervise()`, returning the delivered output
  * with its cost. The supervisor brain runs on the router; authored workers run as sub-sandboxes
- * through the `SandboxClient` the bin loads from the sandbox key. The queue-bound tools
- * (`delegate_feedback`, `delegation_status`, `delegation_history`) are served over a recorded state file
- * (`AGENT_RUNTIME_DELEGATION_STATE_FILE`).
+ * through the `SandboxClient` the bin loads from the sandbox key.
  *
  * A platform key serves one product, so the Sandbox API key and the router key are separate
  * variables: the sandbox key only constructs the Sandbox client, and the router key only reaches
@@ -35,19 +33,6 @@
  *   MCP_SUPERVISOR_INSTRUCTIONS      optional text appended to the supervisor's system prompt: the
  *                                    caller's policy for the workers it authors, such as the harness
  *                                    and model its worker boxes can run
- *   AGENT_RUNTIME_DELEGATION_STATE_FILE
- *                                    optional — absolute path of a JSON state
- *                                    file. When set, delegation records persist
- *                                    across MCP restarts (FileDelegationStore):
- *                                    status/history survive and idempotency keys
- *                                    dedupe across processes.
- *   AGENT_RUNTIME_DELEGATION_STATE_RECOVER
- *                                    set to `1` to archive a corrupt state file
- *                                    (`<file>.corrupt-<ts>`) and start empty
- *                                    instead of refusing to boot.
- *   AGENT_RUNTIME_DELEGATION_RETAIN_TERMINAL
- *                                    optional — positive integer cap on retained
- *                                    terminal records. Unset = keep forever.
  *
  * @experimental
  */
@@ -56,16 +41,13 @@ import { basename, isAbsolute } from 'node:path'
 import { FileObserverJournal } from '../durable/observer-journal'
 import type { SandboxClient } from '../runtime'
 import { delegateEnabled, resolveDelegateSupervisor } from './delegate-supervisor-provisioning'
-import { FileDelegationStore } from './delegation-store'
 import { createMcpServer } from './server'
-import { DelegationTaskQueue } from './task-queue'
 import type { DelegateHandlerOptions } from './tools/delegate'
 import {
   type McpEventSource,
   observerJournalEventSource,
   rootStreamEventSource,
 } from './tools/events'
-import { readTraceContextFromEnv, type TraceContext } from './trace-propagation'
 
 const DEFAULT_SANDBOX_BASE_URL = 'https://sandbox.tangle.tools'
 
@@ -85,17 +67,6 @@ async function main(): Promise<void> {
       process.exit(2)
     }
     sandboxClient = await loadSandboxClient(apiKey)
-  }
-
-  // The supervisor's loop topology spans export to the OTLP / Tangle Intelligence sink when
-  // OTEL_EXPORTER_OTLP_ENDPOINT is set (+ TRACE_ID / PARENT_SPAN_ID for correlation). The same
-  // context is stamped onto every delegation record so journal consumers join records into the
-  // caller's trace.
-  const traceContext = readTraceContextFromEnv()
-  if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
-    process.stderr.write(
-      `agent-runtime-mcp: exporting loop topology → ${process.env.OTEL_EXPORTER_OTLP_ENDPOINT}\n`,
-    )
   }
 
   // The ONE generic `delegate` verb — opt-in via MCP_ENABLE_DELEGATE=1. Its authoring supervisor
@@ -120,27 +91,19 @@ async function main(): Promise<void> {
     )
   }
 
-  const durableQueue = await buildDurableQueueFromEnv(traceContext)
+  if (process.env.AGENT_RUNTIME_DELEGATION_STATE_FILE?.trim()) {
+    process.stderr.write(
+      'agent-runtime-mcp: AGENT_RUNTIME_DELEGATION_STATE_FILE has no effect since 18.0: delegation_status, delegation_history and delegate_feedback were removed. The file is not read or changed.\n',
+    )
+  }
   const eventSource = await buildEventSourceFromEnv()
   const server = createMcpServer({
     ...(delegateSupervisor ? { delegateSupervisor } : {}),
     ...(eventSource ? { eventSource } : {}),
-    traceContext,
-    ...(durableQueue ? { queue: durableQueue } : {}),
   })
 
   const shutdown = () => {
     server.stop()
-    // Drain journal writes so the state file reflects the final record
-    // states before the process exits. A persist failure already routed
-    // through onPersistError; swallow the duplicate rejection here.
-    if (durableQueue) {
-      void durableQueue
-        .flush()
-        .catch(() => {})
-        .finally(() => process.exit(0))
-      return
-    }
     process.exit(0)
   }
   process.on('SIGINT', shutdown)
@@ -180,43 +143,6 @@ async function buildEventSourceFromEnv(): Promise<McpEventSource | undefined> {
   return { read: async () => [] }
 }
 
-async function buildDurableQueueFromEnv(
-  traceContext: TraceContext,
-): Promise<DelegationTaskQueue | undefined> {
-  const stateFile = process.env.AGENT_RUNTIME_DELEGATION_STATE_FILE?.trim()
-  if (!stateFile) return undefined
-  const store = new FileDelegationStore({
-    filePath: stateFile,
-    recoverCorrupt: process.env.AGENT_RUNTIME_DELEGATION_STATE_RECOVER === '1',
-  })
-  const maxTerminalRecords = parseRetention(process.env.AGENT_RUNTIME_DELEGATION_RETAIN_TERMINAL)
-  const queue = await DelegationTaskQueue.restore({
-    store,
-    traceContext,
-    ...(maxTerminalRecords !== undefined ? { maxTerminalRecords } : {}),
-    onPersistError: (error) => {
-      // Durable mode that can no longer write is a broken contract: crash
-      // loud instead of degrading to memory-only behind the caller's back.
-      process.stderr.write(`agent-runtime-mcp: ${error.message}\n`)
-      process.exit(1)
-    },
-  })
-  process.stderr.write(`agent-runtime-mcp: durable delegation state → ${stateFile}\n`)
-  return queue
-}
-
-function parseRetention(raw: string | undefined): number | undefined {
-  if (raw === undefined || raw.trim() === '') return undefined
-  const n = Number(raw)
-  if (!Number.isInteger(n) || n < 1) {
-    process.stderr.write(
-      `agent-runtime-mcp: AGENT_RUNTIME_DELEGATION_RETAIN_TERMINAL must be a positive integer, got "${raw}"\n`,
-    )
-    process.exit(2)
-  }
-  return n
-}
-
 /** The Sandbox API key: the dedicated variable when set, else the legacy single key. The router key
  *  (`MCP_SUPERVISOR_ROUTER_KEY`) is read only by the supervisor provisioning. */
 function sandboxApiKey(env: NodeJS.ProcessEnv): string | undefined {
@@ -225,7 +151,7 @@ function sandboxApiKey(env: NodeJS.ProcessEnv): string | undefined {
 
 async function loadSandboxClient(apiKey: string | undefined): Promise<SandboxClient> {
   // Diagnostic mode: AGENT_RUNTIME_MCP_ALLOW_NO_KEY=1 enables tools/list without
-  // sandbox creds, and with a delegation state file status / history / feedback too.
+  // sandbox creds.
   // `delegate` requires a real client; the stub fails loud at create() so the
   // agent observes the cause instead of silent success.
   if (!apiKey) {

@@ -4,8 +4,8 @@
 > Check `package.json`, the generated API docs, the current [`driverAgent` source](../../src/runtime/supervise/driver-brain-agent.ts) and [status summary](README.md#status-summary) for the release in your checkout.
 > Findings 1, 3, 4, 10, 11 and 12 are closed: supervised trees resume from their journal, the coordination MCP authenticates,
 > the coordination side-log is durable, the fenced SQL context is the multi-process owner, `ConversationJournal` was deleted,
-> and `tests/durability/` kills real processes. Finding 5 is narrowed to `SpawnJournal` plus delegation status.
-> Finding 2 (delegation idempotency is process-local) and finding 7 for delegation cancellation remain open.
+> and `tests/durability/` kills real processes. Runtime 18.0 deleted the delegation queue,
+> which closes finding 2, finding 5 and finding 7 for delegation cancellation. Its files, named below, are gone.
 > See [durability.md](../durability.md) for the current owner map and [reliability.md](./reliability.md) for limits.
 > Current coordination implementation: `src/mcp/tools/coordination-manager.ts`; existing local HTTP cases: `tests/kernel/coordination-mcp.test.ts` (fixture workers, not hosted execution).
 > The original observations remain unchanged as historical evidence.

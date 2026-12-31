@@ -1,8 +1,8 @@
 /**
  * Shared wire contracts for the in-process stdio MCP servers.
  *
- * Keeping these types in one module prevents the delegation and generic tool
- * servers from accepting subtly different JSON-RPC messages.
+ * Keeping these types in one module prevents `createMcpServer` and the generic tool
+ * server from accepting subtly different JSON-RPC messages.
  *
  * @experimental
  */

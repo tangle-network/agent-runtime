@@ -1,6 +1,6 @@
 type: major
 ---
-Removed old spellings, and exports that no Tangle repository used. Runs, journals and delegation files that 17.x stored still load.
+Removed old spellings, and exports that no Tangle repository used. Runs and journals that 17.x stored still load.
 
 **Replace**
 - `ToolLoopResult.cappedOut`: read `stopReason !== 'completed'`.
