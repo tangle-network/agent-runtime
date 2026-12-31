@@ -126,7 +126,13 @@ async function* streamCliLeaf(args: StreamCliArgs): AsyncIterable<UsageEvent> {
     ...(args.seam.cwd ? { cwd: args.seam.cwd } : {}),
     // Trace context above ambient `process.env` (whose ids describe the SUPERVISOR's place in an
     // outer trace, not this child's) and below `seam.env` (a deliberate operator declaration).
-    env: { ...process.env, ...args.traceEnv, ...args.seam.env },
+    env: {
+      ...process.env,
+      // The pair that older tools set names another trace than a new `TRACEPARENT`.
+      ...(args.traceEnv.TRACEPARENT && { TRACE_ID: undefined, PARENT_SPAN_ID: undefined }),
+      ...args.traceEnv,
+      ...args.seam.env,
+    },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   args.onProc(proc)

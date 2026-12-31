@@ -223,6 +223,9 @@ describe('a spawned worker inherits the run trace and the spawning node span', (
     // run root", and a worker filed under the root loses the whole middle of the tree.
     const { exporter, spans } = recordingExporter()
     const recorder = recorderWith(exporter)
+    // The pair of an outer trace must not reach the worker beside its new TRACEPARENT.
+    process.env.TRACE_ID = 'outer-trace'
+    process.env.PARENT_SPAN_ID = 'outer-span'
     const journal = new InMemorySpawnJournal()
     const mid = scriptedDriver(
       'mid',
