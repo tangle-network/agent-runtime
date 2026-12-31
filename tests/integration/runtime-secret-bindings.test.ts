@@ -315,6 +315,28 @@ it('keeps a run through a renewal that lands after the lease: the expired bearer
     stored: 0,
   })
 })
+it('ends the manager with the refusal once its bearer ran out and its holder refused a new one', async () => {
+  expect(await run('renewal-refused')).toMatchObject({
+    settled: false,
+    mcpAccepted: false,
+    priorListsToolsAfterRenewal: true,
+    expiredHolderStopsManager: true,
+    stopReason: expect.stringMatching(
+      /^coordination credential ran out and its holder refused a new one: .*its grant lapsed/,
+    ),
+    updates: 0,
+    deleteCalls: 1,
+  })
+})
+it('starts the next turn of a file-output lead on the bearer its box holds while none newer is acknowledged', async () => {
+  expect(await run('file-turns')).toMatchObject({
+    resultKind: 'winner',
+    settled: true,
+    fileTurns: 2,
+    mcpAccepted: true,
+    updates: 0,
+  })
+})
 it('rebinds an existing quiescent host secret through acknowledged update before dispatch', async () => {
   expect(await run('quiescent-rebind')).toMatchObject({
     settled: true,
@@ -338,5 +360,17 @@ it('resumes a committed retained run in a new process and rekeys before its next
     updates: 1,
     stored: 0,
     noRawCreate: true,
+  })
+})
+it('resumes a lead whose box did not acknowledge the new bearer: the one it holds still works', async () => {
+  expect(await run('restart-unacknowledged')).toMatchObject({
+    resumed: true,
+    priorProcessKilledAfterCommit: true,
+    renewalMissed: true,
+    earlierAccepted: true,
+    issuerPolicyPreserved: true,
+    creates: 1,
+    nativeTurns: 2,
+    stored: 0,
   })
 })

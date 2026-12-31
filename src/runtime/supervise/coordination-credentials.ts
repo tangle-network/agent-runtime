@@ -11,11 +11,24 @@ export const coordinationControlToolNames = Object.freeze([
 ] as const)
 
 type Headers = Readonly<Record<string, string>>
+
+/** The first installation of a restarted process is not acknowledged, and its holder still has the
+ *  bearer an earlier process signed. `cause` is what the holder answered. */
+export class EarlierCredentialHeldError extends Error {
+  constructor(cause: unknown) {
+    super('the holder keeps the coordination credential of an earlier process', { cause })
+    this.name = 'EarlierCredentialHeldError'
+  }
+}
+
 export interface CoordinationCredentials {
   rotate(managerOnly?: boolean): void
   /** Both bearers remain valid until the trusted holder acknowledges installation. A failed install may have reached its holder, so it is offered again until it lapses. */
   replace(install: (headers: Headers) => Promise<void>): Promise<void>
   setAudience(audience: string): void
+  /** Accept what an earlier process of this actor signed, also after `rotate`: a bound holder has
+   *  its one bearer replaced in place, for every invocation it serves. */
+  acceptEarlier(): void
   refused(supplied: Buffer): 'scope-stopped' | 'credential-refused' | undefined
   readerRefused(supplied: Buffer): boolean
   controllerRefused(supplied: Buffer): 'scope-stopped' | 'credential-refused' | undefined
@@ -168,6 +181,9 @@ export function createCoordinationCredentials(input: {
     replace,
     setAudience: (next) => {
       audience = next
+    },
+    acceptEarlier: () => {
+      allowLegacy = true
     },
     refused(supplied) {
       if (input.scopeSignal.aborted) return 'scope-stopped'

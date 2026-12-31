@@ -9,7 +9,10 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { ProxySecretReceiptSchema } from '@tangle-network/agent-interface'
+import {
+  AGENT_PROFILE_MATERIALIZATION_AXES,
+  ProxySecretReceiptSchema,
+} from '@tangle-network/agent-interface'
 import {
   createTangleProvider,
   defaultTangleSandboxCapabilities,
@@ -20,6 +23,7 @@ import './loopback-name.mjs'
 
 const [mode, certificate, key] = process.argv.slice(2)
 const RENEWAL_FAILS = ['renewal-unacknowledged', 'renewal-past-lease']
+const restarts = ['restart', 'restart-unacknowledged'].includes(mode)
 const priorDelivery = ['legacy-store', 'local-claude', 'local-pi', 'trailing-dot'].includes(mode)
 const safeFailure = (text) =>
   String(text ?? '')
@@ -35,6 +39,7 @@ const profile = {
 }
 if (mode === 'local-claude') profile.harness = 'claude-code'
 if (mode === 'local-pi') profile.harness = 'pi'
+if (mode === 'file-turns') profile.tools = { agent_runtime_coordination_submit_result: true }
 const callerBinding = {
   envName: 'CALLER_ALIAS',
   secretRef: { kind: 'secret-ref', key: 'CALLER_SECRET' },
@@ -76,6 +81,8 @@ let prepared = false,
   metadataGets = 0,
   updates = 0,
   renewalMisses = 0,
+  earlierAccepted = false,
+  fileTurns = 0,
   committedAccepted = false,
   expiredRefusedWhileRetrying = false,
   handoverOverlap = false,
@@ -223,6 +230,80 @@ const tls = createTlsServer(
     }
   },
 )
+/**
+ * A lead whose harness hands in a file: before each turn Runtime revokes the bearer of the last one.
+ * Its box holds the first one, and the secret store answers every later value with 503.
+ */
+const fileOutputLead = (provider) => ({
+  deliverable: { check: (value) => value?.custody === 'complete' },
+  continuation: {
+    maxBarren: 5,
+    failures: 'verbatim',
+    panel: 'off',
+    bar: 'off',
+    profile: {
+      id: 'file-turns',
+      opening: 'The checked result is still due.',
+      plan: 'Submit the checked result.',
+      rules: 'Use the provided coordination tool.',
+      headings: {
+        failures: 'Failures',
+        protected: 'Passing',
+        changed: 'Changes',
+        findings: 'Findings',
+        bar: 'Bar',
+        plan: 'Plan',
+        rules: 'Rules',
+      },
+    },
+  },
+  driveHarnessMaterialization: {
+    name: 'file-turns',
+    axes: AGENT_PROFILE_MATERIALIZATION_AXES,
+  },
+  driveHarness: Object.assign(
+    async (drive) => {
+      if (++fileTurns === 1) {
+        const name = `AGENT_RUNTIME_COORDINATION_TOKEN_${'F'.repeat(24)}`
+        const policy = {
+          proxySecrets: [
+            {
+              envName: name,
+              secretRef: { kind: 'secret-ref', key: name },
+              hosts: [host],
+              presentation: { type: 'bearer' },
+            },
+          ],
+        }
+        let revision
+        await drive.coordinationBindCredential(async (headers) => {
+          const value = headers.Authorization.slice(7)
+          const receipt =
+            revision === undefined
+              ? await provider.secrets.create(name, value, policy)
+              : await provider.secrets.update(name, value, {
+                  ...policy,
+                  expectedUpdatedAt: revision,
+                })
+          revision = receipt.updatedAt.toISOString()
+        })
+        return
+      }
+      const submitted = await fetch(drive.coordinationMcpUrl, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${issued}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'file',
+          method: 'tools/call',
+          params: { name: 'submit_result', arguments: { result: { custody: 'complete' } } },
+        }),
+      })
+      mcpAccepted = submitted.status === 200
+    },
+    { withFileOutput: (submission, accept) => accept(submission, () => {}) },
+  ),
+})
 const api = createServer(async (request, response) => {
   const path = new URL(request.url, 'http://fixture').pathname
   requests.push(`${request.method} ${path}`)
@@ -316,12 +397,19 @@ const api = createServer(async (request, response) => {
       // Sandbox stores, then re-keys holders: a miss leaves the value stored and the fence moved.
       if (
         (mode === 'renewal-unacknowledged' && !renewalMisses) ||
-        (mode === 'renewal-past-lease' && Date.now() < issuedAt + 2600)
+        (mode === 'renewal-past-lease' && Date.now() < issuedAt + 2600) ||
+        (mode === 'restart-unacknowledged' && nativeTurns < 2) ||
+        ['file-turns', 'renewal-refused'].includes(mode)
       ) {
         renewalMisses++
         stored.set(name, body.value)
         revisions.set(name, nextRevision())
         assert.deepEqual(proxySecretReceipt, installedBefore)
+        if (mode === 'renewal-refused')
+          return answer(response, 409, {
+            code: 'INVALID_STATE',
+            message: 'every holder refused the new value: its grant lapsed',
+          })
         return answer(response, 503, {
           code: 'UNAVAILABLE',
           message: `Secret ${name} is stored but live re-key was not acknowledged by sandbox-fixture`,
@@ -410,13 +498,13 @@ const api = createServer(async (request, response) => {
         agentInterface: '0.49.0',
         sidecarVersion: 'fixture',
         image: 'fixture',
-        dispatch: { runControlRef: mode === 'restart', executionIdOnAdmission: mode === 'restart' },
+        dispatch: { runControlRef: restarts, executionIdOnAdmission: restarts },
         cancel: {
-          canonicalRunCancellation: mode === 'restart',
-          digestBound: mode === 'restart',
-          idempotent: mode === 'restart',
+          canonicalRunCancellation: restarts,
+          digestBound: restarts,
+          idempotent: restarts,
         },
-        runs: { executionScopedStatus: mode === 'restart', eventReplay: mode === 'restart' },
+        runs: { executionScopedStatus: restarts, eventReplay: restarts },
         interactions: { responseDedupe: false },
       })
     if (path.endsWith('/backend')) return answer(response, 200, { type: profile.harness })
@@ -452,7 +540,7 @@ const api = createServer(async (request, response) => {
       return
     }
     const replay = path.match(/\/agents\/run\/([^/]+)\/events$/)
-    if (mode === 'restart' && (replay || path.endsWith('/agents/events'))) {
+    if (restarts && (replay || path.endsWith('/agents/events'))) {
       const executionId =
         replay?.[1] ?? new URL(request.url, baseUrl).searchParams.get('executionId')
       const run = [...nativeRuns.values()].find(
@@ -491,26 +579,30 @@ const api = createServer(async (request, response) => {
             jsonrpc: '2.0',
             id: 1,
             method: 'tools/call',
-            params:
-              mode === 'restart'
-                ? {
-                    name: 'submit_result',
-                    arguments: { result: { answer: 'custody-resume-delivered' } },
-                  }
-                : { name: 'stop', arguments: { reason: 'HTTP custody proof complete' } },
+            params: restarts
+              ? {
+                  name: 'submit_result',
+                  arguments: { result: { answer: 'custody-resume-delivered' } },
+                }
+              : { name: 'stop', arguments: { reason: 'HTTP custody proof complete' } },
           }),
         })
         return { status: result.status, body: await result.json() }
       }
-      if (mode === 'restart') {
+      if (restarts) {
         const executionId = request.headers['x-execution-id'] ?? body.executionId
         if (nativeTurns) {
-          assert.ok(updates > 0)
-          assert.notEqual(value, issued)
-          rekeyBeforeResumedDispatch = true
-          const accepted = await rpc(`Bearer ${value}`)
+          const unacknowledged = mode === 'restart-unacknowledged'
+          if (!unacknowledged) {
+            assert.ok(updates > 0)
+            assert.notEqual(value, issued)
+            rekeyBeforeResumedDispatch = true
+          }
+          // Its proxy sends what it was last given: no re-key of the new value reached it.
+          const accepted = await rpc(`Bearer ${unacknowledged ? issued : value}`)
           assert.equal(accepted.status, 200)
           assert.notEqual(accepted.body.result?.isError, true)
+          earlierAccepted = unacknowledged
         }
         nativeTurns++
         const common = { sessionId: body.sessionId, executionId }
@@ -545,7 +637,7 @@ const api = createServer(async (request, response) => {
         response.end(frames)
         return
       }
-      if (['renewal', 'stale-holder', ...RENEWAL_FAILS].includes(mode)) {
+      if (['renewal', 'stale-holder', 'renewal-refused', ...RENEWAL_FAILS].includes(mode)) {
         const list = async (value) => {
           const listed = await fetch(attachment.url, {
             method: 'POST',
@@ -556,6 +648,14 @@ const api = createServer(async (request, response) => {
           return listed.status === 200 && tools.some((tool) => tool.name === 'stop')
         }
         const deadline = Date.now() + 20_000
+        if (mode === 'renewal-refused') {
+          priorListsToolsAfterRenewal = await list(issued)
+          // The bearer of 3 s is offered a successor after 1.5 s and again a second later.
+          while ((renewalMisses < 2 || Date.now() < issuedAt + 3300) && Date.now() < deadline)
+            await delay(20)
+          expiredHolderStopsManager =
+            !(await list(issued)) && !(await list(stored.get(reference.key)))
+        }
         if (mode === 'renewal-past-lease') {
           while (Date.now() < issuedAt + 1700) await delay(20)
           expiredRefusedWhileRetrying = !(await list(issued))
@@ -563,9 +663,11 @@ const api = createServer(async (request, response) => {
         while (!renewalMisses && RENEWAL_FAILS.includes(mode) && Date.now() < deadline)
           await delay(20)
         if (RENEWAL_FAILS.includes(mode)) committedAccepted = await list(stored.get(reference.key))
-        while (!updates && Date.now() < deadline) await delay(20)
-        assert.ok(updates > 0)
-        if (mode !== 'renewal-past-lease') priorListsToolsAfterRenewal = await list(issued)
+        if (mode !== 'renewal-refused') {
+          while (!updates && Date.now() < deadline) await delay(20)
+          assert.ok(updates > 0)
+          if (mode !== 'renewal-past-lease') priorListsToolsAfterRenewal = await list(issued)
+        }
         if (mode === 'stale-holder') {
           while (Date.now() < issuedAt + 4500) await delay(20)
           expiredHolderStopsManager =
@@ -622,11 +724,11 @@ try {
     }),
     capabilities,
   })
-  if (mode === 'restart') {
+  if (restarts) {
     let firstDiagnostic = ''
     const directory = await mkdtemp(join(tmpdir(), 'runtime-custody-resume-'))
     const helper = fileURLToPath(new URL('./runtime-secret-resume.mjs', import.meta.url))
-    const args = ['--dns-result-order=ipv4first', helper, baseUrl, publicUrl, directory]
+    const args = ['--dns-result-order=ipv4first', helper, baseUrl, publicUrl, directory, mode]
     const child = spawn(process.execPath, [...args, 'first'], { stdio: ['ignore', 'pipe', 'pipe'] })
     child.stderr.on('data', (chunk) => {
       firstDiagnostic += chunk.toString()
@@ -659,9 +761,10 @@ try {
       const { stdout } = await resuming.catch((error) => {
         throw new Error(`resumed coordinator failed: ${safeFailure(error.stderr)}`)
       })
-      assert.equal(JSON.parse(stdout.trim().split('\n').at(-1)).resumed, true)
+      const ended = JSON.parse(stdout.trim().split('\n').at(-1))
+      assert.equal(ended.resumed, true, `the resumed lead ended: ${safeFailure(ended.failure)}`)
       // The same authority with what is left of this process's deadline, not the first one's.
-      const [{ ttlSeconds: replayedTtl, ...replayed }] = policyRequests.at(-1)
+      const [{ ttlSeconds: replayedTtl, ...replayed }] = policyAttempts.at(-1)
       const [{ ttlSeconds: originalTtl, ...original }] = originalPolicy
       assert.deepEqual(replayed, original)
       assert.ok(
@@ -673,6 +776,8 @@ try {
           resumed: true,
           priorProcessKilledAfterCommit: true,
           rekeyBeforeResumedDispatch,
+          earlierAccepted,
+          renewalMissed: renewalMisses > 0,
           issuerPolicyPreserved: assertPolicyIdentity(),
           originalRootAuthorityReplayed: true,
           creates: creates.length,
@@ -719,7 +824,11 @@ try {
                 : { deadlineMs: 10000 }),
             },
             perWorker: { maxIterations: 1, maxTokens: 100 },
-            driverRetry: { enabled: false },
+            driverRetry:
+              mode === 'file-turns'
+                ? { maxAttempts: 3, initialBackoffMs: 10, maxBackoffMs: 10 }
+                : { enabled: false },
+            ...(mode === 'file-turns' ? fileOutputLead(provider) : {}),
             finalizer: () => (mcpAccepted ? { custody: 'complete' } : undefined),
             coordination: {
               authentication:
@@ -736,9 +845,9 @@ try {
                               ttlMs: 1500,
                               signingKeys: { activeKeyId: 'k', keys: { k: 'k'.repeat(48) } },
                             }
-                          : mode === 'stale-holder'
+                          : ['stale-holder', 'renewal-refused'].includes(mode)
                             ? {
-                                ttlMs: 4000,
+                                ttlMs: mode === 'stale-holder' ? 4000 : 3000,
                                 signingKeys: { activeKeyId: 'k', keys: { k: 'k'.repeat(48) } },
                               }
                             : true,
@@ -838,6 +947,7 @@ try {
         publicSessionSafe,
         privateTurns: privateTurns.length,
         updates,
+        fileTurns,
         handoverOverlap,
         priorListsToolsAfterRenewal,
         expiredHolderStopsManager,

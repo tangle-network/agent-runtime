@@ -44,12 +44,15 @@ Scenario coverage lives in `tests/kernel/supervise-retained-owner-pending.test.t
   installation can miss the process that presents the bearer, and revoking at acknowledgement left
   institutional-compiler-20261031f's root without its coordination tools. Only `rotateCredential()`
   revokes at once.
+- An unacknowledged renewal is offered again, at most a minute apart, and the manager works on with
+  the bearer its box holds. That includes a restart: a signed bearer of the earlier process stays
+  valid until its own expiry. The start of a turn never replaces the bearer of a bound holder.
 - A signed bearer of the manager that arrives after its lease ended means no renewal reached its
-  holder. The manager stops, and the run's continuation names the cause; it never runs on without
-  its coordination tools.
+  holder, or that its holder refused every new one. The manager stops, and the run's continuation
+  names the cause; it never runs on without its coordination tools.
 
-Scenario coverage lives in `tests/integration/runtime-secret-bindings.test.ts` (`renewal` and
-`stale-holder`).
+Scenario coverage lives in `tests/integration/runtime-secret-bindings.test.ts` (`renewal`,
+`stale-holder`, `renewal-refused`, `file-turns` and `restart-unacknowledged`).
 
 # Manager owner share
 
