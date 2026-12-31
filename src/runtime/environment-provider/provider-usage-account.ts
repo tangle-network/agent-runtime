@@ -258,6 +258,9 @@ export class ProviderUsageAccount {
       ? undefined
       : (this.pendingEstimate ?? (this.usd === 0 ? this.catalogPrice() : undefined))
     const estimate = estimated ?? 0
+    // Counted once: a turn that fails after this settles its work again.
+    this.pendingUnpricedWork = false
+    this.pendingEstimate = undefined
     this.sawUnknownCostReceipt = true
     this.saidUnknownCost = true
     this.usd += estimate

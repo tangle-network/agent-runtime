@@ -3,6 +3,7 @@ import { ValidationError } from '../../errors'
 import { persistHarnessTranscript } from '../harness-transcript'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { budgetUsd, chargedTokens, usdLimitHolds } from '../util'
+import { budgetLeases, type ReservationTicket } from './budget'
 import { notifyExecutionAdmitted } from './executor-observation'
 import { executorFailureReason } from './executor-outcome'
 import { recordHarnessTranscriptEvidence } from './harness-transcript-evidence'
@@ -26,6 +27,7 @@ import type { Budget, NodeExecutionIdentity, NodeId, SpawnOpts, Spend } from './
 /** Own the retained child invocation and its durable writes. */
 export function createChildRetention({
   args,
+  ticket,
   controller,
   id,
   ordinal,
@@ -41,6 +43,7 @@ export function createChildRetention({
   completeEvidence,
 }: {
   args: ScopeArgs
+  ticket: ReservationTicket
   controller: AbortController
   id: NodeId
   ordinal: number
@@ -137,6 +140,8 @@ export function createChildRetention({
         { ...result, outRef },
         'accepted retained child result',
       )
+      // A stop during these writes counted the worker's cost as unknown. The result names it.
+      if (controller.signal.aborted) budgetLeases.get(args.pool)?.stream(ticket, result.spent)
       readLive().recoveryPending = false
       readLive().readPendingSpend = undefined
       // Nothing of the recovered execution is left to read. A later deadline stops what follows it.

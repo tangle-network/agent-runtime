@@ -376,6 +376,7 @@ class ScopeSpawner<Out> {
     const traceRoots = traceRootWriter(args.blobs, id)
     const retention = createChildRetention({
       args,
+      ticket,
       controller,
       id,
       ordinal: child.ordinal,
