@@ -186,7 +186,9 @@ function noteLine(event: CoordinationEvent): NoteLine | undefined {
             ? 'finished, and its result did not pass its check'
             : 'finished, and nothing checked its result'
     const left =
-      unprovenStop === undefined ? '' : `. Its agent may still be running${because(unprovenStop)}`
+      unprovenStop === undefined
+        ? ''
+        : `. Its environment was not confirmed closed${because(unprovenStop)}`
     return { worker: id, text: `${how}${left}. Its result: ${read}`, word: 'finished' }
   }
   if (event.type === 'finding') {
