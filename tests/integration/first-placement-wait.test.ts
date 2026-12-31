@@ -340,7 +340,8 @@ it.each([
     // No environment is asked for once the limit is closed, and the unsent turn costs nothing.
     expect(asked).toHaveLength(creates)
     expect(result.spentTotal).toMatchObject({ usd: 2 })
-    expect(result.spentTotal.usdKnown).toBe(queued === 'done' ? false : undefined)
+    // The receipt is the whole bill, unless the queued worker ran too: its use names no cost.
+    expect(result.spentTotal.usdKnown).toBe(queued === 'down')
   },
   60_000,
 )
