@@ -136,6 +136,19 @@ export async function readTopAgentHistory(
   return [...rows, ...progress]
 }
 
+/** The transcript a receipt names, read once, or nothing when the run folder no longer holds it. */
+async function heldTranscript(ref: string, blobs: Pick<ResultBlobStore, 'get'>) {
+  const held = await blobs.get(ref)
+  return held === undefined ? undefined : { get: async () => held }
+}
+
+/** A lost file is a fault of this one source: the viewer names it and still shows the rest of the worker. */
+const lostTranscript = (ref: string) => ({
+  status: 'missing' as const,
+  source: 'Runtime transcript receipt',
+  reason: `The run recorded a transcript, but its file is gone from the run folder: ${ref}`,
+})
+
 /** Resolve ordinary Runtime transcript evidence, never a product-specific capture registry. */
 export async function readTopAgentInspection({
   worker,
@@ -168,7 +181,9 @@ export async function readTopAgentInspection({
       },
       files,
     }
-  const metadata = await harnessTranscriptArtifact(evidence, blobs, { content: false, signal })
+  const held = await heldTranscript(evidence.transcriptRef, blobs)
+  if (!held) return { coverage: lostTranscript(evidence.transcriptRef), files }
+  const metadata = await harnessTranscriptArtifact(evidence, held, { content: false, signal })
   if (!metadata) throw new Error('Available transcript receipt has no metadata')
   const binding = inspectionBinding(metadata, worker, runId)
   if (binding.mismatch.length)
@@ -181,7 +196,7 @@ export async function readTopAgentInspection({
       },
       files,
     }
-  const artifact = await harnessTranscriptArtifact(evidence, blobs, { artifacts, signal })
+  const artifact = await harnessTranscriptArtifact(evidence, held, { artifacts, signal })
   if (!artifact) throw new Error('Available transcript receipt has no artifact')
   const projection = harnessSessionRows(await readSessions(artifact, signal))
   const reasons = [
@@ -445,7 +460,10 @@ export function createTopAgentStream(generation: number) {
 }
 
 /** Router records are Runtime's canonical ToolLoopMessageRecord, not a native file heuristic. */
-export async function retainedRouterInspection(worker: WorkerView, runDir?: string) {
+export async function retainedRouterInspection(
+  worker: WorkerView,
+  runDir?: string,
+): Promise<TopInspection | undefined> {
   const evidence = worker.harnessTranscript
   if (
     !runDir ||
@@ -454,10 +472,12 @@ export async function retainedRouterInspection(worker: WorkerView, runDir?: stri
     !worker.endedAt
   )
     return undefined
-  const artifact = await harnessTranscriptArtifact(
-    evidence,
+  const held = await heldTranscript(
+    evidence.transcriptRef,
     new FileResultBlobStore(join(runDir, 'blobs')),
   )
+  if (!held) return { coverage: lostTranscript(evidence.transcriptRef) }
+  const artifact = await harnessTranscriptArtifact(evidence, held)
   if (!artifact || !('files' in artifact)) return undefined
   const records = artifact.files.flatMap((file) =>
     'content' in file
