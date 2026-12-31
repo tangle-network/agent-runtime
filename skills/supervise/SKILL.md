@@ -43,6 +43,8 @@ A research director also carries the [research authoring reference](../profile-a
 6. After recovery, reconcile the journal, roster, settlements, questions, findings, and spend before creating replacements.
 
 Use `continuity: 'resume'` to continue the most recent settled worker with that profile name.
+A worker on a provider's own computer resumes on a new one: its earlier files are gone, and its conversation too unless the provider kept it elsewhere.
+Write what it needs into the task.
 A resumed assignment is a new execution and cannot carry a run-once key.
 Completed keys resolve to committed results; an uncertain prior dispatch must be reconciled before replacement.
 Stop at checked success, an authorized resource limit, cancellation, or a demonstrated dead end.
