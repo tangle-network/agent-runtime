@@ -535,4 +535,55 @@ describe('pursuit projection usage and totals', () => {
       await rm(runDir, { recursive: true, force: true })
     }
   })
+
+  it('lets a lead without a dollar limit hire nobody once the limit above it closes', async () => {
+    const runDir = await mkdtemp(join(tmpdir(), 'pursuit-closed-above-'))
+    const context = createFileRunContext(runDir, { withDriver: true })
+    const agent = (name: string, act: Agent<unknown, unknown>['act']) =>
+      driverChild(testAgentProfile(name), { name, act }, context.journal)
+    let close!: () => void
+    const closed = new Promise<void>((resolve) => {
+      close = resolve
+    })
+    let late: ReturnType<Scope<unknown>['spawn']> | undefined
+    try {
+      const result = await createSupervisor<unknown, unknown>().run(
+        {
+          name: 'root',
+          async act(_task, scope) {
+            const helper = agent('late', async () => 'late')
+            const lead = agent('lead', async (_brief, team) => {
+              await closed
+              late = team.spawn(helper, null, { label: 'late', budget: { maxIterations: 1 } })
+              return 'the answer'
+            })
+            const hired = scope.spawn(lead, null, { label: 'lead', budget: { maxIterations: 9 } })
+            expect(hired.ok).toBe(true)
+            const unpriced = agent('unpriced', async (_brief, own) => {
+              await own.meter({ ...zeroSpend(), usdKnown: false })
+              return 'finished'
+            })
+            const first = await hire(scope, unpriced, 'unpriced', { maxIterations: 1 })
+            expect(first).toMatchObject({ kind: 'done', out: 'finished' })
+            expect(scope.budget).toMatchObject({ usdLeft: 0, usdKnown: false })
+            close()
+            const second = await scope.next()
+            return second?.kind === 'done' ? second.out : undefined
+          },
+        },
+        null,
+        { ...context, resume: false, runId: 'closed-above', budget: { maxUsd: 20 }, maxDepth: 4 },
+      )
+      expect(late).toMatchObject({
+        ok: false,
+        reason: 'budget-exhausted',
+        shortfalls: [{ channel: 'usd', closedByUnknownSpend: true }],
+      })
+      // The lead's own answer costs nothing more, so it stands.
+      expect(result).toMatchObject({ kind: 'winner', out: 'the answer' })
+    } finally {
+      close()
+      await rm(runDir, { recursive: true, force: true })
+    }
+  })
 })

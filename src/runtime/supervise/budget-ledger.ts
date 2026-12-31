@@ -324,7 +324,10 @@ export function ledgerShortfalls(
     else if (limit > state.remaining)
       short(`resource:${name}`, limit, state.remaining, state.reserved)
   }
-  if (l.usdCapped && l.usdTainted) short('usd', wantUsd, 0, 0, true)
+  // A pool with no dollar limit of its own spends under the nearest one above it.
+  let dollars = l
+  while (!dollars.usdCapped && dollars.parent) dollars = dollars.parent.ledger
+  if (dollars.usdCapped && dollars.usdTainted) short('usd', wantUsd, 0, 0, true)
   const kept = (share = 0, spent: number) => Math.max(0, share - spent)
   // The active turn consumes the owner's kept share before it consumes unallocated funds.
   const tokensFree =

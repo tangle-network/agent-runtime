@@ -4,10 +4,10 @@ type: patch
 
 A lead that finishes while a worker is still pending now settles with that worker's recorded floor, so the settle record and the parent's budget include it.
 
-An unknown dollar cost under a dollar limit no longer costs a finished worker or lead its result. The cost stays marked unknown and the run still starts nothing more under that limit; before, the finished work settled `down` as an infrastructure failure. `BudgetPool.reconcile` therefore no longer throws for it: read `usdKnown` and `usdLeft` from `readout()`.
+An unknown dollar cost under a dollar limit no longer costs a finished worker its result, nor a lead above it, also after a pause or a restart. The cost stays marked unknown and nothing more starts under that limit, now including the hires of a lead without a limit of its own; before, the finished work settled `down` as an infrastructure failure. One case is unchanged: a manager under a dollar limit whose own turn has no price still fails and loses its answer. `BudgetPool.reconcile` therefore no longer throws for it: read `usdKnown` and `usdLeft` from `readout()`.
 
 `pursuitRunTotals(pursuit, runId)` gives a run's use over all its attempts, and the live page now shows that instead of the latest attempt alone. A row of `pursuit.runs` covers one attempt.
 
-`readSettleRecord(runDir, { recount: true })` sums the journal again. Use it for records written before 7.0.0, whose `spentTotal` can hold a worker's whole budget in tokens, dollars and iterations as if it were used.
+`readSettleRecord(runDir, { recount: true })` sums the journal again. Use it for records written before 7.0.0, whose `spentTotal` can hold a worker's whole budget in tokens, dollars and iterations as if it were used. When the journal was cut after the run settled, the count says `tokensKnown: false` and `spendGaps` names what is missing.
 
 `turnCount` is no longer zero for a lead, and leaves out attempts refused before dispatch. In history written before this version, a retained lead's turns can count twice.

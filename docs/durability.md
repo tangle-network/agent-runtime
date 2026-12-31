@@ -37,6 +37,8 @@ Every other row is a nested lead's tree. It restates part of the root's rows, so
 
 `readSettleRecord(runDir, { recount: true })` answers with the spend summed again from the run's journal.
 Use it for a record written before 7.0.0. Its `spentTotal` can hold a worker's whole budget in tokens, dollars and iterations as if it were used, and neither the record nor the journal names the version that wrote it.
+If the journal was cut after the run settled, the count is a floor: it says `tokensKnown: false`, and `spendGaps` names each node that is gone, or the root when its turns are.
+A record without `spentSplit` whose total was already a floor cannot show that a root turn is gone.
 
 Durable work breaks into six separate questions. Each has one owner.
 

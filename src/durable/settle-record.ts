@@ -157,6 +157,11 @@ export async function writeFailureRecord(
  * Use it for a record written before 7.0.0: its `spentTotal` can hold the whole budget (tokens,
  * dollars and iterations) of a worker that never settled, or that was still held, as if it were
  * used, and nothing in the record says so. The file is not changed.
+ *
+ * Both compare the journal with the record. When the journal was cut or damaged after the run
+ * settled, the count is a floor: `tokensKnown` and `usdKnown` are false and `spendGaps` names each
+ * node that is gone, or the root when turns are. A record without `spentSplit` whose total was
+ * already a floor cannot show a lost root turn.
  */
 export async function readSettleRecord(
   runDir: string,
@@ -173,6 +178,7 @@ export async function readSettleRecord(
     recorded.tree.root,
     recorded.spentTotal.ms,
     options.requestedProfile,
+    recorded,
   )
   const usage = recorded.usage ?? counted.usage
   if (!options.recount) return { ...recorded, usage }

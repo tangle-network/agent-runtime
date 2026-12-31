@@ -283,7 +283,7 @@ export function createBudgetPool(
       const head = waiting[0]!
       if (head.refresh) head.budget = head.refresh()
       const shortfalls = ledgerShortfalls(ledger, head.budget, head.keep).filter(
-        (entry) => !head.refresh || entry.closedByUnknownSpend || entry.requested > 0,
+        (entry) => !head.refresh || blocksReentry(entry),
       )
       if (shortfalls.length === 0) {
         waiting.shift()
@@ -747,9 +747,7 @@ class ReservationLeases {
     }
     const budget = refresh()
     const keep = this.tickets.get(ticket.id)?.keep
-    const shortfalls = ledgerShortfalls(this.ledger, budget, keep).filter(
-      (entry) => entry.closedByUnknownSpend || entry.requested > 0,
-    )
+    const shortfalls = ledgerShortfalls(this.ledger, budget, keep).filter(blocksReentry)
     if (
       shortfalls.length === 0 &&
       (this.waiting.length === 0 || !hasAllocation(heldAmounts(budget, this.ledger)))
@@ -864,6 +862,12 @@ export function completedLeafBacking(
           ),
         }),
   }
+}
+
+/** Whether a paused or restored invocation must stay out. It still holds its unknown dollars, so a
+ * closed dollar limit stops it only when it asks for more of them. */
+function blocksReentry(entry: ReservationShortfall): boolean {
+  return entry.requested > 0 || (entry.closedByUnknownSpend === true && entry.channel !== 'usd')
 }
 
 function heldAmounts(budget: Budget, ledger: BudgetLedger): HeldBudget {

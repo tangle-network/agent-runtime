@@ -3271,6 +3271,55 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     }
   })
 
+  it("keeps a bridge manager's result above an unpriced worker under a dollar cap", async () => {
+    const requests: BridgeRequest[] = []
+    const firstTurn = firstTurnOf()
+    server = createBridgeServer(async (req, res) => {
+      const body = await readJson(req)
+      requests.push(body)
+      const { name } = body.agent_profile
+      const coordination = body.runtime_attachments?.mcp['agent-runtime-coordination']
+      if (coordination?.url && firstTurn(String(name))) {
+        await callCoordination(coordination.url, 'spawn_worker', {
+          profile: codexTestProfile('worker', 'Return the result.'),
+          task: 'Return RESULT=42.',
+        })
+      }
+      respondWithBridgeStream(
+        res,
+        body,
+        name === 'worker' ? unknownCostStream('RESULT=42') : successStream('managed'),
+      )
+    })
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+
+    const result = await supervise(
+      codexTestProfile('pi-leader', 'Lead the pursuit.', ['spawn_worker']),
+      'Choose the next experiment.',
+      {
+        backend: {
+          backend: 'bridge',
+          bridgeUrl: `http://127.0.0.1:${port}`,
+          bridgeBearer: 'test-token',
+        },
+        budget: { maxIterations: 4, maxTokens: 10_000, maxUsd: 1 },
+        deliverable: {
+          check: (out: unknown) => (out as { content?: unknown } | null)?.content === 'RESULT=42',
+          describe: 'the measured result',
+        },
+      },
+    )
+
+    // The worker's unknown cost closes the cap, so the manager gets no second turn.
+    expect(requests.map((request) => request.agent_profile.name)).toEqual(['pi-leader', 'worker'])
+    expect(result).toMatchObject({
+      kind: 'winner',
+      out: { content: 'RESULT=42' },
+      spentTotal: { usd: expect.any(Number), usdKnown: false },
+    })
+  })
+
   it("keeps a leaf's result and its unknown dollar cost under a dollar cap", async () => {
     const requests: BridgeRequest[] = []
     server = createBridgeServer(async (req, res) => {

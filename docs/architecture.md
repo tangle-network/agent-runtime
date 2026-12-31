@@ -437,8 +437,8 @@ An unpriced model contributes no dollars and leaves the turn unknown rather than
 Cache reads and writes bill at the Router's cached and cache-write rates when the Router lists them and the turn reports the split; otherwise every prompt token bills at the input rate, which overstates rather than invents a discount.
 A per-request tier (a higher rate past a prompt size) is not applied, because a run total does not keep each request's prompt size.
 An estimate rides `usdKnown: false`, so it does not satisfy a dollar cap.
-Under a `maxUsd` root, `observe` refuses unknown dollars, and `reconcile` records them and refuses every later reservation.
-The finished worker or lead keeps its result.
+Under a `maxUsd` limit, `reconcile` records the unknown dollars of a worker or lead that finished and refuses every later reservation. The finished work keeps its result, and so does a lead above it, also after a pause or a restart.
+A manager's own turn is different: `observe` records its unknown dollars and then refuses them, which ends that manager without its answer. Give a manager whose own turns have no price no `maxUsd`.
 
 Two facts make this the whole game:
 - `spawn` **reserves** from one root total and refunds the unspent remainder on settle.
