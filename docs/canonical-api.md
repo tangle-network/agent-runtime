@@ -517,6 +517,10 @@ With `environmentPlaces`, Runtime deletes a manager's failed or expired environm
 Files newer than that environment's last checkpoint are deleted with it, and all of its files when it has no checkpoint.
 The same rules keep it as at release: an unresolved checkpoint request, or a workspace receipt that is owed and not verified.
 A request that the provider does not know of counts as never made after ten times `workspace-checkpoint-seconds`; until then its place is waited for, and `waitsFor` of the allocator says so, as does `environmentWait` in `observe_agent` and in a manager's wake.
+A create that was cut off, and whose key is then refused for room, is not asked for again: Runtime looks for its machine in the provider's `list` and deletes it, and counts the create as never made after ten minutes without one.
+A provider without `list` cannot show such a machine, so there is a small risk that one runs on, uncounted.
+When a run that cannot be resumed ends, Runtime looks once more for the machines of such creates.
+An environment that the provider closed without proof that its agent stopped keeps its place even when it is deleted; resume with a larger `environmentPlaces` to make room.
 Keep a provider's `name` while a run can still resume: the resume asks for what is left by that name, so after a rename the place stays held although the machine is deleted.
 On an allocator that runs share, a place follows the `runtimeLimits` of the run that holds it, and an agent learns of the other runs' places only how many do not come free.
 Here, unlike at release, a request refused at a snapshot limit does not count as unresolved once a lookup finds no checkpoint.

@@ -437,6 +437,11 @@ export interface SuperviseOptions {
    *  When every place is held by an environment that cannot be given back, each worker that waits
    *  ends `down` with an `EnvironmentPlaceError` that names them. One such environment is that of an
    *  execution still in doubt under `retainedAtSettlement: 'keep'`, which only a resume may end.
+   *  Another is one that the provider closed without proof that its agent stopped: deleting it
+   *  frees nothing, and only a larger bound makes room.
+   *  A create that was cut off and then refused for room counts as never made after ten minutes in
+   *  which the provider lists nothing for it. A provider without `list` cannot show a machine that
+   *  it made after all, so there is a small risk that one runs on, uncounted.
    *  An in-process `awaitSettlement` is refused in a turn that holds an environment.
    *  Omit = no bound. */
   readonly environmentPlaces?: number | EnvironmentPlaces

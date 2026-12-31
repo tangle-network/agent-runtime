@@ -20,6 +20,7 @@ import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Agent, Scope, SupervisorOpts } from '../../src/runtime/supervise/types'
 import { workspaceCheckpointMs } from '../../src/runtime/supervise/workspace-checkpoint'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
+import { fastClock } from '../helpers/fast-clock'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
 type Environment = NonNullable<Awaited<ReturnType<NonNullable<AgentEnvironmentProvider['get']>>>>
@@ -191,50 +192,153 @@ it.each(['keep', 'release'] as const)(
   },
 )
 
-it.each(['its own limit', 'a cancel'] as const)(
-  'a machine made after a refusal for room is deleted when %s ends the create that made it',
-  async (endedBy) => {
-    const { provider, standing } = await service({})
-    // Longer than the worker waits for room, so it never asks again under its key.
-    const refusal = Object.assign(failure(503, 'no room'), {
-      code: 'CAPACITY_EXHAUSTED',
-      retryAfterMs: 60_000,
+type Create = AgentEnvironmentProvider['create']
+// It asks for a longer pause than the worker waits, so the worker never asks again itself.
+const noRoom = () =>
+  Object.assign(failure(503, 'no room'), { code: 'CAPACITY_EXHAUSTED', retryAfterMs: 60_000 })
+
+/**
+ * A worker that is cancelled once its first create was cut off as the Sandbox client's is: refused
+ * once, that asks again inside the same create, gets no answer, and throws its limit or the abort
+ * with the refusal as the cause. `made` is what the service did without an answer, and `later`
+ * answers every later ask.
+ */
+function cutWorker(
+  provider: AgentEnvironmentProvider,
+  made: (input: Parameters<Create>[0]) => unknown,
+  later: Create,
+  endedBy = 'a cancel',
+) {
+  let cancel = () => {}
+  let asks = 0
+  const create: Create = async (input) => {
+    if (asks++ > 0) return later(input)
+    await made(input)
+    setTimeout(() => cancel(), 20)
+    if (endedBy === 'a cancel')
+      await new Promise((resolve) => input.signal!.addEventListener('abort', resolve))
+    throw Object.assign(new Error('no answer', { cause: noRoom() }), {
+      name: endedBy === 'a cancel' ? 'AbortError' : 'TimeoutError',
     })
-    let cancel = () => {}
-    let asks = 0
-    // As the Sandbox client does it: refused once, it asks again inside the same create, gets no
-    // answer, and throws its limit or the abort with the refusal as the cause.
-    const silent: AgentEnvironmentProvider = {
-      ...provider,
-      create: async (input) => {
-        const environment = await provider.create(input)
-        if (asks++ > 0) return environment
-        setTimeout(() => cancel(), 20)
-        if (endedBy === 'a cancel')
-          await new Promise((resolve) => input.signal!.addEventListener('abort', resolve))
-        throw Object.assign(new Error('no answer', { cause: refusal }), {
-          name: endedBy === 'a cancel' ? 'AbortError' : 'TimeoutError',
-        })
-      },
-    }
-    const places = createEnvironmentPlaces(1)
-    const { ended } = await team(['next'], provider, places, {}, undefined, (scope) => {
-      const spawned = scope.spawn(worker('silent', silent), 'task', {
-        key: 'silent',
-        label: 'silent',
+  }
+  return {
+    asks: () => asks,
+    start: (scope: Scope<unknown>) => {
+      const spawned = scope.spawn(worker('cut', { ...provider, create }), 'task', {
+        key: 'cut',
+        label: 'cut',
         budget: { maxIterations: 1, maxTokens: 10 },
       })
       if (!spawned.ok) throw new Error(spawned.reason)
       cancel = () => spawned.handle.abort('withdrawn')
-    })
+    },
+  }
+}
+
+it.each([
+  // The second ask, under the same key, finds the machine.
+  { endedBy: 'its own limit', next: 'done', asks: 2 },
+  { endedBy: 'a cancel', next: 'done', asks: 2 },
+  // No worker waits for the place, so the end of the run looks for the machine.
+  { endedBy: 'a cancel', next: undefined, asks: 1 },
+])(
+  'a machine made after a refusal for room is deleted when $endedBy ends its create (next worker: $next)',
+  async ({ endedBy, next, asks }) => {
+    const { provider, standing } = await service({})
+    const cut = cutWorker(provider, provider.create, provider.create, endedBy)
+    const places = createEnvironmentPlaces(1)
+    const names = next === undefined ? [] : ['next']
+    const { ended } = await team(names, provider, places, {}, undefined, cut.start)
     const story = JSON.stringify(ended)
-    expect(ended.silent, story).toContain('down')
-    expect(ended.next, story).toBe('done')
+    expect(ended.cut, story).toContain('down')
+    expect(ended.next, story).toBe(next)
     expect(await standing(), 'machines left').toEqual([])
-    // The second ask, under the same key, is what found the machine.
-    expect([places.open, asks]).toEqual([0, 2])
+    expect([places.open, cut.asks()]).toEqual([0, asks])
   },
 )
+
+it.each([
+  { listed: 'nothing', made: false },
+  { listed: 'its machine late', made: true },
+])(
+  'a create that was cut off and then refused for room frees its place when the provider lists $listed',
+  async ({ made }) => {
+    const minute = 60_000
+    const now = fastClock()
+    const { provider, standing } = await service({})
+    const cut = cutWorker(
+      provider,
+      (input) => {
+        if (made) setTimeout(() => void provider.create(input), minute)
+      },
+      () => {
+        throw noRoom()
+      },
+    )
+    const places = createEnvironmentPlaces(1)
+    const waits = new Set<string>()
+    const reading = setInterval(() => {
+      for (const why of places.waitsFor) waits.add(why)
+    }, 20)
+    const begun = now()
+    const options = { teardownConfirmMs: minute, signal: AbortSignal.timeout(30_000) }
+    const { ended } = await team(['next'], provider, places, options, undefined, cut.start)
+    const took = now() - begun
+    clearInterval(reading)
+    const story = JSON.stringify([ended, took / minute, [...waits]])
+    expect(ended.cut, story).toContain('down')
+    expect(ended.next, story).toBe('done')
+    expect(took >= 10 * minute, story).toBe(!made)
+    expect([...waits]).toEqual([
+      expect.stringMatching(/:s0: a create without an answer may still make a machine until /),
+    ])
+    expect(cut.asks(), 'creates under the key').toBe(2)
+    expect([places.open, await standing()]).toEqual([0, []])
+  },
+)
+
+it('an environment whose agent may still run does not keep Runtime from deleting the next one', async () => {
+  // Only the first close leaves its agent in doubt.
+  const answers = [{ agentMayStillBeRunning: [{ runId: 'run-one' }] }]
+  const { base, provider, standing } = await service({
+    provider: 'unproven-of-two',
+    destroy: () => answers.shift(),
+  })
+  const places = createEnvironmentPlaces(2)
+  const run = new RunEnvironmentPlaces(places, new AbortController().signal, false)
+  run.providers.set(provider.name, provider)
+  const environments = new Map<string, { key: string; environmentId: string; provider: string }>()
+  for (const key of ['one', 'two']) {
+    const { id } = await base.create({ profile: testAgentProfile(key), idempotencyKey: key })
+    environments.set(key, { key, environmentId: id, provider: provider.name })
+  }
+  const released: string[] = []
+  run.restore([{ nodeId: 'left', treeRoot: 'root', ended: true, environments }], (_node, place) =>
+    place.releaseLeft(
+      async () => undefined,
+      async ({ environmentId }) => {
+        released.push(environmentId)
+      },
+    ),
+  )
+  const { ended } = await team(['next'], (await service({})).provider, places)
+  expect(await standing(), 'environments that still run').toEqual([])
+  expect(released, 'proven gone').toEqual([environments.get('two')!.environmentId])
+  expect([ended.next, places.open]).toEqual(['done', 1])
+})
+
+it('a worker that waits is told when deleting an environment would free nothing', async () => {
+  const { provider, standing } = await service({
+    provider: 'unproven-alone',
+    destroy: () => ({ agentMayStillBeRunning: [{ runId: 'run-alone' }] }),
+  })
+  const places = createEnvironmentPlaces(1)
+  await team(['first'], provider, places)
+  expect([places.open, await standing()]).toEqual([1, []])
+  const { ended } = await team(['second'], (await service({})).provider, places)
+  expect(ended.second).toContain('resume with a larger `environmentPlaces`')
+  expect(ended.second).not.toContain('To free one by hand')
+})
 
 it.each(['keep', 'release'] as const)(
   'under retainedAtSettlement %s an execution in doubt keeps its environment only for a resume',
@@ -279,6 +383,8 @@ it('the next run on a shared bound fails while an environment cannot be freed, a
   const blocked = await team(['second'], next, places)
   // The first run may be someone else's, so its worker is counted and not named.
   expect(blocked.ended.second).toContain('released: 1 held by other runs that share this bound.')
+  expect(blocked.ended.second).toContain('To free one by hand, delete that environment')
+  expect(blocked.ended.second).not.toContain('larger')
   expect(places.waiting).toBe(0)
   // A sweeper deletes it, which the next wait learns from the provider.
   for (const id of await standing()) await (await base.get!(id))!.destroy!()

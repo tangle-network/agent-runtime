@@ -9,41 +9,19 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { createInMemoryRunContext } from '../../src/runtime/supervise/run-context'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Agent, Settled } from '../../src/runtime/supervise/types'
 import { zeroSpend } from '../../src/runtime/util'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
+import { fastClock, SPEED } from '../helpers/fast-clock'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
-const SPEED = 100
 const MINUTE = 60_000
 /** The bound every wait but the first placement keeps in these runs. */
 const WINDOW = 2 * MINUTE
-
-function fastClock(): () => number {
-  const RealDate = Date
-  const start = RealDate.now()
-  const now = () => Math.round(start + (RealDate.now() - start) * SPEED)
-  const realTimeout = globalThis.setTimeout
-  vi.stubGlobal(
-    'Date',
-    class extends RealDate {
-      constructor(...args: [] | [number | string]) {
-        if (args.length === 0) super(now())
-        else super(args[0])
-      }
-      static override now = now
-    },
-  )
-  vi.stubGlobal('setTimeout', (run: (...args: unknown[]) => void, ms = 0, ...args: unknown[]) =>
-    realTimeout(run, ms / SPEED, ...args),
-  )
-  return now
-}
-afterEach(() => vi.unstubAllGlobals())
 
 /**
  * A provider service that has no room for `queued` until `roomAfter`, and rate limits one read. Its
