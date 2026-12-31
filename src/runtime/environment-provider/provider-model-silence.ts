@@ -65,8 +65,10 @@ export class ProviderModelSilence {
     )
     for (const event of progress) {
       this.worked ||= event.kind === 'text_delta' || event.kind === 'tool_call'
-      if (event.kind === 'interaction') this.asked = true
-      else if (event.kind === 'text_delta' || event.kind === 'reasoning_delta') this.asked = false
+      if (event.kind === 'interaction') {
+        this.asked = true
+        this.open.ask()
+      } else if (event.kind === 'text_delta' || event.kind === 'reasoning_delta') this.asked = false
       else if (event.kind === 'tool_result') this.open.end(event.toolName, event.toolCallId)
       else if (event.kind === 'child_task') {
         const { childId, status } = event.event

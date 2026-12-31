@@ -6,7 +6,7 @@
 const SELF_ENDING_TOOLS: ReadonlySet<string> = new Set([
   ...['bash', 'shell', 'command_execution', 'exec_command', 'local_shell', 'run_shell_command'],
   ...['read', 'write', 'edit', 'multiedit', 'notebookedit', 'patch', 'apply_patch', 'file_change'],
-  ...['glob', 'grep', 'list', 'ls', 'webfetch', 'websearch', 'web_search'],
+  ...['glob', 'grep', 'find', 'list', 'ls', 'webfetch', 'websearch', 'web_search'],
 ])
 
 /** How long a turn may send nothing now, and what to say when it did. */
@@ -26,6 +26,8 @@ interface OpenEntry {
 /** What one turn has started and not ended. It decides how long the turn may send nothing. */
 export class OpenWork {
   private entries: readonly OpenEntry[] = []
+  /** A question came while work was open. Until all of it ends, nothing says it was answered. */
+  private asked = false
 
   /** A start that repeats an open id is the same work. */
   start(tool: string | undefined, id: string | undefined): void {
@@ -41,6 +43,12 @@ export class OpenWork {
         (entry) => entry.tool === tool && (id === undefined || entry.id === undefined),
       )
     this.entries = this.entries.filter((entry) => entry !== ended)
+    if (this.entries.length === 0) this.asked = false
+  }
+
+  /** The turn asked a question. One of the open calls may wait for its answer. */
+  ask(): void {
+    this.asked = this.entries.length > 0
   }
 
   /** `modelMs` bounds a turn with nothing open, `toolMs` one with only self-ending calls open. */
@@ -50,9 +58,9 @@ export class OpenWork {
       return { ms: modelMs, cause }
     }
     const tools = [...new Set(this.entries.map(({ tool }) => tool ?? ''))]
-    const ms = tools.every((tool) => SELF_ENDING_TOOLS.has(tool.toLowerCase()))
-      ? toolMs
-      : Number.POSITIVE_INFINITY
+    const endsItself =
+      !this.asked && tools.every((tool) => SELF_ENDING_TOOLS.has(tool.toLowerCase()))
+    const ms = endsItself ? toolMs : Number.POSITIVE_INFINITY
     const time = ms < 3_600_000 ? `${ms} ms` : `${Number((ms / 3_600_000).toFixed(2))} h`
     const cause = `the turn sent nothing for ${time} with tool call ${tools.join(', ')} open`
     return { ms, cause }

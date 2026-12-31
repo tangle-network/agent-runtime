@@ -60,7 +60,15 @@ interface SilentTurn {
    *  its connections break, or they hang and only a new read is answered. */
   readonly endedBefore?: 'breaks' | 'hangs'
   /** A tool it starts whose end is never reported. The model goes on writing `texts` times first. */
-  readonly hangs?: { readonly tool: string; readonly texts?: number; readonly said?: () => void }
+  readonly hangs?: HungTool
+}
+
+interface HungTool {
+  readonly tool: string
+  /** Whether a question comes right after its start. */
+  readonly asks?: boolean
+  readonly texts?: number
+  readonly said?: () => void
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -91,9 +99,14 @@ function silentSession(turn: SilentTurn): (session: AgentSession) => Partial<Age
         yield part({ id: 'part-2', type: 'text', text: 'Next I will' }, 'Next I will')
       }
       if (turn.hangs !== undefined) {
-        const { tool: toolName, texts = 0, said } = turn.hangs
+        const { tool: toolName, asks = false, texts = 0, said } = turn.hangs
         const open = { id: 'part-3', type: 'tool', tool: toolName, callID: 'call-2' }
         yield part({ ...open, state: { status: 'running', input: {} } })
+        if (asks) {
+          for await (const { normalized } of session.events!())
+            if (normalized?.type === 'interaction')
+              yield { type: 'interaction', data: {}, normalized }
+        }
         for (let index = 0; index < texts; index += 1) {
           await wait(300)
           yield part({ id: 'part-4', type: 'text', text: `${index}` }, `${index}`)
@@ -1113,14 +1126,20 @@ describe('a leaf whose model goes silent', () => {
     )
   })
 
-  it.each(['task', 'coordination_ask_lead', 'a_tool_nobody_knows'])(
+  it.each<[string, HungTool]>([
+    ['task', { tool: 'task' }],
+    ['coordination_ask_lead', { tool: 'coordination_ask_lead' }],
+    ['a_tool_nobody_knows', { tool: 'a_tool_nobody_knows' }],
+    // The model writes on after its question. That does not answer it.
+    ['a command that came before a question', { tool: 'bash', asks: true, texts: 2 }],
+  ])(
     'never cuts a quiet turn while %s is open',
     { timeout: 20_000 },
-    async (tool) => {
+    async (_, hangs) => {
       const { fixture, settled } = await settle(
-        { failure: () => undefined, silent: () => ({ works: false, hangs: { tool } }) },
+        { failure: () => undefined, silent: () => ({ works: false, hangs }) },
         openToolOnly,
-        2_500,
+        3_500,
       )
       expect(settled).toBe('still waiting')
       expect(fixture.dispatches).toHaveLength(1)
