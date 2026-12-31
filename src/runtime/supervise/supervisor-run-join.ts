@@ -228,7 +228,8 @@ async function confirmRetriableTeardowns(
       at: new Date(join.now()).toISOString(),
     })
   }
-  // Without a release of the whole run, this only asks again: no wait outlasts the window.
+  // Without a release of the whole run, this only asks again: no stop or delete is waited for past
+  // the window. Checkpoint work and capture forks keep limits of their own.
   if (!releasing)
     boundRetainedReleases(scope, {
       windowMs: confirmWindowMs,

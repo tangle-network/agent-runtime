@@ -601,16 +601,16 @@ class ReservationLeases {
     this.refresh(ticket)
   }
 
-  /** Count what a worker has used so far. Its stream may price that only at the end, so dollars are
-   *  unknown only once it `ended`; the reservation is reconciled after its cleanup. */
-  stream(ticket: ReservationTicket, spend: Spend, ended = false): void {
+  /** Count what a worker has used so far; the reservation is reconciled after its cleanup. A cost
+   *  that its stream calls unknown stays unknown, so it closes a dollar limit at once. */
+  stream(ticket: ReservationTicket, spend: Spend): void {
     const tracked = this.tickets.get(ticket.id)
     if (!tracked || tracked.child) return
     tracked.stream = measuredTokens(spend.tokens, spend.tokensKnown)
     tracked.streamUsd = {
       usd: budgetUsd(spend),
       highest: highestPricedUsd(spend),
-      unknown: ended && !usdLimitHolds(spend),
+      unknown: !usdLimitHolds(spend),
     }
     this.refresh(ticket)
   }

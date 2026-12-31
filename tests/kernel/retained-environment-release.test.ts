@@ -107,6 +107,8 @@ function retainedProvider(directory: string) {
     destroyFailure: undefined as Error | undefined,
     /** What a delete of this environment waits for before it answers. */
     beforeDestroy: undefined as ((environmentId: string) => Promise<void>) | undefined,
+    /** What the exact stop of a run waits for before it answers. */
+    beforeCancel: undefined as (() => Promise<void>) | undefined,
     destroys: 0,
     /** A harness session file inside the box, readable only while `reachable`; absent = the box
      *  exposes no read, as the durable test provider itself does not. */
@@ -124,6 +126,10 @@ function retainedProvider(directory: string) {
         const session = environment.session!(id, options)
         return {
           ...session,
+          cancelRun: async (...args) => {
+            await state.beforeCancel?.()
+            return await session.cancelRun!(...args)
+          },
           async *events(eventOptions) {
             if (state.observe) await state.observe(eventOptions?.signal)
             if (state.foreignEvent) {
@@ -1549,16 +1555,20 @@ describe('retained environments at root settlement', () => {
     expect(fleet.state.destroys).toBe(finishes ? 2 : 0)
   })
 
-  // The provider refuses each first delete and never answers the second.
-  it('a run that asks again under keep ends with its window when a delete hangs', async () => {
+  // The provider refuses each first delete. The last pass has no time left for another stop.
+  it.each([
+    ['hangs', true],
+    ['is refused', false],
+  ])('a run that asks again under keep ends with its window when a delete %s', async (_, hangs) => {
     const fleet = retainedProvider(directory)
+    fleet.state.beforeCancel = () => new Promise((resolve) => setTimeout(resolve, 50))
     let letGo!: () => void
     const hanging = new Promise<void>((resolve) => {
       letGo = resolve
     })
     const asked = new Set<string>()
     fleet.state.beforeDestroy = async (environmentId) => {
-      if (asked.has(environmentId)) return await hanging
+      if (hangs && asked.has(environmentId)) return await hanging
       asked.add(environmentId)
       throw new Error('409 Conflict: environment is still stopping')
     }
@@ -2282,9 +2292,18 @@ describe('retained environments at root settlement', () => {
     },
   )
 
-  // The provider takes its time over the first delete, and then refuses it.
-  it("keeps the cancel of a manager open until the manager's own machine is released", async () => {
+  // The provider takes its time over the stop and over the first delete, which it then refuses.
+  it('says that a cancelled manager stopped once it has, while its machine remains', async () => {
     const fleet = retainedProvider(directory)
+    let stop!: () => void
+    const stopAnswer = new Promise<void>((resolve) => {
+      stop = resolve
+    })
+    let stopsAsked = 0
+    fleet.state.beforeCancel = async () => {
+      stopsAsked += 1
+      await stopAnswer
+    }
     let answer!: () => void
     const firstAnswer = new Promise<void>((resolve) => {
       answer = resolve
@@ -2343,6 +2362,9 @@ describe('retained environments at root settlement', () => {
           await atWork
           spawned.handle.abort('cancelled by an operator')
           expect((await scope.next())?.kind).toBe('down')
+          await expect.poll(() => stopsAsked, { interval: 20 }).toBe(1)
+          seen.push(read())
+          stop()
           await expect.poll(() => fleet.state.destroys, { interval: 20 }).toBe(1)
           seen.push(read())
           answer()
@@ -2362,12 +2384,14 @@ describe('retained environments at root settlement', () => {
     )
     seen.push(read())
     expect(result.kind, JSON.stringify(result)).toBe('winner')
-    expect({ seen, machines: fleet.environments() }).toEqual({
+    expect({ seen, stopsAsked, machines: fleet.environments() }).toEqual({
       seen: [
         { cancel: 'stopping', released: false },
-        { cancel: 'stopping', released: false },
+        { cancel: 'cancelled', released: false },
+        { cancel: 'cancelled', released: false },
         { cancel: 'cancelled', released: true },
       ],
+      stopsAsked: 1,
       machines: [],
     })
   })

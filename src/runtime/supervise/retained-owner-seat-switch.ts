@@ -5,7 +5,7 @@ import {
   assertProvenClose,
   unprovenCloseOf,
 } from '../environment-close-answer'
-import { describeRetainedNativeStops, stopRetainedNativeExecution } from '../retained-native-stop'
+import { describeRetainedNativeStops } from '../retained-native-stop'
 import { runAbortable } from './abortable'
 import { type EnvironmentRelease, scopeEnvironmentPlace } from './environment-places'
 import { errMessage } from './error-message'
@@ -24,7 +24,7 @@ import {
   unusableEnvironmentIds,
 } from './retained-owner-evidence'
 import { stagedModelSelection } from './retained-owner-model-selection'
-import { retentionHoldRefusal, unsettledOwnerRuns } from './retained-owner-release'
+import { retentionHoldRefusal, stopOwnerRun, unsettledOwnerRuns } from './retained-owner-release'
 import { type OwnerState, owners } from './retained-owner-state'
 import { scopeRetainedOwnerTurnEnded } from './retained-owner-turn-lifecycle'
 import type { Scope, SpawnEvent } from './types'
@@ -199,7 +199,7 @@ export async function releaseRetiredScopeOwnerEnvironments(
     const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(30_000)])
     const stops = await Promise.all(
       unsettledOwnerRuns(owned, args.nodeId, provider.name, environmentId).map((controlRef) =>
-        stopRetainedNativeExecution({ provider, controlRef, signal, now: args.now }),
+        stopOwnerRun(state, provider, controlRef, signal),
       ),
     )
     if (stops.some(({ effect }) => effect !== 'cancelled' && effect !== 'not_live'))
