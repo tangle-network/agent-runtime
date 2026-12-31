@@ -177,7 +177,9 @@ async function foldExecutorStream<C>(
     stream,
     async (running, event) => {
       live.spent = running
-      if (event.kind === 'tokens') attempt.observeTokens(running)
+      // Dollars too: the stream can free its machine before it ends, and a hire that waits for that
+      // place reads the dollar limit at once.
+      if (event.kind !== 'progress') attempt.observeSpend(running)
       live.lastActivityAt = now()
       const mark = event.kind === 'progress' ? event.progress : undefined
       if (mark?.kind !== 'awaiting-result' && live.lastActivityAt - publishedAt < 1_000) return
@@ -280,6 +282,9 @@ async function settleThrown<C>(
 ): Promise<PreSeqSettled> {
   const { live, executor, childAbort } = attempt
   let err = cause
+  // A cut stream frees its machine before that copy is settled, and says nothing more about its
+  // cost. A hire that waits for the place reads the dollar limit at once.
+  if (live.acceptedResult === undefined && !refusedBeforeItRan(err)) attempt.countBeforeCleanup()
   // An abort reaches here while a streaming executor still ends its turn: it stops the harness
   // and copies the session after the abort. Everything below reads that transcript or tears the
   // executor down, so wait (bounded) for the copy first.

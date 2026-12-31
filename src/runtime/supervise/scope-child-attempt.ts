@@ -61,8 +61,8 @@ export class ChildExecutionAttempt<C> {
     private readonly startedAt: number | undefined,
   ) {}
 
-  observeTokens(spend: Spend, ended = false): void {
-    budgetLeases.get(this.pool)?.stream(this.ticket, spend, ended)
+  observeSpend(spend: Spend): void {
+    budgetLeases.get(this.pool)?.stream(this.ticket, spend)
   }
 
   /** Count a failed execution before its cleanup, which can free the machine a hire waits for.
@@ -72,7 +72,7 @@ export class ChildExecutionAttempt<C> {
     const { live, executor } = this
     const floor = () =>
       this.terminalTelemetryCaptured ? live.spent : unknownSpendFloor(live.spent, live.profile)
-    this.observeTokens(executor.accounting?.()?.reservation ?? floor(), true)
+    this.observeSpend(executor.accounting?.()?.reservation ?? floor())
   }
 
   async retainOutput(
@@ -85,7 +85,7 @@ export class ChildExecutionAttempt<C> {
     try {
       assertReportedSpend(result.spent, `scope.spawn ${live.id}`)
       live.spent = this.executor.accounting?.()?.reported ?? measured
-      this.observeTokens(live.spent)
+      this.observeSpend(live.spent)
       this.terminalTelemetryCaptured = true
       live.executorDone = true
     } catch (error) {

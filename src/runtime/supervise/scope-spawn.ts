@@ -377,6 +377,7 @@ class ScopeSpawner<Out> {
     const money = treeMoney(this.deps.workerSlots)
     const retention = createChildRetention({
       args,
+      ticket,
       controller,
       id,
       ordinal: child.ordinal,

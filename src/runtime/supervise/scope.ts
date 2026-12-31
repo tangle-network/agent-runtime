@@ -12,6 +12,7 @@ export {
   recordScopeOwnerDriverAttempt,
   recordScopeOwnerPause,
   registerNestedTeardownScope,
+  releaseFinishedManagersAgain,
   releaseHeldEnvironments,
   releaseManagerEnvironment,
   releaseRetainedEnvironments,

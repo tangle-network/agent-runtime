@@ -1,6 +1,7 @@
 import type { AgentWorkspaceBranching } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { RuntimeHooks } from '../../runtime-hooks'
+import type { RetainedNativeStop } from '../retained-native-stop'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { ReadWindow } from './finished-read-back'
@@ -26,6 +27,14 @@ export interface ReleaseClock {
   readonly windowMs: number
   /** Epoch ms of the tree's first destroy request; unset until one is issued. */
   startedAt?: number
+  /** Epoch ms at which every wait ends, in a run that only asks again: the first ask of each
+   *  release had its full wait already. */
+  readonly endsAt?: number
+}
+
+/** How long a release of this owner's scope may still wait; `Infinity` without a fixed end. */
+export function releaseTimeLeft(owner: OwnerState | undefined): number {
+  return Math.max(0, (owner?.releaseClock?.endsAt ?? Number.POSITIVE_INFINITY) - Date.now())
 }
 
 export interface OwnerState {
@@ -61,6 +70,10 @@ export interface OwnerState {
   /** Environments whose provider refused deletion under a retention hold, with the receipt's
    *  detail: kept as evidence, and never reconnected to or asked again by this process. */
   held?: Map<string, string>
+  /** The confirmed stops of this owner's native runs, by the digest of their control reference. */
+  stops?: Map<string, RetainedNativeStop>
+  /** The machines a release found standing, once every run in them is confirmed to have stopped. */
+  stoppedIn?: readonly string[]
   /** The settling run's teardown clock: no release waits on a destroy past it. */
   releaseClock?: ReleaseClock
   /** When this owner first asked its provider to delete under `releaseClock` (epoch ms). */

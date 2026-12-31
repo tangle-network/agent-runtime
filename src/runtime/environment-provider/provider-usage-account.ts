@@ -86,6 +86,8 @@ export class ProviderUsageAccount {
   private sawIncompleteTokenReceipt = false
   private sawCostReceipt = false
   private sawUnknownCostReceipt = false
+  /** The stream itself carried the news that some cost is unknown. */
+  private saidUnknownCost = false
   private sawCostEstimate = false
   private pendingUnpricedWork = false
   private pendingEstimate: number | undefined
@@ -270,7 +272,11 @@ export class ProviderUsageAccount {
       ? undefined
       : (this.pendingEstimate ?? (this.usd === 0 ? this.catalogPrice() : undefined))
     const estimate = estimated ?? 0
+    // Counted once: a turn that fails after this settles its work again.
+    this.pendingUnpricedWork = false
+    this.pendingEstimate = undefined
     this.sawUnknownCostReceipt = true
+    this.saidUnknownCost = true
     this.usd += estimate
     if (estimated !== undefined) {
       this.sawCostEstimate = true
@@ -283,6 +289,14 @@ export class ProviderUsageAccount {
       ...(estimated === undefined ? {} : { usdEstimated: estimate }),
       provenance: estimated === undefined ? 'uncaptured' : 'catalog-estimate',
     }
+  }
+
+  /** Say once that this execution's cost is unknown, when no event did. Its record is unchanged, so
+   *  a late receipt still counts. */
+  *reportUnknownCost(started: number): Iterable<UsageEvent> {
+    if (this.saidUnknownCost || this.spend(started).usdKnown !== false) return
+    this.saidUnknownCost = true
+    yield { kind: 'cost', usd: 0, usdKnown: false, provenance: 'uncaptured' }
   }
 
   /** Keep a bound receipt already in hand when cleanup ends. The same ledger subtracts
@@ -450,6 +464,7 @@ export class ProviderUsageAccount {
       this.usd += amount
       if (receipt.usdKnown === false) {
         this.sawUnknownCostReceipt = true
+        this.saidUnknownCost = true
         this.sawCostEstimate = true
         this.usdEstimated += amount
         yield {

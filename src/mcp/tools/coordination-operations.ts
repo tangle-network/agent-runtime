@@ -175,10 +175,14 @@ export function createOperatorOperations(deps: {
   bus.subscribe(({ at, event }) => {
     if (event.type === 'steer') noteSteer(at, event.down)
     if (event.type !== 'settled') return
-    // Most stops are confirmed by now, so the receipts are stored even if nobody asks for them.
-    for (const { state, workerId, operationId } of operations.values())
-      if (state === 'requested' && workerId === event.worker.id)
-        queueMicrotask(() => void receiptOf(operationId))
+    // Most stops are confirmed by now, and a manager's once its own release is over. The receipts
+    // are stored then, even if nobody asks for them.
+    for (const { state, workerId, operationId } of operations.values()) {
+      if (state !== 'requested' || workerId !== event.worker.id) continue
+      const store = () => void receiptOf(operationId)
+      queueMicrotask(store)
+      void workers?.releaseEnded(workerId).then(store)
+    }
   })
 
   // The workers this endpoint can act on. A nested manager keeps its own workers' actions and

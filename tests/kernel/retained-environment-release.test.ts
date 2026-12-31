@@ -81,6 +81,7 @@ import type {
   Settled,
   SpawnEvent,
   SpawnJournal,
+  SupervisedResult,
   SupervisorOpts,
 } from '../../src/runtime/supervise/types'
 import type { RuntimeHookEvent } from '../../src/runtime-hooks'
@@ -104,6 +105,10 @@ function retainedProvider(directory: string) {
     foreignEvent: false,
     observe: undefined as ((signal: AbortSignal | undefined) => Promise<void>) | undefined,
     destroyFailure: undefined as Error | undefined,
+    /** What a delete of this environment waits for before it answers. */
+    beforeDestroy: undefined as ((environmentId: string) => Promise<void>) | undefined,
+    /** What the exact stop of a run waits for before it answers. */
+    beforeCancel: undefined as (() => Promise<void>) | undefined,
     destroys: 0,
     /** A harness session file inside the box, readable only while `reachable`; absent = the box
      *  exposes no read, as the durable test provider itself does not. */
@@ -121,6 +126,10 @@ function retainedProvider(directory: string) {
         const session = environment.session!(id, options)
         return {
           ...session,
+          cancelRun: async (...args) => {
+            await state.beforeCancel?.()
+            return await session.cancelRun!(...args)
+          },
           async *events(eventOptions) {
             if (state.observe) await state.observe(eventOptions?.signal)
             if (state.foreignEvent) {
@@ -141,6 +150,7 @@ function retainedProvider(directory: string) {
       },
       destroy: async () => {
         state.destroys += 1
+        await state.beforeDestroy?.(environment.id)
         if (state.destroyFailure) throw state.destroyFailure
         await environment.destroy!()
       },
@@ -1445,6 +1455,191 @@ describe('retained environments at root settlement', () => {
     expect(result.spendGaps?.map((gap) => gap.id)).toEqual(['root:s0', 'root:s0:s0'])
   })
 
+  // The provider refuses the first delete. No resume goes back into a manager that finished.
+  it.each([
+    ['asks again at its end for what a finished manager holds', true, false],
+    ['asks again for a finished manager below one that broke off', true, true],
+    ['keeps the worker of a manager that broke off', false, false],
+  ])('a run that keeps for a resume %s', async (_name, finishes, below) => {
+    const fleet = retainedProvider(directory)
+    const refusal = new Error('409 Conflict: environment is still stopping')
+    Object.defineProperty(fleet.state, 'destroyFailure', {
+      get: () => (fleet.state.destroys <= 1 ? refusal : undefined),
+    })
+    const context = createInMemoryRunContext({ withDriver: true })
+    const manager = driverChild(
+      testAgentProfile('manager'),
+      {
+        name: 'manager',
+        async act(_task, scope) {
+          await spawnAndAwait(scope, retainedWorker(providerAsExecutor(fleet.provider())))
+          if (!finishes) throw new RetainedExecutionPendingError(new Error('connection lost'))
+          return 'led'
+        },
+      },
+      context.journal,
+    )
+    const managerId = below ? 'root:s0:s0' : 'root:s0'
+    const managerTree = below ? `root/root:s0/${managerId}` : `root/${managerId}`
+    const receipts = async () =>
+      releaseReceipts((await context.journal.loadTree(managerTree)) ?? []).map(
+        ({ destroyed }) => destroyed,
+      )
+    const brokeOff = driverChild(
+      testAgentProfile('broke-off'),
+      {
+        name: 'broke-off',
+        async act(_task, scope) {
+          const budget = { maxIterations: 2, maxTokens: 20 }
+          expect(scope.spawn(manager, 'manage', { budget }).ok).toBe(true)
+          expect((await scope.next())?.kind).toBe('done')
+          throw new RetainedExecutionPendingError(new Error('connection lost'))
+        },
+      },
+      context.journal,
+    )
+    const named = (rows: SupervisedResult<unknown>['teardownUnconfirmed']) =>
+      rows?.map(({ id, environments, kept }) => ({ id, environments, kept }))
+    let whileRootActs: unknown
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          const budget = { maxIterations: 3, maxTokens: 40 }
+          expect(scope.spawn(below ? brokeOff : manager, 'manage', { budget }).ok).toBe(true)
+          expect((await scope.next())?.kind).toBe(finishes && !below ? 'done' : 'down')
+          if (finishes) await expect.poll(receipts, { interval: 20 }).toEqual([false])
+          if (!below) whileRootActs = named(scope.workerCapacity.unconfirmed)
+          return 'finished'
+        },
+      },
+      'task',
+      {
+        ...context,
+        runId: 'root',
+        budget: { maxIterations: 4, maxTokens: 100 },
+        retainedAtSettlement: 'keep',
+        teardownConfirmMs: 3_000,
+      },
+    )
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
+    const nested = (await context.journal.loadTree(managerTree)) ?? []
+    const environmentId = admittedEnvironmentId(nested, `${managerId}:s0`)
+    const machine = { provider: 'durable-test', environmentId }
+    const kept = { environments: undefined, kept: [{ ...machine, keptFor: 'resume' }] }
+    expect({
+      whileRootActs,
+      atTheEnd: named(result.teardownUnconfirmed),
+      asked: await receipts(),
+      machines: fleet.environments(),
+    }).toEqual(
+      finishes
+        ? {
+            whileRootActs: below
+              ? undefined
+              : [{ id: 'root:s0', environments: [machine], kept: undefined }],
+            atTheEnd: undefined,
+            asked: [false, true],
+            machines: [],
+          }
+        : {
+            whileRootActs: [{ id: 'root:s0', ...kept }],
+            atTheEnd: [
+              { id: 'root:s0', ...kept },
+              { id: 'root:s0:s0', ...kept },
+            ],
+            asked: [],
+            machines: [environmentId],
+          },
+    )
+    expect(fleet.state.destroys).toBe(finishes ? 2 : 0)
+  })
+
+  // The provider refuses each first delete. The last pass has no time left for another stop.
+  it.each([
+    ['hangs', true],
+    ['is refused', false],
+  ])('a run that asks again under keep ends with its window when a delete %s', async (_, hangs) => {
+    const fleet = retainedProvider(directory)
+    fleet.state.beforeCancel = () => new Promise((resolve) => setTimeout(resolve, 50))
+    let letGo!: () => void
+    const hanging = new Promise<void>((resolve) => {
+      letGo = resolve
+    })
+    const asked = new Set<string>()
+    fleet.state.beforeDestroy = async (environmentId) => {
+      if (hangs && asked.has(environmentId)) return await hanging
+      asked.add(environmentId)
+      throw new Error('409 Conflict: environment is still stopping')
+    }
+    const context = createInMemoryRunContext({ withDriver: true })
+    const profile = testAgentProfile('manager')
+    const manager = driverChild(
+      profile,
+      {
+        name: 'manager',
+        async act(task, scope) {
+          const provider = fleet.provider()
+          bindScopeRetainedOwnerProvider(scope, provider)
+          await prepareScopeRetainedOwnerTask(scope, task)
+          const owner = scopeRetainedOwnerContext(scope)!
+          await startRetainedRun({
+            provider,
+            environment: { profile, idempotencyKey: owner.executionId },
+            turn: { prompt: 'manage', turnId: 'manager-turn' },
+            identity: { executionId: owner.executionId, sessionId: 'manager-session' },
+            journalRoot: directory,
+            onAdmission: owner.onAdmission,
+          })
+          await spawnAndAwait(scope, retainedWorker(providerAsExecutor(fleet.provider())))
+          return 'led'
+        },
+      },
+      context.journal,
+    )
+    const run = createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          const budget = { maxIterations: 2, maxTokens: 20 }
+          expect(scope.spawn(manager, 'manage', { budget }).ok).toBe(true)
+          expect((await scope.next())?.kind).toBe('done')
+          return 'finished'
+        },
+      },
+      'task',
+      {
+        ...context,
+        runId: 'root',
+        budget: { maxIterations: 4, maxTokens: 100 },
+        retainedAtSettlement: 'keep',
+        teardownConfirmMs: 2_000,
+      },
+    )
+    let timer: NodeJS.Timeout | undefined
+    try {
+      const ended = await Promise.race([
+        run,
+        new Promise<'still waiting for a delete'>((resolve) => {
+          timer = setTimeout(() => resolve('still waiting for a delete'), 15_000)
+        }),
+      ])
+      if (typeof ended === 'string') throw new Error(ended)
+      expect(ended.kind, JSON.stringify(ended)).toBe('winner')
+      const rows = ended.teardownUnconfirmed ?? []
+      const named = rows.flatMap(({ environments }) => environments ?? [])
+      expect(fleet.environments()).toHaveLength(2)
+      expect([...new Set(named.map(({ environmentId }) => environmentId))].sort()).toEqual(
+        fleet.environments().sort(),
+      )
+      expect(rows.flatMap(({ kept }) => kept ?? [])).toEqual([])
+    } finally {
+      clearTimeout(timer)
+      letGo()
+      await run
+    }
+  })
+
   it('closes a local retained-pending manager after confirming its owned descendants', async () => {
     const context = createInMemoryRunContext({ withDriver: true })
     const manager = driverChild(
@@ -1665,7 +1860,9 @@ describe('retained environments at root settlement', () => {
       'task',
       { ...options, resume: true, recoverExecutor, retainedAtSettlement: 'keep' },
     )
-    const pending = ['root:s0', 'root:s1', 'root:s0', 'root:s1'].map((id) => ({
+    // `next()` tells of each manager as it settles, and a restart promises no order for that.
+    ends.sort((one, other) => (one?.handle.id ?? '').localeCompare(other?.handle.id ?? ''))
+    const pending = ['root:s0', 'root:s0', 'root:s1', 'root:s1'].map((id) => ({
       kind: 'down',
       handle: { id },
       retainedExecution: 'pending',
@@ -1833,7 +2030,9 @@ describe('retained environments at root settlement', () => {
       'task',
       { ...options, resume: true, recoverExecutor, retainedAtSettlement: 'keep' },
     )
-    const pending = ['root:s0', 'root:s1', 'root:s0', 'root:s1'].map((id) => ({
+    // `next()` tells of each manager as it settles, and a restart promises no order for that.
+    ends.sort((one, other) => (one?.handle.id ?? '').localeCompare(other?.handle.id ?? ''))
+    const pending = ['root:s0', 'root:s0', 'root:s1', 'root:s1'].map((id) => ({
       kind: 'down',
       handle: { id },
       retainedExecution: 'pending',
@@ -2096,6 +2295,110 @@ describe('retained environments at root settlement', () => {
       })
     },
   )
+
+  // The provider takes its time over the stop and over the first delete, which it then refuses.
+  it('says that a cancelled manager stopped once it has, while its machine remains', async () => {
+    const fleet = retainedProvider(directory)
+    let stop!: () => void
+    const stopAnswer = new Promise<void>((resolve) => {
+      stop = resolve
+    })
+    let stopsAsked = 0
+    fleet.state.beforeCancel = async () => {
+      stopsAsked += 1
+      await stopAnswer
+    }
+    let answer!: () => void
+    const firstAnswer = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    fleet.state.beforeDestroy = async () => {
+      if (fleet.state.destroys > 1) return
+      await firstAnswer
+      throw new Error('409 Conflict: environment is still stopping')
+    }
+    const context = createInMemoryRunContext({ withDriver: true })
+    const profile = testAgentProfile('manager')
+    let started!: () => void
+    const atWork = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const manager = driverChild(
+      profile,
+      {
+        name: 'manager',
+        async act(task, scope) {
+          const provider = fleet.provider()
+          bindScopeRetainedOwnerProvider(scope, provider)
+          await prepareScopeRetainedOwnerTask(scope, task)
+          const owner = scopeRetainedOwnerContext(scope)!
+          await startRetainedRun({
+            provider,
+            environment: { profile, idempotencyKey: owner.executionId },
+            turn: { prompt: 'manage until stopped', turnId: 'manager-turn' },
+            identity: { executionId: owner.executionId, sessionId: 'manager-session' },
+            journalRoot: directory,
+            onAdmission: owner.onAdmission,
+          })
+          started()
+          return await new Promise<never>(() => {})
+        },
+      },
+      context.journal,
+    )
+    const receipts = async () =>
+      releaseReceipts((await context.journal.loadTree('root/root:s0')) ?? []).map(
+        ({ destroyed }) => destroyed,
+      )
+    let read: () => unknown = () => undefined
+    const seen: unknown[] = []
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          read = () => {
+            const ended = scopeNodeReaders.get(scope)?.ended('root:s0')
+            return { cancel: cancelOutcome(ended), released: ended?.released }
+          }
+          const budget = { maxIterations: 2, maxTokens: 20 }
+          const spawned = scope.spawn(manager, 'manage', { budget })
+          if (!spawned.ok) throw new Error(spawned.reason)
+          await atWork
+          spawned.handle.abort('cancelled by an operator')
+          expect((await scope.next())?.kind).toBe('down')
+          await expect.poll(() => stopsAsked, { interval: 20 }).toBe(1)
+          seen.push(read())
+          stop()
+          await expect.poll(() => fleet.state.destroys, { interval: 20 }).toBe(1)
+          seen.push(read())
+          answer()
+          await expect.poll(receipts, { interval: 20 }).toEqual([false])
+          seen.push(read())
+          return 'finished'
+        },
+      },
+      'task',
+      {
+        ...context,
+        runId: 'root',
+        budget: { maxIterations: 4, maxTokens: 100 },
+        retainedAtSettlement: 'keep',
+        teardownConfirmMs: 3_000,
+      },
+    )
+    seen.push(read())
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
+    expect({ seen, stopsAsked, machines: fleet.environments() }).toEqual({
+      seen: [
+        { cancel: 'stopping', released: false },
+        { cancel: 'cancelled', released: false },
+        { cancel: 'cancelled', released: false },
+        { cancel: 'cancelled', released: true },
+      ],
+      stopsAsked: 1,
+      machines: [],
+    })
+  })
 
   // agent-runtime 9.0.1 on tangle-sandbox: every nested worker's box was destroyed, yet each kept
   // its restore-point checkpoints "uncaptured" (no capture writer exists) and a destroy that failed

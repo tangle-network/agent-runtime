@@ -16,6 +16,7 @@ import {
 } from '../../src/durable/in-memory-spawn-stores'
 import type { CoordinationTools, MakeWorkerAgent } from '../../src/mcp/tools/coordination-contracts'
 import { runSettledCommand } from '../../src/mcp/worktree-harness'
+import { startRetainedRun } from '../../src/runtime/retained-run-start'
 import type { CoordinationHttpAudit } from '../../src/runtime/supervise/coordination-http'
 import {
   type CoordinationControlAccess,
@@ -25,6 +26,11 @@ import {
 import { driverChild, withDriverExecutor } from '../../src/runtime/supervise/driver-executor'
 import { executorObservation } from '../../src/runtime/supervise/executor-observation'
 import { connectRemoteSupervisorControl } from '../../src/runtime/supervise/remote-supervisor'
+import {
+  bindScopeRetainedOwnerProvider,
+  prepareScopeRetainedOwnerTask,
+  scopeRetainedOwnerContext,
+} from '../../src/runtime/supervise/retained-scope-owner'
 import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type {
@@ -35,6 +41,7 @@ import type {
   ExecutorResult,
   Scope,
 } from '../../src/runtime/supervise/types'
+import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
 async function rpc(
@@ -673,6 +680,76 @@ it('applies an operator operation once across lost answers, clients and Runtime 
     },
     { inbox: true },
   )
+})
+
+it('stores that a cancelled manager stopped, although nobody reads the receipt again', async () => {
+  await withControl(async ({ mcp, controls, access, scope, directory, journal }) => {
+    const base = durableRetainedProvider(join(directory, 'provider.json'))
+    const atWork = Promise.withResolvers<void>()
+    const answers = Promise.withResolvers<void>()
+    let silent = false
+    const provider: typeof base = {
+      ...base,
+      get: async (...args) => {
+        if (silent) await answers.promise
+        return base.get!(...args)
+      },
+    }
+    const profile = testAgentProfile('lead')
+    const lead = scope.spawn(
+      driverChild(
+        profile,
+        {
+          name: 'lead',
+          async act(task, own) {
+            bindScopeRetainedOwnerProvider(own, provider)
+            await prepareScopeRetainedOwnerTask(own, task)
+            const owner = scopeRetainedOwnerContext(own)!
+            await startRetainedRun({
+              provider,
+              environment: { profile, idempotencyKey: owner.executionId },
+              turn: { prompt: 'Lead until stopped.', turnId: 'lead-turn' },
+              identity: { executionId: owner.executionId, sessionId: 'lead-session' },
+              journalRoot: directory,
+              onAdmission: owner.onAdmission,
+            })
+            atWork.resolve()
+            return await new Promise<never>(() => {})
+          },
+        },
+        journal,
+      ),
+      'Lead until stopped.',
+      { budget: { maxIterations: 6, maxTokens: 1000 }, label: 'lead' },
+    )
+    if (!lead.ok) throw new Error(lead.reason)
+    await atWork.promise
+    silent = true
+    const workerId = lead.handle.id
+    const { operations, close } = await connectOperator(access, workerId)
+    await operations.apply({ kind: 'cancel', operationId: 'stop-1', workerId })
+    await close()
+    const stored = () =>
+      mcp
+        .history()
+        .flatMap(({ event }) => (event.type === 'operation' ? [event.operation.state] : []))
+        .at(-1)
+    const settled = async () => {
+      await controls.drainResolved()
+      return controls.settled().length
+    }
+    await expect.poll(settled, { timeout: 5_000 }).toBe(1)
+    expect(stored()).toBe('requested')
+    answers.resolve()
+    await expect.poll(stored, { timeout: 5_000 }).toBe('applied')
+    const reopened = await reopenRuntime({ mcp, scope, directory }, workerId)
+    try {
+      const receipt = await reopened.operations.receipt('stop-1')
+      expect(receipt).toMatchObject({ state: 'applied', outcome: 'cancelled' })
+    } finally {
+      await reopened.close()
+    }
+  })
 })
 
 it.each([

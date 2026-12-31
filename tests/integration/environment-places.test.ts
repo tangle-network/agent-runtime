@@ -6,7 +6,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
-import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
+import type {
+  AgentEnvironmentCapabilities,
+  AgentEnvironmentEvent,
+  AgentEnvironmentProvider,
+} from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { withRuntimeLimits } from '../../src/runtime/runtime-limits'
@@ -16,6 +20,7 @@ import {
   RunEnvironmentPlaces,
 } from '../../src/runtime/supervise/environment-places'
 import { createInMemoryRunContext } from '../../src/runtime/supervise/run-context'
+import { scopeNodeReaders } from '../../src/runtime/supervise/scope-observation'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Agent, Scope, SupervisorOpts } from '../../src/runtime/supervise/types'
 import { workspaceCheckpointMs } from '../../src/runtime/supervise/workspace-checkpoint'
@@ -36,11 +41,13 @@ interface Faults {
   readonly ignoresFilter?: boolean
   /** The provider's name. Every provider that is given one opens its environment under one id. */
   readonly provider?: string
-  /** The dollars each result reports; without it their cost is unknown. */
+  /** The dollars on the receipt that ends each stream; without it their cost is unknown. */
   readonly cost?: number
 }
 const failure = (status: number, message: string) =>
   Object.assign(new Error(`${status}: ${message}`), { name: 'ServerError', status })
+
+const usage = { inputTokens: 3, outputTokens: 2 }
 
 async function service(faults: Faults) {
   const directory = await mkdtemp(join(tmpdir(), 'environment-places-'))
@@ -54,10 +61,24 @@ async function service(faults: Faults) {
       const session = environment.session!(...args)
       return {
         ...session,
+        async *events(options) {
+          yield* session.events(options)
+          if (faults.cost === undefined) return
+          await faults.result?.(names.get(environment.id)!)
+          // A bare `cost` is no receipt. Without its provenance it closes every limit as unknown.
+          yield {
+            type: 'result',
+            data: {
+              finalText: 'durable result',
+              success: true,
+              usageMode: 'cumulative',
+              costProvenance: 'provider-receipt',
+            },
+            usage: { ...usage, cost: faults.cost },
+          }
+        },
         result: async () => {
           await faults.result?.(names.get(environment.id)!)
-          const cost = faults.cost === undefined ? {} : { cost: faults.cost }
-          const usage = { inputTokens: 3, outputTokens: 2, ...cost }
           return { ...(await session.result()), usage }
         },
       }
@@ -690,6 +711,58 @@ it.each([
   },
 )
 
+// Its stream names no cost, and its machine is given back before that stream has ended.
+it.each(['breaks off', 'reports no use', 'is cancelled'] as const)(
+  'a hire that waits for a place finds the dollar limit closed by a streamed worker that %s',
+  async (how) => {
+    const places = createEnvironmentPlaces(1)
+    const { base } = await service({})
+    const next = await service({})
+    let stop = () => {}
+    const streamed: AgentEnvironmentProvider = {
+      ...base,
+      // Without retained control, Runtime only streams the turn.
+      capabilities: async () => ({}) as AgentEnvironmentCapabilities,
+      create: async (input) => ({
+        ...(await base.create({ ...input, idempotencyKey: 'streamed' })),
+        async *stream(turn) {
+          yield { type: 'text', data: { text: 'answer' } } as AgentEnvironmentEvent
+          await vi.waitUntil(() => places.waiting === 1, { timeout: 5_000, interval: 5 })
+          if (how === 'breaks off') throw new Error('the stream broke')
+          if (how === 'is cancelled') {
+            stop()
+            await vi.waitUntil(() => turn.signal?.aborted, { timeout: 5_000, interval: 5 })
+            throw new Error('the stream was cut')
+          }
+          const data = { outcome: { type: 'completed' } }
+          yield { type: 'done', data } as AgentEnvironmentEvent
+        },
+      }),
+    }
+    const { ended } = await team(
+      ['first', 'second'],
+      (name) => (name === 'first' ? streamed : next.provider),
+      places,
+      { budget: { maxIterations: 9, maxTokens: 1_000, maxUsd: 1 } },
+      undefined,
+      (scope) => {
+        stop = () => {
+          const first = scope.view.nodes.find(({ label }) => label === 'first')!
+          scopeNodeReaders.get(scope)!.abort(first.id, 'cancelled by an operator')
+        }
+      },
+    )
+
+    if (how === 'reports no use') expect(ended.first).toBe('done')
+    else expect(ended.first).toContain('down: ')
+    expect(next.creates, 'environments the hire asked for').toEqual([])
+    expect(ended.second).toContain(
+      "the run's dollar limit of $1 is closed: work under it has no known dollar cost",
+    )
+    expect([places.open, places.waiting]).toEqual([0, 0])
+  },
+)
+
 it('after a restart only the environment of the lost create is deleted, whatever the provider lists', async () => {
   const { base, provider, standing } = await service({
     ignoresFilter: true,
@@ -703,7 +776,14 @@ it('after a restart only the environment of the lost create is deleted, whatever
     metadata: { retainedIdempotencyKey: 'foreign' },
   })
   const context = createInMemoryRunContext()
-  await team(['lost'], provider, createEnvironmentPlaces(1), context)
+  // The end of a run deletes what a lost create made. This one can't look, as a dead process can't.
+  const blind: AgentEnvironmentProvider = {
+    ...provider,
+    list: async () => {
+      throw failure(503, 'no list')
+    },
+  }
+  await team(['lost'], blind, createEnvironmentPlaces(1), context)
   expect(await standing()).toHaveLength(2)
   // A new process: same journal, a bound that has counted nothing.
   const places = createEnvironmentPlaces(1)

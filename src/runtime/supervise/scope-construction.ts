@@ -27,6 +27,7 @@ import {
   heldEnvironmentsOf,
   heldReleasers,
   liveTeamReaders,
+  managerEnvironmentReleased,
   pauseRecorders,
   recoveryStarters,
   releaseFinishedManager,
@@ -193,6 +194,10 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     ended(id) {
       const child = children.get(id)
       return child === undefined ? recordedEnd(args.resumeFrom, id) : endedChild(child)
+    },
+    async releaseEnded(id) {
+      const nested = children.get(id)?.readNestedScope?.()
+      if (nested !== undefined) await managerEnvironmentReleased(nested)
     },
   })
   childDrains.set(scope, async () => {

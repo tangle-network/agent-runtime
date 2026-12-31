@@ -172,7 +172,7 @@ describe('a streamed worker whose close fails', () => {
     ['is down when it had crashed', true],
   ])('%s, and holds its place until Runtime asks again', async (_name, breaks) => {
     const { directory, provider, state } = await service()
-    Object.assign(state, { streams: true, breaks, refusesClose: true })
+    Object.assign(state, { streams: true, breaks, refusesClose: true, answer: STOPPED })
     const { context, createEnvironmentPlaces, spawn, supervisor } = await startProcess(directory)
     const places = createEnvironmentPlaces(1)
     let left: unknown

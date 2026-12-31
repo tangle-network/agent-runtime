@@ -3,7 +3,6 @@ import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { taskToTurnInput } from '../environment-provider/provider-turn-input'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
-import { stopRetainedNativeExecution } from '../retained-native-stop'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { addSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
@@ -32,6 +31,7 @@ import {
   unusableEnvironmentIds,
 } from './retained-owner-evidence'
 import { nextNativeModelSelection } from './retained-owner-model-selection'
+import { stopOwnerRun } from './retained-owner-release'
 import {
   type OwnerRegistration,
   type OwnerState,
@@ -313,12 +313,8 @@ async function releaseDeadRetainedExecution(
     .find((event) => event.kind === 'execution-admitted' && event.admission.phase === 'dispatched')
   if (dispatched?.kind !== 'execution-admitted' || dispatched.admission.phase !== 'dispatched')
     return
-  await stopRetainedNativeExecution({
-    provider: state.provider,
-    controlRef: dispatched.admission.controlRef,
-    signal: AbortSignal.any([scope.signal, AbortSignal.timeout(ABANDON_STOP_TIMEOUT_MS)]),
-    now: state.args.now,
-  })
+  const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(ABANDON_STOP_TIMEOUT_MS)])
+  await stopOwnerRun(state, state.provider, dispatched.admission.controlRef, signal)
 }
 
 /**
@@ -401,12 +397,12 @@ export async function abandonScopeRetainedOwnerInvocation(
   const stop =
     dispatched === undefined || state.provider === undefined
       ? undefined
-      : await stopRetainedNativeExecution({
-          provider: state.provider,
-          controlRef: dispatched.controlRef,
-          signal: AbortSignal.any([scope.signal, AbortSignal.timeout(ABANDON_STOP_TIMEOUT_MS)]),
-          now: args.now,
-        })
+      : await stopOwnerRun(
+          state,
+          state.provider,
+          dispatched.controlRef,
+          AbortSignal.any([scope.signal, AbortSignal.timeout(ABANDON_STOP_TIMEOUT_MS)]),
+        )
   scope.signal.throwIfAborted()
   const stopped = stop?.effect === 'cancelled' || stop?.effect === 'not_live'
   // Sandbox refused this invocation's create key because no box exists for it: nothing was

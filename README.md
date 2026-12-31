@@ -151,6 +151,10 @@ Exact replay retains the admitted request, including older admissions that relie
 
 Those gates are integration proofs. Benchmark reproduction, including the official optimizer bridge, is [`bench/HARNESS.md`](./bench/HARNESS.md). Analyst quality belongs outside this repository.
 
+### Did the workers actually run together?
+
+From this checkout, run `pnpm capacity:assess <evidence-directory>` to measure how long the target number of workers made progress together. It reads [retained evidence](./conformance/capacity/README.md) offline. No workers start and no release depends on this measurement.
+
 ### The conformance manifest
 
 Each release candidate carries one manifest beside its packed archive: `agent-runtime-conformance-manifest.json`, uploaded with the `.tgz` by `publish.yml`.

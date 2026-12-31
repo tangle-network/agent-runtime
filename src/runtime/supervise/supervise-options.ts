@@ -305,8 +305,9 @@ export interface SuperviseOptions {
    * exponential backoff, before naming the child in `teardownUnconfirmed` with the provider
    * environment ids a sweeper deletes. The window opens with the first release, which counts
    * against it, and no destroy wait outlasts the later of the window and one release wait
-   * (90 s). `0` makes one attempt only. Default: 90000 (90 seconds).
-   * See `SupervisorOpts.teardownConfirmMs`.
+   * (90 s). In a run that keeps its retained environments, each destroy had its release wait
+   * before the window opens, so none outlasts the window. `0` makes one attempt only. Default:
+   * 90000 (90 seconds). See `SupervisorOpts.teardownConfirmMs`.
    */
   readonly teardownConfirmMs?: number
   /** How a released box's confirmation waits on a host that answers 503 with Retry-After. See
@@ -319,7 +320,8 @@ export interface SuperviseOptions {
    * each released child's cursor slot with a terminal record marked `retainedExecution:
    * 'released'`, or `'keep'` them for a later call that resumes this run. Default: `'keep'` with
    * `runDir` (re-running the same `runDir` and `runId` resumes), `'release'` without it (nothing
-   * can resume an in-memory run). See `SupervisorOpts.retainedAtSettlement`.
+   * can resume an in-memory run). A manager that is cancelled in the process that started it lets
+   * its machines go even under `'keep'`. See `SupervisorOpts.retainedAtSettlement`.
    */
   readonly retainedAtSettlement?: 'release' | 'keep'
   /**

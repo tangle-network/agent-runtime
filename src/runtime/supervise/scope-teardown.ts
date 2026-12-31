@@ -6,12 +6,14 @@ import { NATIVE_STOP_UNCONFIRMED } from '../environment-close-answer'
 import { errMessage } from './error-message'
 import { journaledCustody } from './journaled-custody'
 import { isTerminalNodeStatus } from './node-status'
+import { owners, releaseTimeLeft } from './retained-owner-state'
 import {
   closeRetainedSlots,
   hasRetriableTeardowns,
   NestedScopeNeverMountedError,
   nestedManagerScopeReaders,
   RETAINED_RELEASE_TIMEOUT_MS,
+  releasingScopes,
   retainedReleasers,
   retainedSlotClosers,
   retryUnconfirmedTeardowns,
@@ -116,13 +118,19 @@ export function bindChildTeardown<Out>(
       if (
         !isTerminalNodeStatus(child.status) ||
         child.cleanupConfirmed ||
-        child.recoveryPending === true ||
         child.teardownPermanent === true ||
         child.askTeardown === undefined
       ) {
         return false
       }
       const nested = child.readNestedScope?.()
+      // A resume goes back into a manager that broke off, but not into the finished ones below it.
+      if (child.recoveryPending === true)
+        return (
+          nested !== undefined &&
+          !releasingScopes.has(nested) &&
+          hasRetriableTeardowns(nested, false)
+        )
       return (
         nested === undefined ||
         unconfirmedTeardowns(nested).length === 0 ||
@@ -209,14 +217,13 @@ export function bindChildTeardown<Out>(
         ): Promise<{ child: LiveChild; receipts: ReadonlyArray<EnvironmentTeardownReceipt> }> => {
           child.cleanupConfirmed = false
           const bound = new AbortController()
+          const waitMs = Math.min(RETAINED_RELEASE_TIMEOUT_MS, releaseTimeLeft(owners.get(scope)))
           const timer = setTimeout(
             () =>
               bound.abort(
-                new ValidationError(
-                  `retained release did not acknowledge within ${RETAINED_RELEASE_TIMEOUT_MS}ms`,
-                ),
+                new ValidationError(`retained release did not acknowledge within ${waitMs}ms`),
               ),
-            RETAINED_RELEASE_TIMEOUT_MS,
+            waitMs,
           )
           timer.unref?.()
           try {

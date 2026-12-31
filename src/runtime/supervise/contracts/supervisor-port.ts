@@ -147,7 +147,8 @@ export interface SupervisorOpts {
    * each cursor, marking unconfirmed teardown release-unconfirmed. A later resume heals a
    * crash between confirmed teardown and terminal publication from its durable floor.
    * Keep preserves environments for resume and is the default when resume is enabled;
-   * otherwise release is the default. Process death does not itself release environments.
+   * otherwise release is the default. A manager cancelled in the process that started it lets its
+   * machines go even under keep. Process death does not itself release environments.
    * Missing receipts always leave measured terminal usage incomplete. */
   readonly retainedAtSettlement?: 'release' | 'keep'
   /** With a releasing settlement, keep the root owner's newest workspace checkpoint, the
