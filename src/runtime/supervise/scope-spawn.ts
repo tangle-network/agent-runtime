@@ -1,7 +1,7 @@
 import { contentAddress } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
 import { bindRuntimeLimits } from '../runtime-limits'
-import { unreportedSpend, zeroSpend } from '../util'
+import { chargedTokens, unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import {
   budgetLeases,
@@ -374,6 +374,7 @@ class ScopeSpawner<Out> {
     const { recoveryReady, markRecoveryReady } = recoveryReadyGate(recovery, budgetGranted)
     // Built before the retained seam, which cites it before the live child exists.
     const traceRoots = traceRootWriter(args.blobs, id)
+    const money = treeMoney(this.deps.workerSlots)
     const retention = createChildRetention({
       args,
       controller,
@@ -389,6 +390,7 @@ class ScopeSpawner<Out> {
       admission: child.admission,
       readLive: () => live,
       completeEvidence: async () => materialization.complete(),
+      money,
     })
     // An executor that needs no machine reports none: its first step, then its first activity, are
     // when its inbox can be open.
@@ -529,11 +531,18 @@ class ScopeSpawner<Out> {
       live.spent = detachedSnapshot(reopenedSpend, 'prior committed usage')
     // A manager's own turns join in its driver loop. A worker is at work from its machine to its end.
     if (ownedTreeRoot === undefined) {
-      const leave = treeMoney(this.deps.workerSlots).join(
-        () => live.status === 'running' && !live.executorDone && live.machineWait === undefined,
+      const refused = () =>
+        live.refusedForMoneyAt !== undefined &&
+        chargedTokens(live.spent.tokens) <= live.refusedForMoneyAt
+      const leave = money.join(
+        () =>
+          live.status === 'running' &&
+          !live.executorDone &&
+          live.machineWait === undefined &&
+          !refused(),
       )
       // Both arms: a rejection left to this second reader alone would end the process.
-      const left = () => leave()
+      const left = () => leave(!refused())
       childRun.then(left, left)
     }
     // `runChild` owns the ticket from here: a leak at the join barrier is a child that never settled.

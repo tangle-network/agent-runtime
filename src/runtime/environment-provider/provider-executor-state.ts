@@ -46,6 +46,10 @@ export class ProviderExecutorState {
   }
   /** What the execution waits for between two turns; its lead reads it as `WorkerProgress.note`. */
   waitingNote: string | undefined
+  /** Its computer is stopped while it waits for money. A request to it would start it again. */
+  asleep = false
+  /** It ended without money after its longest wait, and its files are only in its environment. */
+  keptForItsFiles = false
   pending = false
   /**
    * The child's harness transcript, read out of the live environment. It is held HERE, not only in
@@ -77,6 +81,7 @@ export class ProviderExecutorState {
   get sourcePreservationRequired(): boolean {
     return (
       this.workspacePreservationRequired ||
+      this.keptForItsFiles ||
       this.fileOutputRequired ||
       this.fileOutput?.requiresPreservation === true ||
       this.transcriptPreservationRequired ||

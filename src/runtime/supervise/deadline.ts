@@ -1,5 +1,6 @@
 import { ValidationError } from '../../errors'
 import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
+import { RunCancellationReason, workerCancelSources } from './abortable'
 import type { Executor } from './types'
 
 // Node clamps larger delays to 1 ms instead of waiting, so long budgets must be armed in chunks.
@@ -163,6 +164,14 @@ export function armAcceptedResultGrace(
 export function isDeadlineAbortReason(reason: unknown): boolean {
   return reason === CHILD_DEADLINE_REASON || reason === ROOT_DEADLINE_REASON
 }
+
+/** Whether an abort stops a worker only because its whole run stops, so that a resume of the run
+ *  goes on with it. */
+export function endsWithItsRun(reason: unknown): boolean {
+  if (reason instanceof RunCancellationReason) return !workerCancelSources.has(reason.source)
+  return !isDeadlineAbortReason(reason)
+}
+
 const TEARDOWN_ACKNOWLEDGEMENT_MS = 250
 
 /** Arm a finite wall-clock deadline in safe chunks. Resource deadlines unref by default;

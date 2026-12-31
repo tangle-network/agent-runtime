@@ -390,6 +390,8 @@ interface Entry {
   leftAt?: number
   /** Its environment came to light after the caller of its create gave up, so no work ran in it. */
   unused?: boolean
+  /** Its environment sleeps at its provider and holds no place. */
+  asleep?: boolean
 }
 
 const wrappedBy = new WeakMap<EnvironmentPlace, WeakMap<object, AgentEnvironmentProvider>>()
@@ -418,7 +420,8 @@ export class EnvironmentPlace {
   ) {}
 
   get held(): number {
-    return this.entries.size + (this.reserved ? 1 : 0)
+    const awake = [...this.entries.values()].filter((entry) => !entry.asleep)
+    return awake.length + (this.reserved ? 1 : 0)
   }
 
   describe(): string {
@@ -546,9 +549,28 @@ export class EnvironmentPlace {
     Object.assign(empty, { state: 'open', ...at })
   }
 
-  private free(key: string): void {
-    if (!this.entries.delete(key)) return
+  /** This environment sleeps: it keeps its files, and gives its place to another. */
+  sleep(at: EnvironmentRef): void {
+    const entry = [...this.entries.values()].find((known) => sameEnvironment(known, at))
+    if (entry === undefined || entry.asleep) return
+    entry.asleep = true
     this.state.held -= 1
+    pump(this.state)
+  }
+
+  /** Wait for a place for this environment again, before it is woken. */
+  async wake(at: EnvironmentRef, signal: AbortSignal): Promise<void> {
+    const entry = [...this.entries.values()].find((known) => sameEnvironment(known, at))
+    if (!entry?.asleep) return
+    await acquire(this.state, this, signal)
+    entry.asleep = false
+  }
+
+  private free(key: string): void {
+    const entry = this.entries.get(key)
+    if (entry === undefined) return
+    this.entries.delete(key)
+    if (!entry.asleep) this.state.held -= 1
     if (this.held === 0) this.dropOffers()
     pump(this.state)
   }
@@ -558,13 +580,14 @@ export class EnvironmentPlace {
     for (const { key, environmentId, provider } of environments) {
       if (this.entries.has(key)) continue
       const counted = this.fromEndedRun(key)
-      if (counted === undefined) this.state.held += 1
+      if (counted === undefined || counted.asleep) this.state.held += 1
       const id = environmentId ?? counted?.environmentId
       this.entries.set(key, {
         ...counted,
         state: id === undefined ? 'asked' : 'open',
         provider,
         adoptedAt: Date.now(),
+        asleep: false,
         // The resume may work in an environment that is known.
         ...(id === undefined ? {} : { environmentId: id, unused: false }),
       })
@@ -992,6 +1015,8 @@ export function environmentsLeftOpen(forest: SpawnForest): LeftOpen[] {
     for (const event of tree.events) {
       if (event.kind === 'execution-input') answered.delete(event.id)
       if (event.kind === 'execution-result') answered.add(event.id)
+      // Refused for money, it goes on in the same environment once there is some.
+      if (event.kind === 'paused' && event.moneySince !== undefined) answered.delete(event.id)
     }
     const above = tree.ownerNodeId === undefined ? false : (treeEnded.get(tree.root) ?? false)
     const ended = (id: NodeId): boolean =>

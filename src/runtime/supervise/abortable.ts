@@ -16,6 +16,9 @@ export class RunCancellationReason extends Error {
   }
 }
 
+/** The `RunCancellationReason` sources that name one worker, and not the run it belongs to. */
+export const workerCancelSources: ReadonlySet<string> = new Set(['worker-handle', 'scope'])
+
 /** The signal's explicit reason, or the caller's fallback when none was supplied. */
 export function abortReason(signal: AbortSignal, fallback: string): unknown {
   const reason = signal.reason

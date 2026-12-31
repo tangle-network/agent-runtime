@@ -81,6 +81,12 @@ async function attemptDestroy(
       permanent: true,
     }
   }
+  if (state.keptForItsFiles)
+    return {
+      destroyed: false,
+      detail: 'kept with its files: its worker ended because the payer had no money',
+      permanent: true,
+    }
   if (state.sourcePreservationRequired) {
     return {
       destroyed: false,

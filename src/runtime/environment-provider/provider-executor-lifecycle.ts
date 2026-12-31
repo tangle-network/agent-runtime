@@ -331,6 +331,7 @@ function liveSteer(state: ProviderExecutorState): RetainedRunHandle['steer'] {
   const retained = state.retained
   if (
     !retained?.steer ||
+    state.asleep ||
     !state.workspaceRunActive ||
     !state.workspaceControlRef ||
     state.runSignal?.aborted ||
@@ -345,6 +346,21 @@ async function cancelExecution(
   request: ExecutorCancellationRequest,
 ): Promise<ExecutorCancellation> {
   const { state, provider } = scope
+  if (state.asleep) {
+    scope.controller.abort(
+      new RunCancellationReason('scope', request.reason ?? 'cancelled', request.operationId),
+    )
+    return {
+      status: 'accepted',
+      effect: 'not_live',
+      observedAt: new Date().toISOString(),
+      detail: `providerAsExecutor(${provider.name}): no turn runs while its computer sleeps`,
+      evidence: {
+        operationId: request.operationId,
+        ...(state.environment ? { environmentId: state.environment.id } : {}),
+      },
+    }
+  }
   // The handle of an earlier turn cannot stop the turn that is starting now.
   const retained = state.retainedSuperseded ? undefined : state.retained
   if (retained) {
@@ -421,7 +437,8 @@ async function teardownExecution(scope: ProviderExecutorScope): Promise<Teardown
   // A cancelled execution is not kept for a resume to reconcile, so its harness stops now
   // rather than at root release. Not awaited: teardown acknowledges within a short window,
   // and the release awaits this same stop before it records what it kept.
-  if (state.pending && state.cancelledExplicitly()) void scope.nativeControl.stopNativeExecution()
+  if (state.pending && !state.asleep && state.cancelledExplicitly())
+    void scope.nativeControl.stopNativeExecution()
   if (state.pending) {
     return {
       destroyed: false,

@@ -134,6 +134,7 @@ export class ScopeWorkers {
         ...(child.machineWait && isLiveNodeStatus(child.status)
           ? { machineWait: machineWaitOf(child.machineWait) }
           : {}),
+        ...(child.waitsForMoney ? { waitsForMoney: true } : {}),
         startedAt: child.startedAt,
         lastActivityAt: Math.max(child.lastActivityAt, team?.lastActivityAt ?? 0),
         ...addResourceSpend(child.spent.resources),

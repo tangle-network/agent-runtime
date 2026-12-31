@@ -1,0 +1,3 @@
+type: patch
+---
+A worker whose turn is refused because the payer cannot afford it no longer ends at once. It waits for the money, for at most a day from the first refusal, also over a restart of Runtime (`money-wait-seconds`). After three refusals its computer sleeps and gives its place to another worker; it goes on in the same conversation and folder once there is money. When the day is over, it ends and its computer is kept asleep with its files. Where the provider cannot let a computer sleep, the worker waits only while another agent of the run is at work, or for three refusals. The worker's progress note and its `paused` rows say in one line why it waits. Any other 402 still ends it at once.

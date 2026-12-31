@@ -7,7 +7,7 @@ import { contentRef, turnFailureOf } from '../supervise/executor-outcome'
 import { RetainedExecutionPendingError } from '../supervise/retained-executor'
 import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
-import { unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
+import { unaffordableSignal, unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
 import { budgetUsd, usdLimitHolds } from '../util'
 import { destroyExecutorEnvironment } from './provider-environment-teardown'
 import {
@@ -185,8 +185,11 @@ export class ProviderTurnSettlement {
           : nativeFailure.failure.kind === 'infra'
             ? nativeFailure.failure.code
             : undefined
+      // What the payer cannot afford, by the codes a lead reads.
+      const money = unaffordableSignal({ ...nativeFailure, message: nativeFailure.error })
       // A seat's usage limit reads as the driver reads it (Codex's typographic text included).
       const signal =
+        money ??
         subscriptionUsageLimitSignal({
           error: nativeFailure.error ?? '',
           ...((nativeFailure.failure?.code ?? nativeFailure.errorCode)
@@ -215,6 +218,7 @@ export class ProviderTurnSettlement {
         this.unavailable = {
           signal,
           cause: errorText(nativeFailure.error ?? ''),
+          ...(money === undefined ? {} : { money: true }),
           ...(failure ? { failure } : {}),
           ...(resetAt === undefined ? {} : { resetAt }),
           ...(cut === undefined ? {} : { silent: { worked: this.observer.silence.worked } }),

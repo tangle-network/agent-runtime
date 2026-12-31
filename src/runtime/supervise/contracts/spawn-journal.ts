@@ -981,6 +981,12 @@ export type SpawnEvent =
       /** With `replacesStop`: ISO 8601, when the next drive starts unless a steer or a cancel comes
        *  first. */
       resumeAt?: string
+      /** A worker that waits for its payer's money: ISO 8601, when that wait began. A resume goes
+       *  on with the wait and counts its limit from here. */
+      moneySince?: string
+      /** One plain line for the owner about a worker's wait for money: why it waits, or how the
+       *  wait ended. The row that ends one has no `moneySince` and a `pauseMs` of 0. */
+      note?: string
       seq: number
       at: string
     }
