@@ -1055,10 +1055,9 @@ function note(
   if (event.kind === 'teardown-confirmed') node.environments.clear()
   if (event.kind === 'environment-teardown' && event.destroyed) take(nodes, event)
   if (event.kind === 'paused') {
-    const { keptEnvironment: kept, moneySince, pauseMs } = event
+    const { keptEnvironment: kept, moneySince } = event
     // Its worker ended, and it stays with the run's owner with the only copy of its files.
-    const left = kept?.state === 'left' || (kept?.state === undefined && pauseMs === 0)
-    if (kept !== undefined && left && (ended || moneySince === undefined)) take(nodes, kept)
+    if (kept?.state === 'left' && (ended || moneySince === undefined)) take(nodes, kept)
     for (const [key, open] of node.environments)
       node.environments.set(key, {
         ...open,

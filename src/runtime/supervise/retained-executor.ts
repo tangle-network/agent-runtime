@@ -705,8 +705,13 @@ export interface RetainedLeafContinuation extends Partial<CarriedModelSelection>
 export interface RetainedMoneyWait {
   /** ISO 8601, when it began. */
   readonly since: string
-  /** The environment it goes on in, unless its computer is known to run. */
-  readonly keptEnvironment?: RetainedExecutorPause['keptEnvironment']
+  /** The environment it goes on in, while no later turn was admitted there. Its computer may run
+   *  unless `stopped`. */
+  readonly keptEnvironment?: {
+    readonly provider: string
+    readonly environmentId: string
+    readonly stopped: boolean
+  }
   /** The refused turn, when no input followed it. The next one is journaled only once the computer
    *  runs, with the model that was chosen meanwhile in that turn's session. */
   readonly refusedRun?: AgentExactRunControlRef
