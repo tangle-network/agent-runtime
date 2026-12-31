@@ -9,6 +9,7 @@ import type {
   AgentTurnInput,
 } from '@tangle-network/agent-interface/environment-provider'
 import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
+import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import { createEnvironmentPlaces } from '../../src/runtime/supervise/environment-places'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { supervise } from '../../src/runtime/supervise/supervise'
@@ -31,9 +32,11 @@ import { durableRetainedProvider } from './durable-retained-provider'
  * result it can also end with the answer to a checkpoint request, which made no checkpoint: refused
  * at the snapshot limit (`limit`), the same with two lookups that answer `unknown` first
  * (`unsure`), or lost (`unanswered`). `crash` `cancelled` is `continuation`,
- * and the restarted root cancels that second worker before it is admitted and starts another. Two
- * faults last: the provider refuses every checkpoint (`full`), or cannot create from one at all
- * (`rigid`).
+ * and the restarted root cancels that second worker before it is admitted and starts another.
+ * `crash` `held` also starts the target with too small a budget; the run holds its directory's lock,
+ * and with the target settled and its environment held, this process stays until the file `die`
+ * exists. Two faults last: the provider refuses every checkpoint (`full`), or cannot create from
+ * one at all (`rigid`).
  */
 type Operation =
   | 'create'
@@ -47,6 +50,7 @@ type Operation =
   | 'unanswered'
   | 'continuation'
   | 'cancelled'
+  | 'held'
 const [directory, bound, fault, operation, target] = process.argv.slice(2) as [
   string,
   'one' | 'two' | 'none',
@@ -55,7 +59,7 @@ const [directory, bound, fault, operation, target] = process.argv.slice(2) as [
   string,
 ]
 const runId = 'environment-cap'
-const continues = operation === 'continuation' || operation === 'cancelled'
+const continues = ['continuation', 'cancelled', 'held'].includes(operation)
 
 interface Box {
   readonly role: string
@@ -203,7 +207,12 @@ const leadTurn = async (box: Box): Promise<void> => {
   )
   if (!states.every((state) => ['done', 'failed', 'cancelled'].includes(String(state.status))))
     return
-  if (continues && read().raised !== true) {
+  if (operation === 'held' && strikes('held', target)) {
+    note('held', target, '')
+    while (!existsSync(join(directory, 'die'))) await new Promise((done) => setTimeout(done, 20))
+    unanswered()
+  }
+  if (continues && operation !== 'held' && read().raised !== true) {
     let last = await hire(box, hires[box.role]![0]!, 500)
     if (operation === 'cancelled') {
       const answer = await call(box, 'cancel_worker', { workerId: last })
@@ -428,7 +437,7 @@ const provider: AgentEnvironmentProvider = {
 }
 const context = createFileRunContext(join(directory, 'run'), { withDriver: true })
 const backend = { backend: 'provider' as const, provider }
-const result = await supervise(
+const team: Parameters<typeof supervise> = [
   testAgentProfile('root', {
     harness: 'opencode',
     tools: runtimeToolDeclarations('spawn_worker', 'observe_agent', 'cancel_worker', 'stop'),
@@ -463,7 +472,19 @@ const result = await supervise(
       },
     },
   },
-)
+]
+const [profile, task, options] = team
+const result =
+  operation === 'held'
+    ? (
+        await supervisePursuit(profile, task, {
+          ...options,
+          pursuitId: runId,
+          runDir: join(directory, 'run'),
+          retainedAtSettlement: 'release',
+        })
+      ).result
+    : await supervise(...team)
 process.stdout.write(
   `${JSON.stringify({ kind: result.kind, open: places.open, waiting: places.waiting, result })}\n`,
 )

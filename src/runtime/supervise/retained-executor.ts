@@ -678,7 +678,7 @@ export interface RetainedChildRecovery {
   readonly cancellation?: { readonly source: string }
 }
 
-/** @internal A worker whose saved result settles it, with the environment that nobody released. */
+/** @internal A worker that ended with a saved result, and the environment that nobody released. */
 export interface FinishedWorker extends Pick<RetainedChildRecovery, 'spawned' | 'admissions'> {
   readonly outRef: string
   readonly environment: { readonly provider: string; readonly environmentId: string }

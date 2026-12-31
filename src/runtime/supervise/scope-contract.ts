@@ -169,7 +169,7 @@ export interface ScopeArgs {
   readonly resumeFrom?: {
     /** @internal Executor adoption plans validated by the supervisor's recovery preparation. */
     readonly recoveries?: readonly RetainedChildRecovery[]
-    /** @internal Workers that a saved result settled, with an environment still to be released. */
+    /** @internal Workers that ended with a saved result, with an environment still to be released. */
     readonly finished?: readonly FinishedWorker[]
     readonly events?: readonly SpawnEvent[]
     readonly settled: ReadonlyArray<Settled<unknown>>
