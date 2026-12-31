@@ -390,8 +390,9 @@ export interface ActiveBridgeRun {
 /** What a cancel answer proves. `unknown`: the Bridge closed the run, but its agent may still run. */
 export type BridgeRunEnding = 'stopped' | 'unknown' | 'live'
 
-/** The statuses with which the Bridge says that nothing of a closed run is left. `terminal: true`
- *  alone does not say it: the Bridge also closes a run as `unknown`. */
+/** The statuses with which the Bridge states that a closed run is over. This is the Bridge's word,
+ *  not evidence that the whole process tree is gone. `terminal: true` states even less: the Bridge
+ *  also closes a run as `unknown`. */
 const BRIDGE_STOPPED_STATUSES: ReadonlySet<unknown> = new Set(['done', 'error', 'cancelled'])
 
 export function bridgeRunStopped(run: ActiveBridgeRun): boolean {
