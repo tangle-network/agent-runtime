@@ -300,8 +300,7 @@ async function settleThrown<C>(
   if (
     live.acceptedResult !== undefined &&
     attempt.reconciliationError === undefined &&
-    (isAbortError(err) ||
-      (childAbort.signal.aborted && err === childAbort.signal.reason))
+    (isAbortError(err) || (childAbort.signal.aborted && err === childAbort.signal.reason))
   ) {
     // Provider release and cancellation cannot revoke an already committed terminal result.
     const accepted = live.acceptedResult

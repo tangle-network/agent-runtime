@@ -1225,19 +1225,15 @@ describe('a leaf whose model goes silent', () => {
     ['a_tool_nobody_knows', { tool: 'a_tool_nobody_knows' }],
     // The model writes on after its question. That does not answer it.
     ['a command that came before a question', { tool: 'bash', asks: true, texts: 2 }],
-  ])(
-    'never cuts a quiet turn while %s is open',
-    { timeout: 20_000 },
-    async (_, hangs) => {
-      const { fixture, settled } = await settle(
-        { failure: () => undefined, silent: () => ({ works: false, hangs }) },
-        openToolOnly,
-        3_500,
-      )
-      expect(settled).toBe('still waiting')
-      expect(fixture.dispatches).toHaveLength(1)
-    },
-  )
+  ])('never cuts a quiet turn while %s is open', { timeout: 20_000 }, async (_, hangs) => {
+    const { fixture, settled } = await settle(
+      { failure: () => undefined, silent: () => ({ works: false, hangs }) },
+      openToolOnly,
+      3_500,
+    )
+    expect(settled).toBe('still waiting')
+    expect(fixture.dispatches).toHaveLength(1)
+  })
 
   it('never does the work of an execution again that had ended by itself', {
     timeout: 20_000,

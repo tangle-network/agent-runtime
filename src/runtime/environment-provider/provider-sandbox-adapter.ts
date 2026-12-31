@@ -14,7 +14,6 @@ import {
   mergeProxySecretBindings,
 } from '@tangle-network/agent-interface'
 import type {
-  AgentEnvironment,
   AgentEnvironmentProvider,
   AgentEnvironmentStatus,
   AgentSession,
