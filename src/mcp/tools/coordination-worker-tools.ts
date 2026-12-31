@@ -572,7 +572,8 @@ function steerAgentTool({ workers, spawn, steerWorker }: WorkerToolsCtx): McpToo
       'worker goes on in the same computer, files and conversation, with its own budget and result ' +
       '(`resumed: "continued"`, and `workerId` names the new worker, which is the one to wait for). ' +
       'Its computer is kept for that where its provider can stop one and start it again, until you ' +
-      'end or cancel_worker it. When it is gone, the reply is delivered:false and says so: read the ' +
+      'end or cancel_worker it. A worker that holds Runtime tools, such as one that can start ' +
+      'workers, keeps none. When it is gone, the reply is delivered:false and says so: read the ' +
       'saved result with observe_agent, and spawn a fresh worker for more work.',
     inputSchema: {
       type: 'object',
