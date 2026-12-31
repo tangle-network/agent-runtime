@@ -5,7 +5,7 @@ import {
 } from '../../agent/profile-materialization'
 import { ValidationError } from '../../errors'
 import type { MakeWorkerAgent, WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
-import { driverChild, driverExecutorFactory, isDriverSpec } from './driver-executor'
+import { driverChild, isDriverSpec } from './driver-executor'
 import { runtimeFlowBrain } from './flow-brain'
 import { createFlowRun, flowOfSubtask, routeFlowOf } from './graph-flow'
 import { graphSubtaskOf } from './graph-topology'
@@ -369,8 +369,13 @@ function registerRecovery(
       const spec = (reconstructed as Agent<unknown, unknown> & { executorSpec?: AgentSpec })
         .executorSpec
       if (!spec) return undefined
-      const factory = isDriverSpec(spec) ? driverExecutorFactory : spec.executorFactory
-      return factory === undefined ? undefined : { spec, factory }
+      if (!isDriverSpec(spec))
+        return spec.executorFactory && { spec, factory: spec.executorFactory }
+      // The run's registry builds a recovered managed worker as it built the first one, with the
+      // check its result must pass.
+      const resolved = env.setup.ctx.executors.resolve<unknown>(spec)
+      if (!resolved.succeeded) throw new ValidationError(`supervise recovery: ${resolved.error}`)
+      return { spec, factory: resolved.value }
     },
   )
   env.recoveryFactories.set(makeRecursiveWorker, factory)
