@@ -7,7 +7,11 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/agent-interface'
+import {
+  type AgentExactRunControlRef,
+  type AgentProfile,
+  canonicalCandidateDigest,
+} from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
@@ -291,6 +295,50 @@ it.each([
   },
 )
 
+type Manager = Awaited<ReturnType<Awaited<ReturnType<typeof managerFixture>>['openProcess']>>
+
+/** The newest checkpoint holds the environment, so a pause of the seat gives it back. */
+const checkpointed = (manager: Manager, source: AgentExactRunControlRef) =>
+  manager.journal.appendEvent(ROOT, {
+    kind: 'workspace-checkpoint',
+    id: OWNER,
+    provider: manager.provider.name,
+    environmentId: source.environmentId,
+    checkpoint: {
+      checkpointId: 'checkpoint-1',
+      provider: manager.provider.name,
+      source,
+      idempotencyKey: 'checkpoint-key',
+      requestDigest: canonicalCandidateDigest({ checkpoint: 1 }),
+      createdAt: at,
+    },
+    seq: 1_000,
+    at,
+  })
+
+/** A pause of the seat whose delete gets no answer, whether or not the environment is gone. */
+async function giveBackWithoutAnswer(manager: Manager, gone: boolean) {
+  const { get } = manager.provider
+  Object.assign(manager.provider, {
+    async get(id: string) {
+      const environment = await get!(id)
+      return (
+        environment && {
+          ...environment,
+          async destroy() {
+            if (gone) await environment.destroy!()
+            throw new Error('the answer to the delete was lost')
+          },
+        }
+      )
+    },
+  })
+  await expect(releaseScopeRetainedOwnerForSeatPause(manager.scope, at)).rejects.toThrow(
+    'the answer to the delete was lost',
+  )
+  Object.assign(manager.provider, { get })
+}
+
 it.each([
   'given back',
   'given back by a second try',
@@ -308,47 +356,10 @@ it.each([
     )
     const fresh = how === 'left for a fresh session'
     const chosenAgain = how === 'given back by a second try, after another choice'
-    if (!fresh) {
-      // The newest checkpoint holds the environment, so a pause of the seat gives it back.
-      await manager.journal.appendEvent(ROOT, {
-        kind: 'workspace-checkpoint',
-        id: OWNER,
-        provider: manager.provider.name,
-        environmentId: first!.environmentId,
-        checkpoint: {
-          checkpointId: 'checkpoint-1',
-          provider: manager.provider.name,
-          source: first!,
-          idempotencyKey: 'checkpoint-key',
-          requestDigest: canonicalCandidateDigest({ checkpoint: 1 }),
-          createdAt: at,
-        },
-        seq: 1_000,
-        at,
-      })
-    }
+    if (!fresh) await checkpointed(manager, first!)
     if (!fresh && how !== 'given back') {
-      // The delete gets no answer. The environment is gone all the same, except where the operator
-      // still reaches its session.
-      const { get } = manager.provider
-      Object.assign(manager.provider, {
-        async get(id: string) {
-          const environment = await get!(id)
-          return (
-            environment && {
-              ...environment,
-              async destroy() {
-                if (!chosenAgain) await environment.destroy!()
-                throw new Error('the answer to the delete was lost')
-              },
-            }
-          )
-        },
-      })
-      await expect(releaseScopeRetainedOwnerForSeatPause(manager.scope, at)).rejects.toThrow(
-        'the answer to the delete was lost',
-      )
-      Object.assign(manager.provider, { get })
+      // The environment is gone all the same, except where the operator still reaches its session.
+      await giveBackWithoutAnswer(manager, !chosenAgain)
       if (chosenAgain) operator.model = CHOSEN_LATER
     }
     const ended = how === 'given back by a process that ended before it knew'
@@ -377,3 +388,31 @@ it.each([
     expect(dispatched[1]?.sessionId).not.toBe(first!.sessionId)
   },
 )
+
+it('stays in an environment that ran another turn after its delete failed', async () => {
+  const { openProcess, rows } = await managerFixture()
+  const manager = await openProcess()
+  const runs = async () =>
+    (await rows('execution-admitted')).flatMap(({ admission }) =>
+      admission.phase === 'dispatched' ? [admission.controlRef] : [],
+    )
+  await manager.run(await manager.prepare('do the first part'))
+  const [first] = await runs()
+  await checkpointed(manager, first!)
+  await giveBackWithoutAnswer(manager, false)
+  expect((await rows('environment-teardown')).map((row) => row.destroyed)).toEqual([false])
+  await manager.run(await manager.prepare('do the second part'))
+  expect((await runs()).map((run) => run.environmentId)).toEqual([
+    first!.environmentId,
+    first!.environmentId,
+  ])
+
+  Object.assign(manager.provider, {
+    get: async () => {
+      throw new Error('the lookup failed')
+    },
+  })
+  // The work since the checkpoint is in that environment, so one failed lookup must not retire it.
+  expect((await reconcileScopeRetainedOwnerEnvironment(manager.scope)).state).toBe('unknown')
+  expect(await rows('environment-teardown')).toHaveLength(1)
+})
