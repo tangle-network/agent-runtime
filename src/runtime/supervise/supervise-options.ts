@@ -305,8 +305,9 @@ export interface SuperviseOptions {
    * exponential backoff, before naming the child in `teardownUnconfirmed` with the provider
    * environment ids a sweeper deletes. The window opens with the first release, which counts
    * against it, and no destroy wait outlasts the later of the window and one release wait
-   * (90 s). `0` makes one attempt only. Default: 90000 (90 seconds).
-   * See `SupervisorOpts.teardownConfirmMs`.
+   * (90 s). In a run that keeps its retained environments, each destroy had its release wait
+   * before the window opens, so none outlasts the window. `0` makes one attempt only. Default:
+   * 90000 (90 seconds). See `SupervisorOpts.teardownConfirmMs`.
    */
   readonly teardownConfirmMs?: number
   /** How a released box's confirmation waits on a host that answers 503 with Retry-After. See
