@@ -185,6 +185,8 @@ export function createRootStreamSink(
         if (writer !== undefined)
           await runFencedAsync('syncStreamFile', syncStreamFileFenced, writer)
         await openOnce()
+        // A new turn may repeat a call of an earlier one word for word, id included.
+        if (!recovers) recorded.clear()
         resent = new Set(recovers ? recorded : [])
       })
     },

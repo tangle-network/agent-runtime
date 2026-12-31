@@ -34,6 +34,7 @@ import type { Inbox, InboxLease } from './inbox'
 import { concreteProfileModel } from './model-policy'
 import type { ExecutorProgress } from './progress'
 import {
+  beginBoxTurn,
   cancelSandboxSession,
   creditSandboxCall,
   newSandboxSessionRun,
@@ -303,6 +304,7 @@ async function* runSandboxTurn(
   let events: AsyncIterable<SandboxEvent>
   let sawLlmCall = false
   const outcomeTracker = createAgentRunOutcomeTracker()
+  beginBoxTurn(run)
   try {
     if (!run.handle) {
       const opened = await lineage.start(spec, prompt, turnController.signal, promptOptions)

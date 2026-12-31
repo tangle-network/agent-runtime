@@ -103,6 +103,18 @@ describe('root stream sink', () => {
     ])
   })
 
+  it('keeps the calls of a recovered turn that repeat a call of an earlier turn', async () => {
+    const sink = createRootStreamSink(dir, now)
+    const call = { kind: 'tool_call', toolName: 'bash', toolCallId: 'item_1', args: {} } as const
+    await sink.beginAttempt()
+    sink.append(call)
+    // The next turn loses its connection before its first call, and is read again from its start.
+    await sink.beginAttempt()
+    await sink.beginAttempt({ recovers: true })
+    sink.append(call)
+    expect(await sink.close()).toMatchObject({ events: 2 })
+  })
+
   it('records a line JSON cannot encode as dropped instead of failing the turn', async () => {
     const sink = createRootStreamSink(dir, now)
     await sink.beginAttempt()
