@@ -7,11 +7,7 @@ import {
   type DelegationStore,
   FileDelegationStore,
 } from '../../src/mcp/delegation-store'
-import {
-  type DelegationResumeDriver,
-  DelegationTaskQueue,
-  hashIdempotencyInput,
-} from '../../src/mcp/task-queue'
+import { type DelegationResumeDriver, DelegationTaskQueue } from '../../src/mcp/task-queue'
 import type { DelegateCodeArgs } from '../../src/mcp/types'
 
 const codeArgs: DelegateCodeArgs = { goal: 'fix bug', repoRoot: '/repo' }
@@ -235,7 +231,7 @@ describe('DelegationTaskQueue durable mode', () => {
   })
 
   it('dedupes a re-submitted idempotency key across restart without re-running', async () => {
-    const key = hashIdempotencyInput(codeArgs)
+    const key = 'same-code-input'
     const first = await DelegationTaskQueue.restore({
       store: new FileDelegationStore({ filePath }),
     })
