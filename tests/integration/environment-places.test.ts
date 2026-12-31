@@ -33,6 +33,8 @@ interface Faults {
   /** What one delete answers; a throw leaves the environment standing. */
   readonly destroy?: () => unknown
   readonly ignoresFilter?: boolean
+  /** The dollars each result reports; without it their cost is unknown. */
+  readonly cost?: number
 }
 const failure = (status: number, message: string) =>
   Object.assign(new Error(`${status}: ${message}`), { name: 'ServerError', status })
@@ -51,7 +53,9 @@ async function service(faults: Faults) {
         ...session,
         result: async () => {
           await faults.result?.(names.get(environment.id)!)
-          return { ...(await session.result()), usage: { inputTokens: 3, outputTokens: 2 } }
+          const cost = faults.cost === undefined ? {} : { cost: faults.cost }
+          const usage = { inputTokens: 3, outputTokens: 2, ...cost }
+          return { ...(await session.result()), usage }
         },
       }
     },
@@ -377,6 +381,40 @@ it('a worker of another run waits while a run that its deadline stopped still de
   expect([first.kind, first.out, places.open]).toEqual(['winner', 'answer', 0])
   expect(await standing()).toEqual([])
 })
+
+it.each([
+  { cost: 2, maxUsd: 1, why: '$2 is spent' },
+  { cost: undefined, maxUsd: 1, why: 'work under it has no known dollar cost' },
+  { cost: 2, maxUsd: undefined, why: undefined },
+])(
+  'a hire that waits only for a place starts unless a dollar limit closed (limit $maxUsd, cost $cost)',
+  async ({ cost, maxUsd, why }) => {
+    const places = createEnvironmentPlaces(1)
+    const { provider, creates, standing } = await service({
+      ...(cost === undefined ? {} : { cost }),
+      // The first worker holds the only place until the second one waits for it.
+      result: async (name) => {
+        if (name === 'first')
+          await vi.waitUntil(() => places.waiting === 1, { timeout: 5_000, interval: 5 })
+      },
+    })
+    const limit = maxUsd === undefined ? {} : { maxUsd }
+    const budget = { maxIterations: 9, maxTokens: 1_000, ...limit }
+    const { ended } = await team(['first', 'second'], provider, places, { budget })
+
+    expect(ended.first, 'the work that was running keeps its result').toBe('done')
+    if (why === undefined) expect(ended.second).toBe('done')
+    else {
+      expect(ended.second).toContain(
+        `budget-exhausted: the run's dollar limit of $${maxUsd} is closed: ${why}`,
+      )
+      expect(creates, 'environments that were asked for').toEqual(['first'])
+    }
+    expect([places.open, places.waiting, await standing()]).toEqual([0, 0, []])
+    // The place is free for the next run, which has no dollar limit.
+    expect((await team(['next'], provider, places)).ended.next).toBe('done')
+  },
+)
 
 it('after a restart only the environment of the lost create is deleted, whatever the provider lists', async () => {
   const { base, provider, standing } = await service({
