@@ -428,8 +428,9 @@ export interface SuperviseOptions {
    *  checkpoint request has no answer first waits until the request counts as never made, ten times
    *  `workspace-checkpoint-seconds`; `waitsFor` of the allocator says so meanwhile. A place is free
    *  only once the provider confirms the environment gone, across a restart too: pass the same
-   *  bound on `resume`. Requires `backend: 'provider'` without shared boxes; a manager needs a
-   *  provider that creates from a checkpoint (`create.workspaceCheckpoint`).
+   *  bound on `resume`, and keep the provider's `name` until then: after a rename the place stays
+   *  held although the machine is deleted. Requires `backend: 'provider'` without shared boxes; a
+   *  manager needs a provider that creates from a checkpoint (`create.workspaceCheckpoint`).
    *  On an allocator that runs share, a place follows the `runtimeLimits` of the run that holds it,
    *  and an agent learns of the other runs' places only how many do not come free. Places are asked
    *  for one at a time, so a slow checkpoint delays every other release.
