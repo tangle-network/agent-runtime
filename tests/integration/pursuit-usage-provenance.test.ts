@@ -689,6 +689,13 @@ describe('pursuit projection usage and totals', () => {
       usd: 1.75,
     },
     {
+      stops: 'a worker that failed after it was billed',
+      maxIterations: 1,
+      bills: [0.25, 'refused'],
+      known: [false, 'budget-exhausted'],
+      usd: 0.25,
+    },
+    {
       stops: 'a round that failed after it was billed',
       maxIterations: 2,
       bills: [0.25, 'refused', 0.25, 0.5],

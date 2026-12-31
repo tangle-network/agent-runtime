@@ -7,7 +7,15 @@ import {
   type SandboxOutputMarker,
   sandboxLeafOutputFromEvents,
 } from '../sandbox-executor-output'
-import type { AgentRunSpec, Driver, ExecCtx, Iteration, OutputAdapter, Validator } from '../types'
+import type {
+  AgentRunSpec,
+  Driver,
+  ExecCtx,
+  Iteration,
+  LoopResult,
+  OutputAdapter,
+  Validator,
+} from '../types'
 import { cloneTokenUsage, roundBoxMinutes } from '../util'
 import { linkAbort } from './abortable'
 import { localAbortCancellation } from './executor-local-cancellation'
@@ -298,7 +306,11 @@ async function* streamSandboxLeaf(args: StreamSandboxArgs): AsyncIterable<UsageE
     // carrying the loop's own reason (a rejected profile, a box that would not
     // provision) rather than an artifact it never produced.
     const failure = failedRound(result)
-    if (failure) throw failure
+    if (failure) {
+      // What the round was billed before it failed still counts.
+      yield* roundUsage(result)
+      throw failure
+    }
     const winningIteration = result.winner
       ? result.iterations.find((iteration) => iteration.index === result.winner?.iterationIndex)
       : result.iterations.at(-1)
@@ -315,19 +327,7 @@ async function* streamSandboxLeaf(args: StreamSandboxArgs): AsyncIterable<UsageE
         : (result.winner?.verdict ?? leafVerdict(result))
     const tokensKnown = result.tokenUsage.tokensKnown !== false
     const usdKnown = result.costUsdKnown !== false
-    // The dollars no billing receipt proves are a price rather than a charge. Naming them on the
-    // estimate channel is what keeps `usd - usdEstimated` reading as billed money: without it a
-    // cloud child's whole figure read as provider spend and a pursuit report was 40x the money
-    // that had actually moved (#1175).
-    //
-    // The amount comes from the loop's PER-CALL sum, never from `costUsdKnown`: that flag is an
-    // AND across every call and iteration, so a settlement mixing a receipted turn with an
-    // unproven one would price the receipted dollars too and report $0 billed against money a
-    // provider really did charge. Clamped by `costUsd` because the estimate is a part OF the
-    // total, which is the pool's own rule (`assertValidSpend`). `usdKnown` is untouched — an
-    // unproven number never becomes a receipt, and a dollar cap still refuses it.
-    const unprovenUsd = Math.min(result.unprovenCostUsd ?? 0, result.costUsd)
-    const usdEstimated = unprovenUsd > 0 ? unprovenUsd : undefined
+    const usdEstimated = estimatedPart(result)
     const outWithUsage = {
       ...outWithOutcome,
       ...(result.estimatedCostUsd !== undefined
@@ -365,40 +365,68 @@ async function* streamSandboxLeaf(args: StreamSandboxArgs): AsyncIterable<UsageE
       ...(verdict ? { verdict } : {}),
       spent,
     })
-    for (let i = 0; i < result.iterations.length; i += 1) yield { kind: 'iteration' }
-    if (result.iterations.length > 0 || result.tokenUsage.input || result.tokenUsage.output) {
-      yield {
-        kind: 'tokens',
-        input: result.tokenUsage.input,
-        output: result.tokenUsage.output,
-        ...(tokensKnown ? {} : { tokensKnown: false }),
-        ...(result.tokenUsage.freshInput !== undefined
-          ? { freshInput: result.tokenUsage.freshInput }
-          : {}),
-        ...(result.tokenUsage.cacheRead !== undefined
-          ? { cacheRead: result.tokenUsage.cacheRead }
-          : {}),
-        ...(result.tokenUsage.cacheWrite !== undefined
-          ? { cacheWrite: result.tokenUsage.cacheWrite }
-          : {}),
-        ...(result.tokenUsage.cacheBreakdownKnown === false
-          ? { cacheBreakdownKnown: false as const }
-          : {}),
-      }
-    }
-    if (result.iterations.length > 0 || result.costUsd) {
-      yield usdKnown
-        ? { kind: 'cost', usdKnown: true, usd: result.costUsd, provenance: 'provider-receipt' }
-        : {
-            kind: 'cost',
-            usdKnown: false,
-            usd: result.costUsd,
-            ...(usdEstimated === undefined ? {} : { usdEstimated }),
-            provenance: 'uncaptured',
-          }
-    }
+    yield* roundUsage(result)
   } finally {
     linked.release()
+  }
+}
+
+type LeafRounds = LoopResult<unknown, SandboxLeafOut, string>
+
+/**
+ * The dollars no billing receipt proves are a price rather than a charge. Naming them on the
+ * estimate channel is what keeps `usd - usdEstimated` reading as billed money: without it a
+ * cloud child's whole figure read as provider spend and a pursuit report was 40x the money
+ * that had actually moved (#1175).
+ *
+ * The amount comes from the loop's PER-CALL sum, never from `costUsdKnown`: that flag is an
+ * AND across every call and iteration, so a settlement mixing a receipted turn with an
+ * unproven one would price the receipted dollars too and report $0 billed against money a
+ * provider really did charge. Clamped by `costUsd` because the estimate is a part OF the
+ * total, which is the pool's own rule (`assertValidSpend`). `usdKnown` is untouched — an
+ * unproven number never becomes a receipt, and a dollar cap still refuses it.
+ */
+function estimatedPart(result: LeafRounds): number | undefined {
+  const unprovenUsd = Math.min(result.unprovenCostUsd ?? 0, result.costUsd)
+  return unprovenUsd > 0 ? unprovenUsd : undefined
+}
+
+/** What the rounds used, as the events the kernel meters. */
+function* roundUsage(result: LeafRounds): Generator<UsageEvent, void> {
+  const tokensKnown = result.tokenUsage.tokensKnown !== false
+  const usdKnown = result.costUsdKnown !== false
+  const usdEstimated = estimatedPart(result)
+  for (let i = 0; i < result.iterations.length; i += 1) yield { kind: 'iteration' }
+  if (result.iterations.length > 0 || result.tokenUsage.input || result.tokenUsage.output) {
+    yield {
+      kind: 'tokens',
+      input: result.tokenUsage.input,
+      output: result.tokenUsage.output,
+      ...(tokensKnown ? {} : { tokensKnown: false }),
+      ...(result.tokenUsage.freshInput !== undefined
+        ? { freshInput: result.tokenUsage.freshInput }
+        : {}),
+      ...(result.tokenUsage.cacheRead !== undefined
+        ? { cacheRead: result.tokenUsage.cacheRead }
+        : {}),
+      ...(result.tokenUsage.cacheWrite !== undefined
+        ? { cacheWrite: result.tokenUsage.cacheWrite }
+        : {}),
+      ...(result.tokenUsage.cacheBreakdownKnown === false
+        ? { cacheBreakdownKnown: false as const }
+        : {}),
+    }
+  }
+  if (result.iterations.length > 0 || result.costUsd) {
+    yield usdKnown
+      ? { kind: 'cost', usdKnown: true, usd: result.costUsd, provenance: 'provider-receipt' }
+      : {
+          kind: 'cost',
+          usdKnown: false,
+          usd: result.costUsd,
+          ...(usdEstimated === undefined ? {} : { usdEstimated }),
+          provenance: 'uncaptured',
+        }
   }
 }
 
