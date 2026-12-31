@@ -5,7 +5,12 @@ import { RunCancellationReason } from './abortable'
 import { checkInIdleMs } from './deadline'
 import { freeSlots } from './dispatch'
 import { driverRetryHistory } from './driver-retry-history'
-import { bindScopeEnvironmentPlace, type EnvironmentRelease } from './environment-places'
+import {
+  bindScopeEnvironmentPlace,
+  type EnvironmentRef,
+  type EnvironmentRelease,
+  sameEnvironment,
+} from './environment-places'
 import { errorText } from './error-message'
 import { type WorkerReach, workerReachListeners } from './machine-wait'
 import { isTerminalNodeStatus } from './node-status'
@@ -19,6 +24,7 @@ import {
   childDrains,
   driverAttemptRecorders,
   driverHistoryReaders,
+  heldEnvironmentsOf,
   heldReleasers,
   liveTeamReaders,
   pauseRecorders,
@@ -252,10 +258,8 @@ async function releaseSettledEnvironment<Out>(
   // Until the settlement is published, neither the release sweep nor the retries see this child.
   if (!isTerminalNodeStatus(child.status)) return 'wait'
   const pending = child.recoveryPending === true
-  const named = (environmentId?: string) =>
-    (child.readHeldEnvironments?.() ?? []).some(
-      (held) => environmentId === undefined || held.environmentId === environmentId,
-    )
+  const named = (at?: EnvironmentRef) =>
+    heldEnvironmentsOf(child).some((held) => at === undefined || sameEnvironment(held, at))
   if (pending && run.keeps)
     return child.ownedTreeRoot === undefined && !named() && place.handBack === undefined
       ? place.releaseUnnamed(undefined, named)
