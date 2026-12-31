@@ -290,11 +290,14 @@ export function bindChildTeardown<Out>(
     child.budgetViolation = child.retainedViolation
     const settledAt = child.settledAt
     // The record restates the driver's settlement, with one exception: a session the release read
-    // after the failure path could not. Only an available receipt replaces the earlier one.
+    // after the failure path could not, or could not read whole. Only an available receipt replaces
+    // a missing one, and only a whole one replaces an incomplete one.
     let settlement = child.resolved
-    if (settlement.harnessTranscript?.status !== 'available' && child.readTranscriptAtRelease) {
+    const earlier = settlement.harnessTranscript
+    const missing = earlier?.status !== 'available'
+    if ((missing || earlier.coverageComplete === false) && child.readTranscriptAtRelease) {
       const atRelease = await child.readTranscriptAtRelease()
-      if (atRelease.status === 'available')
+      if (atRelease.status === 'available' && (missing || atRelease.coverageComplete === true))
         settlement = { ...settlement, harnessTranscript: atRelease }
     }
     await args.journal.appendEvent(

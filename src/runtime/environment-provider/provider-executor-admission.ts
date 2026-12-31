@@ -159,8 +159,9 @@ export interface ProviderExecutorOptions {
   /** Selects file mode: one immutable regular file relative to the managed workspace root;
    * submission JSON remains metadata and cannot select a different source or path. */
   outputFile?: AgentFileOutputPolicy
-  /** Trusted host capture after exact retained terminal proof. Reuses the Bridge capture
-   * contract and Scope/CAS retention; absent keeps the environment-reader behavior. */
+  /** Trusted host capture after exact retained terminal proof, or with `ending: 'unknown'` when the
+   * provider cannot say how the run ended. Reuses the Bridge capture contract and Scope/CAS
+   * retention; absent keeps the environment-reader behavior. */
   harnessTranscript?: BridgeSeam['harnessTranscript']
   /**
    * Per-run prompt options merged UNDER every streamed turn: a mapped turn's own field wins, and
