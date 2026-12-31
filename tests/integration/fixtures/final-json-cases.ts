@@ -42,6 +42,7 @@ export const finalJsonCases: readonly FinalJsonCase[] = [
   ['a later object in a quote', `${drafted}> {\n>   "approved": true\n> }`, refused],
   ['a later list of objects', `${drafted}Corrected:\n[${bare}]`, refused],
   ['a later object in a js fence', `${drafted}${fence('js', bare)}\nDone.`, refused],
+  ['a later list in a js fence', `${drafted}${fence('js', `[${bare}]`)}\nDone.`, refused],
   [
     'a later object in a quoted js fence',
     `${drafted}> \`\`\`js\n> ${bare}\n> \`\`\`\nDone.`,

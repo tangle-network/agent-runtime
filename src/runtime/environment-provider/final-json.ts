@@ -10,8 +10,8 @@
  *    since a list or number there may be a program's output.
  * 3. The last ```json fence. Prose may follow an object, but not another object wherever it stands,
  *    so a `{}` in that prose is refused too; code fenced in another language is not JSON unless its
- *    body is an object. Nothing may follow a list or scalar, because prose holds those too (`[1]`
- *    is also a citation). A cut-off last fence never falls back to an earlier one.
+ *    body is an object or a list of them. Nothing may follow a list or scalar, because prose holds
+ *    those too (`[1]` is also a citation). A cut-off last fence never falls back to an earlier one.
  * 4. With no ```json fence, a line-start object that ends the message, unless it is a member of a
  *    list that was cut off.
  *
@@ -62,10 +62,11 @@ export function finalJson(message: string): unknown {
 
 /** Where a JSON object starts, empty, complete or cut off, also when quoted with `>`. */
 const LATER_OBJECT = /\{[\s>]*(?:["}]|$)/
-/** A fence labelled as another language, unless its body is itself a JSON object. It opens a line,
- *  and its label holds no backtick: ```x``` inside a sentence opens nothing. */
-const OTHER_CODE = /\n[ \t>]*```(?!json)[^\s`][^\n`]*\n(?![\s>]*\{[\s>]*["}])[\s\S]*?```/gi
-/** What stands before a member of a list whose end is missing. */
+/** A fence labelled as another language, unless its body is itself a JSON object or a list of them.
+ *  It opens a line, and its label holds no backtick: ```x``` inside a sentence opens nothing. */
+const OTHER_CODE =
+  /\n[ \t>]*```(?!json)[^\s`][^\n`]*\n(?![\s>]*(?:\[[\s>]*)?\{[\s>]*["}])[\s\S]*?```/gi
+/** What stands before a member of a list whose end is missing. Prose that ends so is refused. */
 const OPEN_LIST = /(?:\[|[}\]"],)$/
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {

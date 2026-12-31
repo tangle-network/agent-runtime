@@ -12,6 +12,8 @@ pnpm run verify:runtime-bridge
 
 [`scripts/verify-runtime-bridge.mjs`](../../scripts/verify-runtime-bridge.mjs) owns the two pins. It installs the Bridge at a commit from the Bridge's own frozen lockfile and Claude Code at an npm integrity, runs this file with a scratch `HOME` and an environment that carries no login or key, fails unless every case passed and none was skipped, and deletes what it made. A passing run qualifies those pins with this checkout. It is not the repository gate, a release check, or proof that a deployed Bridge has the change.
 
+`pnpm run verify:runtime-bridge --final-json` installs only the Bridge and runs only the final-JSON case below. It starts no agent program and no container, so any linux x64 gate host may run it; run it when either copy of the rule changes, because the default suite cannot see the two drift apart.
+
 The default suite has neither pin, so it skips the paired cases. To run them, or `bridge-jail-coordination.test.ts` on Linux bwrap, against another installed Bridge, set `RUNTIME_BRIDGE_PACKAGE_ENTRY` to its public `index.mjs` URL and `RUNTIME_BRIDGE_NATIVE_CLAUDE_BIN` to a Claude executable.
 
 One case holds the two final-JSON decoders together. The Bridge settles its own path and Runtime settles the provider path, each with its own copy of the rule in [`final-json.ts`](../../src/runtime/environment-provider/final-json.ts); the same native messages go through both, and any difference fails. One difference is the contract, not the rule: the Bridge accepts only an object, because `response_format: json_object` names one, while the provider path also accepts an array or a scalar.

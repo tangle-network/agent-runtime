@@ -4,6 +4,10 @@
 // Bridge at a commit, installed from its own lockfile, and the Claude executable at an npm integrity. No case starts
 // inference, and no login or key of this machine reaches one. It qualifies these two pins with this checkout, and
 // replaces neither the repository gate nor a release check.
+//
+// `--final-json` installs only the Bridge and runs only the case that holds the two final-JSON decoders together. It
+// starts no agent program and no container: the Bridge serves one backend, whose binary is this repository's
+// native-failure-protocol.cjs, and the Claude archive is never fetched.
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -13,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const BRIDGE = {
   repository: 'https://github.com/drewstone/cli-bridge.git',
-  commit: 'f2ec5156b90c13c34d0ff9445101e031c7005e28',
+  commit: '5c82600e27a19f61f2fa02598742b6b838e1ce85',
 }
 // Two plain strings: check-model-execution-boundary has to read where a fetch goes.
 const CLAUDE_ARCHIVE =
@@ -21,7 +25,12 @@ const CLAUDE_ARCHIVE =
 const CLAUDE_INTEGRITY =
   'sha512-hJzq7K+oWwLZAe6VlpCAvk2WE3ZQKybzSveBE3a+9VD5ICQHkoc+J5wu1aiabJuTafMImHES9i9CQYI6LfF1KA=='
 const TESTS = ['tests/integration/runtime-failure-bridge.test.ts']
+const FINAL_JSON_CASE = 'settles one final message the same way on the Bridge and the provider path'
 
+const args = process.argv.slice(2)
+const finalJsonOnly = args.length === 1 && args[0] === '--final-json'
+if (args.length > 0 && !finalJsonOnly)
+  throw new Error('verify:runtime-bridge takes no argument but --final-json')
 if (process.platform !== 'linux' || process.arch !== 'x64')
   throw new Error('verify:runtime-bridge runs on linux x64, the platform of its pinned Claude executable')
 
@@ -80,21 +89,40 @@ async function installClaude() {
 try {
   mkdirSync(env.HOME)
   mkdirSync(env.TMPDIR)
-  const [entry, claude] = await Promise.all([installBridge(), installClaude()])
+  const [entry, claude] = await Promise.all([
+    installBridge(),
+    finalJsonOnly ? undefined : installClaude(),
+  ])
   const report = join(scratch, 'report.json')
   await run(
     join(root, 'node_modules/.bin/vitest'),
-    ['run', ...TESTS, '--reporter=default', '--reporter=json', `--outputFile.json=${report}`],
+    [
+      'run',
+      ...TESTS,
+      ...(finalJsonOnly ? ['--testNamePattern', FINAL_JSON_CASE] : []),
+      '--reporter=default',
+      '--reporter=json',
+      `--outputFile.json=${report}`,
+    ],
     {
       cwd: root,
-      env: { ...env, RUNTIME_BRIDGE_PACKAGE_ENTRY: entry, RUNTIME_BRIDGE_NATIVE_CLAUDE_BIN: claude },
+      env: {
+        ...env,
+        RUNTIME_BRIDGE_PACKAGE_ENTRY: entry,
+        ...(claude ? { RUNTIME_BRIDGE_NATIVE_CLAUDE_BIN: claude } : {}),
+      },
     },
   )
   // Vitest exits 0 when every case was skipped, which would prove nothing.
-  const { numTotalTests: total, numPassedTests: passed } = JSON.parse(readFileSync(report, 'utf8'))
-  if (!(total > 0 && passed === total))
-    throw new Error(`verify:runtime-bridge needs every case to pass: ${passed} of ${total} did`)
-  console.log(`verify:runtime-bridge: ${passed} cases passed, none skipped, Bridge ${BRIDGE.commit}`)
+  const { numTotalTests, numPassedTests: passed } = JSON.parse(readFileSync(report, 'utf8'))
+  const wanted = finalJsonOnly ? 1 : numTotalTests
+  if (!(wanted > 0 && passed === wanted))
+    throw new Error(`verify:runtime-bridge needs every case to pass: ${passed} of ${wanted} did`)
+  console.log(
+    finalJsonOnly
+      ? `verify:runtime-bridge: the final-JSON case passed alone, Bridge ${BRIDGE.commit}`
+      : `verify:runtime-bridge: ${passed} cases passed, none skipped, Bridge ${BRIDGE.commit}`,
+  )
 } finally {
   rmSync(scratch, { recursive: true, force: true })
 }
