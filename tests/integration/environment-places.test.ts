@@ -33,6 +33,8 @@ interface Faults {
   /** What one delete answers; a throw leaves the environment standing. */
   readonly destroy?: () => unknown
   readonly ignoresFilter?: boolean
+  /** The provider's name. Every provider that is given one opens its environment under one id. */
+  readonly provider?: string
   /** The dollars each result reports; without it their cost is unknown. */
   readonly cost?: number
 }
@@ -42,7 +44,7 @@ const failure = (status: number, message: string) =>
 async function service(faults: Faults) {
   const directory = await mkdtemp(join(tmpdir(), 'environment-places-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const base = durableRetainedProvider(join(directory, 'provider.json'))
+  const base = durableRetainedProvider(join(directory, 'provider.json'), faults.provider)
   const creates: string[] = []
   const names = new Map<string, string>()
   const wrap = (environment: Environment): Environment => ({
@@ -71,7 +73,8 @@ async function service(faults: Faults) {
       const name = typeof input.profile === 'string' ? input.profile : (input.profile.name ?? '')
       creates.push(name)
       faults.refuse?.(name)
-      const environment = await base.create(input)
+      const sameId = faults.provider === undefined ? {} : { idempotencyKey: 'same' }
+      const environment = await base.create({ ...input, ...sameId })
       names.set(environment.id, name)
       faults.answer?.(name)
       return wrap(environment)
@@ -110,7 +113,7 @@ const deadline = (): Partial<SupervisorOpts> => ({
 /** Run one worker per name, at most ten seconds. */
 async function team(
   names: readonly string[],
-  provider: AgentEnvironmentProvider,
+  provider: AgentEnvironmentProvider | ((name: string) => AgentEnvironmentProvider),
   environmentPlaces: EnvironmentPlaces,
   options: Partial<SupervisorOpts> = {},
   busy?: Busy,
@@ -125,14 +128,16 @@ async function team(
       async act(_task, scope) {
         openAtStart = environmentPlaces.open
         onStart?.(scope)
-        for (const name of names)
+        for (const name of names) {
+          const agent = worker(name, typeof provider === 'function' ? provider(name) : provider)
           expect(
-            scope.spawn(worker(name, provider), 'task', {
+            scope.spawn(agent, 'task', {
               key: name,
               label: name,
               budget: { maxIterations: 1, maxTokens: 10 },
             }).ok,
           ).toBe(true)
+        }
         for (let next = await scope.next(); next !== null; next = await scope.next())
           ended[next.handle.label] = next.kind === 'down' ? `down: ${next.reason}` : next.kind
         if (busy !== undefined)
@@ -443,3 +448,43 @@ it('after a restart only the environment of the lost create is deleted, whatever
   expect(await standing()).toEqual([foreign.id])
   expect(places.open).toBe(0)
 })
+
+it.each([
+  // Both executions stay in doubt, so the second admission must not count for the first.
+  { retainedAtSettlement: 'keep', west: ['environment-same'], open: 2 },
+  // The deletion that the journal records for one says nothing about the other, which failed.
+  { retainedAtSettlement: 'release', west: [], open: 1 },
+] as const)(
+  'after a restart two providers that gave the same id are told apart ($retainedAtSettlement)',
+  async ({ retainedAtSettlement, west, open }) => {
+    const result = () => {
+      throw failure(502, 'bad gateway')
+    }
+    const services = {
+      east: await service({
+        provider: `east-${retainedAtSettlement}`,
+        result,
+        destroy: () => {
+          throw failure(503, 'try again')
+        },
+      }),
+      west: await service({ provider: `west-${retainedAtSettlement}`, result }),
+    }
+    const providerOf = (name: string) => services[name as keyof typeof services].provider
+    const context = createInMemoryRunContext()
+    await team(['east', 'west'], providerOf, createEnvironmentPlaces(2), {
+      ...context,
+      retainedAtSettlement,
+    })
+    expect([await services.east.standing(), await services.west.standing()]).toEqual([
+      ['environment-same'],
+      west,
+    ])
+    // A new process: same journal, a bound that has counted nothing.
+    const resumed = await team([], providerOf, createEnvironmentPlaces(2), {
+      ...context,
+      resume: true,
+    })
+    expect(resumed.openAtStart, 'environments that still stand').toBe(open)
+  },
+)
