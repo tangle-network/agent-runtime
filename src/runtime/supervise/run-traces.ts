@@ -18,7 +18,7 @@ import {
   type ToolSpan,
   type TraceAnalysisStore,
   toolSpansToTraceAnalysisStore,
-} from '@tangle-network/agent-eval'
+} from '@tangle-network/agent-eval/traces'
 import { ValidationError } from '../../errors'
 import type { RootStreamRecord } from './root-stream'
 import { parseWorkerToolTraceArtifact } from './trace-evidence'

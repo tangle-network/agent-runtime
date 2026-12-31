@@ -1,7 +1,7 @@
 /**
  * The chat turn engine alone. `@tangle-network/agent-runtime/durable` also carries file-backed
- * supervision, campaigns and agent-eval; a Worker that runs chat turns imports this entry instead,
- * so none of that loads at its startup.
+ * supervision and agent-eval. A bundler drops those from a Worker that imports chat turns from
+ * either entry; Node drops nothing, so a process that only runs chat turns imports this one.
  */
 export type {
   ChatStreamEvent,

@@ -4,7 +4,7 @@ import {
   emptyRedactionReport,
   REDACTION_VERSION,
   redactText,
-} from '@tangle-network/agent-eval/traces'
+} from '@tangle-network/agent-eval/redaction'
 
 /**
  * Candidate evidence redaction: agent-eval's redaction core with the
