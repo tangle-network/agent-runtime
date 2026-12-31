@@ -1589,6 +1589,12 @@ describe('retained environments at root settlement', () => {
             }
             if (!restarted) {
               const worker = retainedWorker(providerAsExecutor(fleet.provider()))
+              // This one finishes. Its journal says only that its teardown was confirmed.
+              fleet.state.resultLost = false
+              const finished = { budget: { maxIterations: 1, maxTokens: 6 } }
+              expect(scope.spawn(worker, 'finished task', finished).ok).toBe(true)
+              expect((await scope.next())?.kind).toBe('done')
+              fleet.state.resultLost = true
               const budget = { maxIterations: 1, maxTokens: 1 }
               expect(scope.spawn(worker, 'child task', { key: 'child', budget }).ok).toBe(true)
               expect((await scope.next())?.kind).toBe('down')
@@ -1618,7 +1624,7 @@ describe('retained environments at root settlement', () => {
           for (const name of ['holder', 'cancelled']) {
             const spawned = scope.spawn(manager(name), 'manage', {
               key: name,
-              budget: { maxIterations: 2, maxTokens: 12 },
+              budget: { maxIterations: 4, maxTokens: 12 },
             })
             if (!spawned.ok) throw new Error(spawned.reason)
             if (name === 'cancelled') {
@@ -1632,8 +1638,8 @@ describe('retained environments at root settlement', () => {
       'task',
       { ...options, retainedAtSettlement: 'keep' },
     )
+    expect(fleet.environments()).toHaveLength(1)
     const [machine] = fleet.environments()
-    expect(machine).toBeDefined()
 
     restarted = true
     let ended: () => ReturnType<typeof cancelOutcome> = () => undefined
@@ -1676,9 +1682,10 @@ describe('retained environments at root settlement', () => {
         'retainedExecution' in event ? event.retainedExecution : undefined,
       ),
       machines: fleet.environments(),
-      unconfirmed: result.teardownUnconfirmed?.map(({ id, environments }) => ({
+      unconfirmed: result.teardownUnconfirmed?.map(({ id, environments, kept }) => ({
         id,
         environments,
+        kept,
       })),
     }).toEqual({
       waited: queued,
@@ -1686,10 +1693,97 @@ describe('retained environments at root settlement', () => {
       record: [queued ? 'release-unconfirmed' : 'released'],
       machines: queued ? [machine] : [],
       unconfirmed: queued
-        ? [{ id: 'root:s1', environments: [{ provider: 'durable-test', environmentId: machine }] }]
+        ? [
+            {
+              id: 'root:s1',
+              // Its files may never have been captured, so no sweeper may delete it.
+              environments: undefined,
+              kept: [{ provider: 'durable-test', environmentId: machine, keptFor: 'evidence' }],
+            },
+          ]
         : undefined,
     })
+    // An outer manager reads this text: without it, a machine kept as evidence counts as clean.
+    if (queued) expect(result.teardownUnconfirmed?.[0]?.detail).toContain('may still be running')
   })
+
+  it.each(['finishes', 'is cancelled'])(
+    'releases the machine of a checked worker that %s',
+    async (end) => {
+      const cancelled = end === 'is cancelled'
+      const fleet = retainedProvider(directory)
+      const context = createInMemoryRunContext({ withDriver: true })
+      const profile = testAgentProfile('checked-worker')
+      let started!: () => void
+      const atWork = new Promise<void>((resolve) => {
+        started = resolve
+      })
+      // A worker with a seat of its own runs as a driver, and its check wraps that driver.
+      const worker = driverChild(
+        profile,
+        {
+          name: 'checked-worker',
+          async act(task, scope) {
+            const provider = fleet.provider()
+            bindScopeRetainedOwnerProvider(scope, provider)
+            await prepareScopeRetainedOwnerTask(scope, task)
+            const owner = scopeRetainedOwnerContext(scope)!
+            await startRetainedRun({
+              provider,
+              environment: { profile, idempotencyKey: owner.executionId },
+              turn: { prompt: 'work until stopped', turnId: 'worker-turn' },
+              identity: { executionId: owner.executionId, sessionId: 'worker-session' },
+              journalRoot: directory,
+              onAdmission: owner.onAdmission,
+            })
+            started()
+            return cancelled ? await new Promise<never>(() => {}) : 'answer'
+          },
+        },
+        context.journal,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { deliverable: { check: () => true }, verdict: () => undefined },
+      )
+      let status: string | undefined
+      const result = await createSupervisor<unknown, unknown>().run(
+        {
+          name: 'root',
+          async act(_task, scope) {
+            const spawned = scope.spawn(worker, 'work', {
+              budget: { maxIterations: 2, maxTokens: 20 },
+            })
+            if (!spawned.ok) throw new Error(spawned.reason)
+            await atWork
+            expect(fleet.environments()).toHaveLength(1)
+            if (cancelled) spawned.handle.abort('cancelled by an operator')
+            await scope.next()
+            status = scope.view.nodes.find(({ id }) => id === 'root:s0')?.status
+            return 'finished'
+          },
+        },
+        'task',
+        { ...context, runId: 'root', budget: { maxIterations: 4, maxTokens: 100 } },
+      )
+      expect(result.kind, JSON.stringify(result)).toBe('winner')
+      const events = (await context.journal.loadTree('root')) ?? []
+      expect({
+        status,
+        machines: fleet.environments(),
+        record: terminalRecords(events, 'root:s0').map((event) =>
+          'retainedExecution' in event ? event.retainedExecution : undefined,
+        ),
+        unconfirmed: result.teardownUnconfirmed,
+      }).toEqual({
+        status: cancelled ? 'cancelled' : 'done',
+        machines: [],
+        record: [cancelled ? 'released' : undefined],
+        unconfirmed: undefined,
+      })
+    },
+  )
 
   // agent-runtime 9.0.1 on tangle-sandbox: every nested worker's box was destroyed, yet each kept
   // its restore-point checkpoints "uncaptured" (no capture writer exists) and a destroy that failed
