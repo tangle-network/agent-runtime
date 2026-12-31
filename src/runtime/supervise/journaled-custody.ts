@@ -106,8 +106,13 @@ export function journaledCustody(forest: SpawnForest): JournaledCustody {
 export interface UnprovenStop {
   /** What the result of a later process names. */
   readonly row: UnconfirmedTeardown
-  /** The environment whose close left the agent unproven. A Bridge agent has none. */
-  readonly environment?: { readonly provider: string; readonly id: string }
+  /** The environment whose close left the agent unproven, and the tree that records it. A Bridge
+   *  agent has none. */
+  readonly environment?: {
+    readonly provider: string
+    readonly id: string
+    readonly treeRoot: NodeId
+  }
   /** When the first record said so. */
   readonly since: number
 }
@@ -119,30 +124,41 @@ export interface UnprovenStop {
 export function unprovenStops(forest: SpawnForest): UnprovenStop[] {
   const nodes = new Map(forest.nodes.map((node) => [node.id, node]))
   const stops = new Map<string, UnprovenStop>()
+  const keyOf = ({ provider, environmentId }: HeldEnvironment) =>
+    JSON.stringify([provider, environmentId])
+  // Such an environment has a record of its own, which a later close with proof ends. A row that
+  // names it, of its worker or of a manager above, only repeats it.
+  const closed = new Set(
+    forest.events.flatMap(({ event }) =>
+      event.kind === 'environment-teardown' && event.stopUnproven === true ? [keyOf(event)] : [],
+    ),
+  )
   // A nested node's closes are in the tree of its manager, its confirmation in the root's.
   const events = forest.events
-    .map(({ event }) => ({ event, at: Date.parse(event.at) }))
+    .map(({ event, treeRoot }) => ({ event, treeRoot, at: Date.parse(event.at) }))
     .sort((a, b) => a.at - b.at)
-  for (const { event, at } of events) {
+  for (const { event, treeRoot, at } of events) {
     if (event.kind === 'teardown-confirmed')
       for (const [key, stop] of stops) if (stop.row.id === event.id) stops.delete(key)
     if (event.kind === 'teardown-pending' || event.kind === 'teardown-unconfirmed') {
       if (event.stopUnproven !== true) continue
+      if (event.environments?.some((ref) => closed.has(keyOf(ref)))) continue
       const { id, label, runtime, status, detail } = event
       const row = { id, label, runtime, status, stopUnproven: true }
       stops.set(id, { row: detail === undefined ? row : { ...row, detail }, since: at })
     }
     if (event.kind !== 'environment-teardown') continue
     const { id, provider, environmentId, detail } = event
-    const key = JSON.stringify([provider, environmentId])
+    const key = keyOf(event)
     if (event.destroyed) stops.delete(key)
     const node = nodes.get(id)
     if (event.stopUnproven !== true || node === undefined) continue
     const { label, runtime, status } = node
-    const row = { id, label, runtime, status, environments: [{ provider, environmentId }] }
+    const environments = [{ provider, environmentId }]
+    const row = { id, label, runtime, status, environments, stopUnproven: true }
     stops.set(key, {
       row: detail === undefined ? row : { ...row, detail },
-      environment: { provider, id: environmentId },
+      environment: { provider, id: environmentId, treeRoot },
       since: stops.get(key)?.since ?? at,
     })
   }

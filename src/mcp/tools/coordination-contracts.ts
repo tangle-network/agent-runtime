@@ -79,6 +79,8 @@ export interface SettledWorker {
   /** Whether the output was good, and who said so. Absent: nobody was asked. */
   readonly judgement?: WorkJudgement
   readonly outRef?: string
+  /** Beside a `done` worker's result, which stands: why nothing proves that its agent stopped. */
+  readonly unprovenStop?: string
   readonly reason?: string
   /** Why a `down` worker failed, as values: branch on `code` and `owner`, never on `reason`. */
   readonly failure?: RuntimeFailureCause

@@ -252,6 +252,8 @@ export type SpawnEvent =
       /** Whether the output was good and who said so. Absent on records written before judgements
        *  existed and on runs that have no judge: read absence as not judged, never as good. */
       judgement?: WorkJudgement
+      /** See `Settled`. Only on `status: 'done'`. */
+      unprovenStop?: string
       spent: Spend
       /** Provider model evidence is independent from the planned materialization receipt. */
       providerModel?: ProviderModelExecutionEvidence

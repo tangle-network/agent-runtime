@@ -175,7 +175,7 @@ export async function restoreEnvironments(
   for (const { environment, row, since } of stops)
     if (environment !== undefined && row.detail !== undefined)
       restoreUnprovenClose(environment, row.detail, since)
-  if (places !== undefined) restoreEnvironmentPlaces(places, forest, opts, now)
+  if (places !== undefined) restoreEnvironmentPlaces(places, forest, stops, opts, now)
   return stops
 }
 
@@ -187,11 +187,26 @@ export async function restoreEnvironments(
 function restoreEnvironmentPlaces(
   places: RunEnvironmentPlaces,
   forest: SpawnForest,
+  stops: ReadonlyArray<UnprovenStop>,
   opts: SupervisorOpts,
   now: () => number,
 ): void {
   const { journal, blobs } = opts
-  places.restore(environmentsLeftOpen(forest), async (node, place) => {
+  const left = environmentsLeftOpen(forest)
+  // A worker whose turn is only streamed journals no admission. The record of its close names it.
+  for (const { environment, row } of stops) {
+    if (environment === undefined || row.id === opts.runId) continue
+    const { provider, id, treeRoot } = environment
+    const known = left.some((node) =>
+      [...node.environments.values()].some(
+        (open) => open.environmentId === id && open.provider === provider,
+      ),
+    )
+    if (known) continue
+    const environments = new Map([[id, { key: id, provider, environmentId: id }]])
+    left.push({ nodeId: row.id, treeRoot, ended: true, environments })
+  }
+  places.restore(left, async (node, place) => {
     const { nodeId, treeRoot } = node
     const at = () => new Date(now()).toISOString()
     const events = (await journal.loadTree(treeRoot)) ?? []

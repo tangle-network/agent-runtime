@@ -9,10 +9,18 @@ import { join } from 'node:path'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
+  AgentEnvironmentCapabilities,
+  AgentEnvironmentEvent,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Agent, Scope, SpawnEvent, SpawnJournal } from '../../src/runtime/supervise/types'
+import type {
+  Agent,
+  Scope,
+  Settled,
+  SpawnEvent,
+  SpawnJournal,
+} from '../../src/runtime/supervise/types'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
@@ -86,10 +94,18 @@ async function service() {
     /** It builds a closed environment again from its id. */
     rebuilds: false,
     resultLost: false,
+    /** It has no retained control: Runtime only streams a turn and journals no admission. */
+    streams: false,
     closes: [] as string[],
   }
   const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
     ...environment,
+    async *stream() {
+      const usage = { inputTokens: 3, outputTokens: 2 }
+      yield { type: 'text', data: { text: 'done' } } as AgentEnvironmentEvent
+      const data = { outcome: { type: 'completed' } }
+      yield { type: 'done', data, usage } as AgentEnvironmentEvent
+    },
     session: (...args) => {
       const session = environment.session!(...args)
       return {
@@ -108,6 +124,8 @@ async function service() {
   })
   const provider: AgentEnvironmentProvider = {
     ...base,
+    capabilities: async () =>
+      state.streams ? ({} as AgentEnvironmentCapabilities) : await base.capabilities(),
     create: async (input) => wrap(await base.create(input)),
     get: async (id) => {
       const environment = await base.get!(id)
@@ -157,6 +175,7 @@ describe('an environment closed without proof that its agent stopped, after a re
       ...first.context,
       environmentPlaces: first.createEnvironmentPlaces(1),
     })
+    expect(finished).toMatchObject({ kind: 'winner', out: 'done' })
     const [environmentId] = state.closes
     const left = {
       label: 'first',
@@ -195,6 +214,55 @@ describe('an environment closed without proof that its agent stopped, after a re
     expect(freed.teardownUnconfirmed ?? []).not.toContainEqual(
       expect.objectContaining({ label: 'first' }),
     )
+  }, 60_000)
+
+  it('leaves a streamed worker its result, and its place until a close has proof', async () => {
+    const { directory, provider, state } = await service()
+    state.streams = true
+    const run = async (name: string) => {
+      const process = await startProcess(directory)
+      const places = process.createEnvironmentPlaces(1)
+      const seen = { openAtStart: 0, settled: null as Settled<unknown> | null }
+      const root: Agent<unknown, unknown> = {
+        name: 'root',
+        async act(_task, scope) {
+          seen.openAtStart = places.open
+          process.spawn(scope, provider, name)
+          seen.settled = await scope.next()
+          return 'finished'
+        },
+      }
+      const result = await process.supervisor.run(root, 'task', {
+        ...RUN,
+        ...process.context,
+        signal: AbortSignal.timeout(20_000),
+        environmentPlaces: places,
+      })
+      return { ...seen, result, open: places.open }
+    }
+    const first = await run('first')
+    // The lead reads both: the answer, and that its agent may still work.
+    expect(first.settled).toMatchObject({
+      kind: 'done',
+      out: { content: 'done' },
+      unprovenStop: expect.stringMatching(REASON),
+    })
+    const environments = [{ provider: provider.name, environmentId: state.closes[0] }]
+    expect(first.result).toMatchObject({
+      kind: 'winner',
+      out: 'finished',
+      teardownUnconfirmed: [{ label: 'first', status: 'done', environments, stopUnproven: true }],
+    })
+    expect(first.open).toBe(1)
+
+    state.rebuilds = true
+    state.answer = STOPPED
+    const second = await run('second')
+    expect(second.openAtStart).toBe(1)
+    expect(second.settled).toMatchObject({ kind: 'done', out: { content: 'done' } })
+    expect(second.result.kind).toBe('winner')
+    expect(second.result.teardownUnconfirmed ?? []).toEqual([])
+    expect(second.open).toBe(0)
   }, 60_000)
 
   it('stays unconfirmed when a later process releases the worker that was in doubt', async () => {

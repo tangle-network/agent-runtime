@@ -1,4 +1,5 @@
 import { ValidationError } from '../../errors'
+import { unprovenCloseOf } from '../environment-close-answer'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import type { DriverRetryHistory } from './driver-retry-history'
 import type { TeamProgress } from './progress'
@@ -74,23 +75,16 @@ export const teardownRetriers = new WeakMap<object, () => Promise<void>>()
 export const teardownRetriable = new WeakMap<object, (release: boolean) => boolean>()
 /** The retained owner environments a scope's last release could not confirm destroyed. */
 const ownerUnconfirmedByScope = new WeakMap<object, ReadonlyArray<UnconfirmedTeardown>>()
-/** The stops of a scope owner's own agents that nothing proved. They are final: nothing is left to
- *  release or to ask. */
+/** The stops of a scope owner's own agents that nothing proved. Runtime does not ask again. */
 const ownerStopsUnproven = new WeakMap<object, UnconfirmedTeardown>()
 /** @internal Name an owner whose agent may have outlived its turn, beside what that turn made. */
 export function noteOwnerStopUnproven(
   scope: Scope<unknown>,
-  owner: Pick<UnconfirmedTeardown, 'id' | 'runtime'>,
-  detail: string,
+  owner: Pick<UnconfirmedTeardown, 'id' | 'runtime' | 'environments' | 'detail'>,
 ): void {
-  const earlier = ownerStopsUnproven.get(scope)?.detail
-  ownerStopsUnproven.set(scope, {
-    ...owner,
-    label: 'scope owner',
-    status: 'done',
-    detail: earlier === undefined ? detail : `${earlier}; ${detail}`,
-    stopUnproven: true,
-  })
+  const earlier = ownerStopsUnproven.get(scope)
+  const row = { ...owner, label: 'scope owner', status: 'done' as const, stopUnproven: true }
+  ownerStopsUnproven.set(scope, teardownRow(earlier ? joinedRow(earlier, row) : row))
 }
 /** The scope a recursive executor owns, so the settlement retry reaches its descendants. */
 export const nestedTeardownScopes = new WeakMap<object, () => Scope<unknown> | undefined>()
@@ -392,7 +386,18 @@ export function unconfirmedTeardowns(scope: Scope<unknown>): ReadonlyArray<Uncon
     ...nestedManagerScopes(scope)
       .flatMap(unconfirmedTeardowns)
       .filter((node) => !reported.has(node.id)),
-  ]
+  ].map(withUnprovenClose)
+}
+
+/** A row that names an environment whose last close left its agent unproven says so, whoever asked
+ *  for that close: a manager above keeps its answer over it. */
+function withUnprovenClose(row: UnconfirmedTeardown): UnconfirmedTeardown {
+  const unproven = row.environments?.some(
+    ({ provider, environmentId }) => unprovenCloseOf({ provider, id: environmentId }) !== undefined,
+  )
+  return row.stopUnproven === true || unproven !== true
+    ? row
+    : teardownRow({ ...row, stopUnproven: true })
 }
 
 /** A manager's executor was asked to release what it holds before it had mounted its scope: it

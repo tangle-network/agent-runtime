@@ -625,8 +625,13 @@ export class DriverExecutionAttempt {
       const stop = unprovenStopOf(error)
       if (stop !== undefined) {
         const { nodeId } = scopeOwnerExecutorNodeContext(this.scope)
-        const owner = { id: nodeId, runtime: executor.runtime }
-        noteOwnerStopUnproven(this.scope, owner, stop.detail ?? errMessage(error))
+        const environments = executor.heldEnvironments?.().filter(({ keptFor }) => !keptFor) ?? []
+        noteOwnerStopUnproven(this.scope, {
+          id: nodeId,
+          runtime: executor.runtime,
+          ...(environments.length === 0 ? {} : { environments }),
+          detail: stop.detail ?? errMessage(error),
+        })
       }
       // A completed turn keeps its answer: the unproven stop is named beside it.
       if (stop === undefined || !this.completed) this.noteFailure(error)
