@@ -6,10 +6,9 @@
  * (`00-<32 hex trace id>-<16 hex span id>-<2 hex flags>`), the convention the wider ecosystem —
  * OTel SDKs, collectors, the Claude Code harness binary — already reads at spawn. The bespoke
  * `TRACE_ID` / `PARENT_SPAN_ID` pair this package shipped first is the FORK, not the standard:
- * it is still read as a fallback and still written alongside `TRACEPARENT`, because programs that
- * start this package or are started by it (Agent App's mission trace, cli-bridge) know only the
- * pair. Dropping it would sever their traces without an error, so it goes once they use
- * `TRACEPARENT`.
+ * it is still read as a fallback and still written alongside `TRACEPARENT`, because Agent App's
+ * `traceEnv` writes only the pair, and apps that start this package forward only the pair. Dropping
+ * it would sever their traces without an error, so it goes once they send `TRACEPARENT`.
  *
  *   read:  TRACEPARENT first, then TRACE_ID / PARENT_SPAN_ID, else a fresh root.
  *   write: BOTH — TRACEPARENT (+ TRACESTATE untouched) and TRACE_ID / PARENT_SPAN_ID.
