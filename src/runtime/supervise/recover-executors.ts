@@ -175,6 +175,9 @@ async function healReleasedSlots(
   return healed
 }
 
+/** The `RunCancellationReason` sources that name one worker, and not the run it belongs to. */
+const workerCancelSources: ReadonlySet<string> = new Set(['worker-handle', 'scope'])
+
 /** Validate durable inputs without waiting for work that may need its resumed manager. */
 async function prepareInterruptedExecutors(
   opts: ResumeStores,
@@ -314,12 +317,19 @@ async function prepareInterruptedExecutors(
             node.ownedTreeRoot === undefined
           ? heldContinuation(node, events, latestInput)
           : undefined
+    const settled = current.flatMap((event) => (event.kind === 'reconciled' ? [event] : [])).at(-1)
+    // Its manager or an operator cancelled this worker. The end of the whole run also cancels its
+    // workers, but a run that is reopened goes on with those.
+    const cancellation = workerCancelSources.has(settled?.cancellation?.source ?? '')
+      ? settled?.cancellation
+      : undefined
     recoveries.push({
       ...detachedSnapshot(
         {
           spawned: node,
           task,
           admissions,
+          ...(cancellation === undefined ? {} : { cancellation }),
           ...(priorMaterialization === undefined ? {} : { priorMaterialization }),
           ...(continuation === undefined ? {} : { continuation }),
         },
@@ -410,6 +420,8 @@ async function leafContinuation(
     executionId: leafContinuationExecutionId(node.id, latestInput.seq),
     priorSession,
     priorSpent: priorResult.spent,
+    ...(latestInput.modelSelection && { modelSelection: latestInput.modelSelection }),
+    ...(latestInput.previousRun && { previousRun: latestInput.previousRun }),
   }
 }
 

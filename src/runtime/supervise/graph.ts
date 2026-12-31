@@ -31,6 +31,7 @@ import type {
   RouteDraw,
   RouteDrawRecord,
   RouteGate,
+  RouteGateQuestion,
   RouteWhen,
 } from '../../mcp/tools/coordination-route-contracts'
 import { composeRuntimeHooks, type RuntimeHooks } from '../../runtime-hooks'
@@ -43,6 +44,7 @@ import {
 } from './continuation-data'
 import { runtimeFlowBrain } from './flow-brain'
 import { graphExecutionOptions } from './graph-backend'
+import { closeGates, gateAsker, shelveGate, takeUpGate } from './graph-decisions'
 import { bindGraphDeriveNodes, type GraphNodeDerive } from './graph-derive'
 import {
   createFlowRun,
@@ -237,7 +239,7 @@ export type GraphEdge =
       /** Absent on the default edge and on every join. A match reads `from` unless it names a node
        *  in `evidence`. */
       readonly when?: RouteWhen
-      /** Nodes whose latest usable result rides the target's task. */
+      /** Nodes whose latest usable result, and gates whose latest decision, ride the target's task. */
       readonly evidence?: ReadonlyArray<NodeId>
       /** Traversals beyond this are skipped (ledgered `unpropagated`) and matching continues with
        *  the next edge. Default {@link defaultEdgeTraversalCap}. Every routes cycle, each subcycle
@@ -289,10 +291,11 @@ export interface AgentGraph {
    *  non-terminal node: its condition reads that node's latest delivered output, while the output
    *  stays terminal-only. */
   readonly entry?: ReadonlyArray<{ readonly node: NodeId; readonly task: unknown }>
-  /** Flow-graph vertices that are not agents: a routes edge into one awaits
-   *  `RunGraphOptions.decideGate`, and one edge per choice leaves it, matching
-   *  `{ pointer: '/choice', equals: <choice> }`. A `finish` leaving a gate outputs
-   *  `{ [gate]: { choice, by } }`. */
+  /** Flow-graph vertices that are not agents: a routes edge into one asks a person, and one edge
+   *  per choice leaves it, matching `{ pointer: '/choice', equals: <choice> }`. The answer comes
+   *  from the run directory (`answerGate`), `RunGraphOptions.decideGate` or the gate's `default`,
+   *  whichever is first; the flow's other branches keep running meanwhile. A `finish` leaving a gate
+   *  outputs `{ [gate]: { choice, by, note?, defaulted? } }`. */
   readonly gates?: ReadonlyArray<RouteGate>
   /** Where nodes run: `cwd` (default) is the run's working directory; `fresh` is a new empty
    *  directory the run owns, which the host creates and passes as that working directory
@@ -347,6 +350,10 @@ export interface EdgeTraversal {
   readonly map?: { readonly phase: 'expand' | 'item' | 'join'; readonly index?: number }
   /** Present on a gate's decision row (`gate:<id>`, `traversal` = visit): who decided, and what. */
   readonly gate?: GateDecisionRecord
+  /** On a row into a gate, what it asks; on a `gate:<id>` row, what was decided or is not used. */
+  readonly question?: RouteGateQuestion
+  /** Beside `gate`: the decision's number, and the worker whose result was routed last before. */
+  readonly followed?: { readonly nth: number; readonly after: string }
   /** Present on a routes row whose edge draws: the seed, which firing of the edge drew, the index
    *  drawn and the list's length. */
   readonly draw?: RouteDrawRecord
@@ -492,6 +499,7 @@ const GRAPH_FORWARDED_SUPERVISE_OPTIONS = [
   'budgetStopHoldMs',
   'judgeWorker',
   'workerSlots',
+  'environmentPlaces',
   'watchWorkers',
   'stallAfterMs',
   'wake',
@@ -667,8 +675,15 @@ export interface RunGraphOptions extends Pick<SuperviseOptions, GraphInheritedSu
    *  lens analysts; an analyzes edge naming a graph NODE as its analyst needs no registry. */
   readonly analysts?: AnalystRegistry
   /** Answers a flow gate while the process holds the run; the wait counts against its deadline.
-   *  ENVIRONMENT, like `analysts`; required when the graph declares gates. */
-  readonly decideGate?: (request: GateRequest) => Promise<GateDecision>
+   *  ENVIRONMENT, like `analysts`. With `runDir`, any process may answer first through
+   *  `answerGate`; a gate with a `default` answers itself when that is due. Called for one gate at a
+   *  time, so two open gates never prompt together; `signal` aborts once this answer is no longer
+   *  wanted. A callback that only tells a person returns undefined, which leaves the answer to the
+   *  other channels. */
+  readonly decideGate?: (
+    request: GateRequest,
+    signal: AbortSignal,
+  ) => Promise<GateDecision | undefined>
   /** Directive registry. Default: the seeded kernel registry (`kernelPromptRegistry()`).
    *
    *  NOT `SuperviseOptions.registry`, which is the `SuperviseRegistry` name→value table for
@@ -836,9 +851,7 @@ export function assertRunGraphAuthoring(
           "owns the run's output",
       )
     }
-    if ((graph.gates?.length ?? 0) > 0 && opts.decideGate === undefined) {
-      throw new ValidationError('runGraph: graph.gates needs opts.decideGate to answer them')
-    }
+    assertGatesAnswerable(graph, opts)
     requireLeaves()
     return validated
   }
@@ -860,6 +873,23 @@ export function assertRunGraphAuthoring(
   }
   requireLeaves()
   return validated
+}
+
+/** Refuse a gate nobody could answer, and a default the run's own deadline would always beat. */
+function assertGatesAnswerable(graph: AgentGraph, opts: RunGraphOptions): void {
+  for (const { id, default: fallback } of graph.gates ?? []) {
+    if (fallback === undefined && opts.decideGate === undefined && opts.runDir === undefined)
+      throw new ValidationError(
+        'runGraph: graph.gates needs opts.decideGate, opts.runDir (any process answers through ' +
+          `answerGate) or a default on gate '${id}' — nobody could answer it`,
+      )
+    const deadlineMs = graph.budget.deadlineMs ?? 0
+    if (fallback !== undefined && deadlineMs > 0 && fallback.afterMs >= deadlineMs)
+      throw new ValidationError(
+        `runGraph: gate '${id}' takes its default after ${fallback.afterMs} ms, past the run's ` +
+          `whole ${deadlineMs} ms deadline`,
+      )
+  }
 }
 
 export function superviseAgentGraph(
@@ -907,7 +937,7 @@ export function superviseAgentGraph(
     opts.runContext?.runId ??
     `graph-${canonicalCandidateDigest(graph.nodes.map((n) => n.id)).slice('sha256:'.length, 'sha256:'.length + 12)}`
   const now = opts.now ?? Date.now
-  const checkNodes = bindGraphCheckNodes(graph, { ...opts, runId, trigger })
+  const checkNodes = bindGraphCheckNodes(graph, { ...opts, journal, runId, trigger })
   const deriveNodes = bindGraphDeriveNodes(graph, { ...opts, runId, trigger })
 
   // The graph layer: node pinning, analyst routes, continuity defaults and the edge ledger. A
@@ -958,6 +988,10 @@ export function superviseAgentGraph(
       : (graph.deliverable.describe ?? 'Runtime runs this flow graph from its entries.')
   const task = trigger === undefined ? description : { task: description, trigger }
 
+  const closeOpenGates = async (): Promise<void> => {
+    if (graph.gates !== undefined && opts.runDir !== undefined) await closeGates(opts.runDir, runId)
+  }
+
   // Every configuration fault above throws SYNCHRONOUSLY (matching `supervise()`'s own
   // contract); only the run itself is asynchronous.
   const onCoordinationEvent: NonNullable<SuperviseOptions['onCoordinationEvent']> = async (
@@ -970,6 +1004,17 @@ export function superviseAgentGraph(
     if (record.event.type === 'route' && context.depth !== 0) return
     overlay.onCoordinationEvent(record.event)
     flow?.observe(record.event)
+    if (record.event.type !== 'route') return
+    const { route } = record.event
+    // A row that names a question and holds no decision: the run reached it, or did not come back
+    // to one an earlier process asked, and then nobody is waiting for it.
+    if (route.kind === 'traversal' && route.question !== undefined && route.gate === undefined) {
+      const visit = { runId, gate: route.to, visit: route.question.visit }
+      if (opts.runDir !== undefined)
+        await (route.outcome === 'delivered' ? takeUpGate : shelveGate)(opts.runDir, visit)
+    }
+    // A stopped flow follows no answer, however long its agents take to wind down.
+    if (route.kind === 'stopped' || route.kind === 'unrouted') await closeOpenGates()
   }
 
   const start = async (): Promise<GraphResult> => {
@@ -1012,8 +1057,19 @@ export function superviseAgentGraph(
         ? {}
         : {
             routeFlow: routeFlowOf(validated),
-            ...(opts.decideGate && {
-              decideGate: journaledGateDecider(opts.decideGate, journal, runId),
+            ...(graph.gates && {
+              decideGate: journaledGateDecider(
+                gateAsker({
+                  gates: graph.gates,
+                  decideGate: opts.decideGate,
+                  runDir: opts.runDir,
+                  runId,
+                  now,
+                }),
+                journal,
+                runId,
+                now,
+              ),
             }),
             finalizer: flow.finalizer,
             wake: { debounceMs: 0, ...opts.wake },
@@ -1025,6 +1081,8 @@ export function superviseAgentGraph(
       rootBrain === undefined
         ? await supervise(rootProfile, task, superviseOptions)
         : await superviseWithTestBrain(rootProfile, task, { ...superviseOptions, brain: rootBrain })
+    // A run that throws, a parked one included, resumes under the same id, so its questions stay open.
+    await closeOpenGates()
 
     const { ledger, exhaustedEdges, exhaustedDelegates } = await overlay.settle()
     const concluded = flow?.conclude(supervised)

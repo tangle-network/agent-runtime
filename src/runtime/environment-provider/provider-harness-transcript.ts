@@ -22,18 +22,23 @@ import { detachedSnapshot } from '../supervise/snapshot'
 import type { ExecutorResult } from '../supervise/types'
 import type { ProviderExecutorScope } from './provider-executor-state'
 
-/** Whether the provider proves that this exact run ended, so its native session is whole. */
-async function exactRunEnded(
+/**
+ * What the provider says about this exact run. `ended` proves that its native session is whole.
+ * `unknown` proves nothing: its agent may still run, or the provider could not say.
+ */
+async function exactRunEnding(
   handle: RetainedRunHandle,
   control: AgentExactRunControlRef,
   signal: AbortSignal,
-): Promise<boolean> {
-  const terminal = await handle.status({ signal })
-  return (
-    ['completed', 'failed', 'cancelled'].includes(terminal.status ?? '') &&
-    canonicalCandidateDigest(terminal.controlRef) === canonicalCandidateDigest(control)
-  )
+): Promise<'ended' | 'unknown' | 'unproven'> {
+  const { status, controlRef } = await handle.status({ signal })
+  if (canonicalCandidateDigest(controlRef) !== canonicalCandidateDigest(control)) return 'unproven'
+  if (status === 'unknown') return 'unknown'
+  return ['completed', 'failed', 'cancelled'].includes(status ?? '') ? 'ended' : 'unproven'
 }
+
+const ENDING_UNKNOWN =
+  'The provider does not know how this run ended, and the host gave no proof that its agent stopped'
 
 /** Without a trusted port, read the environment and bind it to the exact admitted dispatch. */
 async function readEnvironmentHarnessTranscript(
@@ -57,10 +62,10 @@ async function readEnvironmentHarnessTranscript(
     control.success &&
     scope.profile.harness === 'opencode' &&
     (await runAbortable(
-      () => exactRunEnded(handle, control.data, settle),
+      () => exactRunEnding(handle, control.data, settle),
       settle,
       'Provider run status read stopped',
-    ).catch(() => false))
+    ).catch(() => undefined)) === 'ended'
   const fallback = await captureHarnessTranscript(
     environment as Parameters<typeof captureHarnessTranscript>[0],
     scope.profile.harness,
@@ -104,10 +109,14 @@ async function readProviderHarnessTranscript(
 ): Promise<HarnessTranscriptCapture> {
   const capture = scope.options.harnessTranscript
   if (!capture) return readEnvironmentHarnessTranscript(scope, environment, sourceSignal)
+  let endingUnknown = false
   const refused = (reason: string): HarnessTranscriptCapture => ({
     status: 'unavailable',
     reason: 'capture-failed',
-    skipped: [{ path: scope.executionId, reason }],
+    skipped: [reason, ...(endingUnknown ? [ENDING_UNKNOWN] : [])].map((why) => ({
+      path: scope.executionId,
+      reason: why,
+    })),
   })
   const handle = scope.state.retained
   // The provider offered no retained run for this execution, so no exact native read exists now
@@ -135,8 +144,10 @@ async function readProviderHarnessTranscript(
   try {
     return await runAbortable(
       async () => {
-        if (!(await exactRunEnded(handle, control.data, signal)))
+        const ending = await exactRunEnding(handle, control.data, signal)
+        if (ending === 'unproven')
           return refused('Native capture requires exact terminal provider proof')
+        endingUnknown = ending === 'unknown'
         const cwd = workspaceCwdPathForBase(
           scope.options.defaults?.workspace?.cwd,
           'host',
@@ -155,12 +166,26 @@ async function readProviderHarnessTranscript(
           },
           'provider native capture identity',
         )
-        const request = Object.freeze({ ...identity, signal })
+        const request = Object.freeze({
+          ...identity,
+          ...(endingUnknown && { ending: 'unknown' as const }),
+          signal,
+        })
         const result = await capture(request)
-        if (result.status === 'unavailable') return result
+        if (result.status === 'unavailable')
+          return endingUnknown
+            ? {
+                ...result,
+                skipped: [
+                  ...(result.skipped ?? []),
+                  { path: scope.executionId, reason: ENDING_UNKNOWN },
+                ],
+              }
+            : result
         const artifact = result.status === 'captured' ? result.artifact : undefined
         const binding = artifact?.binding
         if (
+          result.status !== 'captured' ||
           !artifact ||
           artifact.harness !== harness ||
           !binding ||
@@ -174,9 +199,18 @@ async function readProviderHarnessTranscript(
           canonicalCandidateDigest(binding.runs) !== canonicalCandidateDigest(request.runs)
         )
           return refused('Native capture returned a different or unsupported execution binding')
+        // After an unknown ending only the host's word that the agent stopped makes this record
+        // whole; its word that the agent did not stop counts after every ending. The source
+        // environment is then kept, as after a refused capture.
+        const agentMayRun =
+          result.agentStopped === false || (endingUnknown && result.agentStopped !== true)
         return detachedSnapshot(
           {
             ...result,
+            ...(agentMayRun && {
+              coverageComplete: false,
+              missing: [...(result.missing ?? []), 'agent-stop-unproven'],
+            }),
             artifact: {
               ...artifact,
               binding: { ...binding, kind: 'provider' as const, controlRef: control.data },
@@ -219,6 +253,16 @@ export async function captureProviderHarnessTranscript(
             capture.descriptor.missing.length > 0))
   }
   return capture
+}
+
+/** A whole copy that could not be saved only needs to be saved again. Another read could come back
+ *  incomplete, and must not replace it. */
+export function holdsUnsavedWholeTranscript({ state, options }: ProviderExecutorScope): boolean {
+  const held = state.harnessTranscript
+  if (!state.transcriptPersistenceFailed || held.status === 'unavailable') return false
+  return options.harnessTranscript
+    ? !state.transcriptPreservationRequired
+    : held.status === 'captured' && held.artifact.source?.coverageComplete === true
 }
 
 /** A repaired read repays evidence debt only after its exact invocation receipt is durable. */

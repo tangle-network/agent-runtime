@@ -12,6 +12,7 @@ import type {
   RetainedRunEnvironmentAdmission,
 } from '../retained-run-types'
 import { isCredentialRefusal } from './credential-refusal'
+import { firstOf } from './cut-text'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
 import { evidenceSnapshot } from './snapshot'
@@ -38,10 +39,21 @@ import { UNAVAILABLE_CODES } from './upstream-unavailable'
 /** Scope owns the durable writer; provider executors only publish sanitized admissions. */
 export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 
-export interface RetainedExecutorContext {
-  /** Selection sealed in this input before its normal native dispatch. */
-  readonly modelSelection?: AgentRunModelChangeCapability['selection']
+/** @internal One accepted model choice, with the provider's receipt for it. */
+export type AcceptedModelChange = NonNullable<AgentRunModelChangeCapability['selection']>
+
+/** @internal The model choice a continued turn runs on. */
+export interface CarriedModelSelection {
+  readonly modelSelection: AcceptedModelChange
+  /** The exact run it continues, for the provider to verify. Absent when that run left no native
+   *  session identity: the provider refuses a turn that names such a predecessor. */
   readonly previousRun?: AgentExactRunControlRef
+}
+
+export interface RetainedExecutorContext extends Partial<CarriedModelSelection> {
+  /** What this invocation's harness accepted for its next request, in order. The observer appends
+   *  each one as it reads it; the scope records them with the invocation's result. */
+  readonly modelChanges?: AcceptedModelChange[]
   /** The supervising run’s clock for durable native-stop evidence. */
   readonly now?: () => number
   /** Stable across recovery; distinct for deliberate later invocations of one owner. */
@@ -97,7 +109,10 @@ export interface RetainedExecutorContext {
   /** Start this node's next invocation in its last one's environment and session, once that one
    *  committed its result: the scope journals `task` as the next `execution-input` and answers the
    *  new invocation's context. A Scope leaf has it; an owner's driver re-enters instead. */
-  readonly continueInvocation?: (task: unknown) => Promise<RetainedExecutorContext>
+  readonly continueInvocation?: (
+    task: unknown,
+    selection?: CarriedModelSelection,
+  ) => Promise<RetainedExecutorContext>
   /** Journal a pause of this node on an unavailable upstream: infrastructure time. */
   readonly onPause?: (pause: RetainedExecutorPause) => Promise<void>
   /** Take over a stopped manager's end-of-turn workspace capture, run after the turn's result
@@ -268,7 +283,7 @@ export const isPartialProvision = (value: object): boolean => refusedAs(PARTIAL_
  * failed, in which case the handle is on an `AggregateError` around the failure. Runtime marks the
  * error it rethrows when it keeps the environment or its destroy fails (`markBoxStanding`).
  */
-function holdsBox(value: object): boolean {
+export function holdsBox(value: object): boolean {
   if (leavesBoxStanding(value)) return true
   try {
     return Reflect.get(value, 'cleanupHandle') !== undefined
@@ -307,6 +322,33 @@ export function partialProvisionIdentity(
   )
     return undefined
   return { allocationId, idempotencyKey }
+}
+
+/** The refusal that spent a create key, as the journal holds it. */
+export interface SpentKeyRefusal {
+  readonly code: string
+  readonly status: number
+  readonly error: string
+}
+
+/** The recordable form of the refusal in `error`'s cause chain that spent its create key. */
+export function spentKeyRefusalOf(error: unknown): SpentKeyRefusal | undefined {
+  const refusal = causeChain(error).find(
+    (link) => isSpentCreateKeyRefusal(link) || isPartialProvision(link),
+  )
+  const code = refusal && readString(refusal, 'code')
+  const status = refusal && (readNumber(refusal, 'status') ?? readNumber(refusal, 'statusCode'))
+  if (code === undefined || status === undefined) return undefined
+  const message = refusal instanceof Error ? errorProperty(refusal, 'message') : undefined
+  return { code, status, error: firstOf(message ?? code, 2_048) }
+}
+
+/** The failure a recorded refusal stands for. A later process classifies it as the first one did:
+ *  the platform's, refused before it ran, with its key spent. */
+export function recordedSpentKeyFailure(refusal: SpentKeyRefusal): RetainedExecutionPendingError {
+  const { code, status, error } = refusal
+  const cause = Object.assign(new Error(error), { code, status })
+  return new RetainedExecutionPendingError(cause, 'admission')
 }
 
 /** True for an error that is itself a provisioning refusal (see above): the box cannot take this
@@ -623,11 +665,13 @@ export interface RetainedChildRecovery {
   readonly priorMaterialization?: ProfileMaterializationReceipt
   /** The invocation being recovered, when it is a leaf's continuation rather than its first. */
   readonly continuation?: RetainedLeafContinuation
+  /** The worker had been cancelled: it is recovered to be stopped and released, never to go on. */
+  readonly cancellation?: { readonly source: string }
 }
 
 /** @internal A leaf's later invocation: its own task, input and execution identity, and the
  *  environment admission of the invocation it continues. */
-export interface RetainedLeafContinuation {
+export interface RetainedLeafContinuation extends Partial<CarriedModelSelection> {
   readonly task: unknown
   readonly inputSeq: number
   readonly executionId: string

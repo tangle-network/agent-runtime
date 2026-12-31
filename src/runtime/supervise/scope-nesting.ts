@@ -9,6 +9,7 @@ import {
   extendPoolDeadline,
   refreshBudgetLease,
 } from './budget'
+import type { EnvironmentPlace } from './environment-places'
 import { prepareScopeResume, sumMeasuredSpendFromEvents } from './recover-executors'
 import { withBudgetResources } from './resources'
 import { scopeOwnerLiabilities } from './retained-owner-state'
@@ -41,6 +42,7 @@ export function makeNestedScopeSeam(
   childBudget: Budget,
   admission: ChildAdmission,
   deferredOwner: DeferredOwnerSlot,
+  childPlace?: EnvironmentPlace,
 ): NestedScopeSeam {
   const now = args.now ?? Date.now
   const mountScope = (
@@ -73,6 +75,10 @@ export function makeNestedScopeSeam(
       ...(args.maxDepth !== undefined ? { maxDepth: args.maxDepth } : {}),
       workerSlots,
       slotOwner: childSlot,
+      ...(args.environmentPlaces === undefined
+        ? {}
+        : { environmentPlaces: args.environmentPlaces }),
+      ...(childPlace === undefined ? {} : { ownerPlace: childPlace }),
       ...(args.reservationPolicy
         ? { reservationPolicy: args.reservationPolicy, ownerBudget: nestedBudget }
         : {}),
@@ -80,6 +86,7 @@ export function makeNestedScopeSeam(
       ...(args.budgetStopHoldMs === undefined ? {} : { budgetStopHoldMs: args.budgetStopHoldMs }),
       ...(args.judgeWorker === undefined ? {} : { judgeWorker: args.judgeWorker }),
       signal,
+      ...(args.runCancelled === undefined ? {} : { runCancelled: args.runCancelled }),
       ...(restored ? { resumeFrom: restored.resumeFrom } : {}),
       ...(args.now ? { now: args.now } : {}),
       ...(args.hooks ? { hooks: args.hooks } : {}),

@@ -121,8 +121,13 @@ describe('nested retained owner journal isolation', () => {
     'unreconciled',
     'quota-past-deadline',
     'unreconciled-restart',
+    'spent-after-loss',
   ] as const) {
-    const retry = mode === 'retry' || mode === 'pending' || mode === 'unreconciled-restart'
+    // The box of the first turn is deleted under it, and the key of the next create is refused as
+    // spent. The process ends as that refusal is recorded; the first turn still needs recovery.
+    const spentLater = mode === 'spent-after-loss'
+    const retry =
+      mode === 'retry' || mode === 'pending' || mode === 'unreconciled-restart' || spentLater
     // The manager's turns: refused until the refusal streak stops it.
     const sends = { 'content-filtered': 8 }[mode as string] ?? EFFORT_TURNS[mode]?.length ?? 1
     const expectedSends = mode.startsWith('content-filter') ? 2 : sends
@@ -158,6 +163,7 @@ describe('nested retained owner journal isolation', () => {
           if (effort === 'R') throw new TimeoutError(30_000, 'Request timed out after 30000ms')
           const dispatched = await environment.dispatch!(turn)
           dispatches += 1
+          if (spentLater && dispatches === 1) await environment.destroy?.()
           const executionId = dispatched.controlRef?.executionId ?? ''
           // Each copy names its own request and time, which never make a failure different.
           const error =
@@ -229,6 +235,11 @@ describe('nested retained owner journal isolation', () => {
         }),
         create: async (input) => {
           creates++
+          if (spentLater && creates === 2)
+            throw Object.assign(new Error('the keyed create is unavailable; use a new key'), {
+              code: 'CREATION_RESULT_UNAVAILABLE',
+              status: 409,
+            })
           // zro-w4a16-hopper-20261104b s4: refused before anything ran, its reset past the deadline.
           if (mode === 'quota-past-deadline')
             throw Object.assign(capacityRefusal(0), { resetAt: '2099-01-01T00:00:00.000Z' })
@@ -287,7 +298,11 @@ describe('nested retained owner journal isolation', () => {
             throw new Error('parent settlement acknowledgement lost')
           }
           // The restart mode's process ends at its first pause, after a refused reconciliation.
-          const cut = mode === 'unreconciled-restart' ? event.kind === 'paused' : meter
+          const cut = spentLater
+            ? event.kind === 'execution-abandoned' && event.pendingCause === 'request-rejected'
+            : mode === 'unreconciled-restart'
+              ? event.kind === 'paused'
+              : meter
           if (retry && !injected && root !== 'root' && cut) {
             injected = true
             throw new Error('nested observation interrupted after usage commit')
@@ -353,7 +368,8 @@ describe('nested retained owner journal isolation', () => {
           initialBackoffMs: 0,
           maxBackoffMs: 0,
           // Discovery's window: an idle transient streak is never charged against maxAttempts.
-          transientOutageMs: Number.MAX_SAFE_INTEGER,
+          // The lost box is, so the spent key meets a driver that may not try again.
+          transientOutageMs: spentLater ? 0 : Number.MAX_SAFE_INTEGER,
         },
         coordination,
         finalizer,
@@ -421,7 +437,7 @@ describe('nested retained owner journal isolation', () => {
       // A refused route ends the drive before the harness is admitted.
       const admitted = mode !== 'preflight-refused'
       expect(nested.filter((event) => event.kind === 'execution-input')).toHaveLength(
-        admitted ? expectedSends : 0,
+        admitted ? expectedSends + (spentLater ? 1 : 0) : 0,
       )
       if (mode === 'unreconciled') {
         const attempts = nested.filter((event) => event.kind === 'driver-attempt')
@@ -507,7 +523,14 @@ describe('nested retained owner journal isolation', () => {
           }
         }
         expect(nested.some((event) => event.kind === 'execution-admitted')).toBe(true)
-        expect(creates).toBe(1)
+        // The lost turn and the refused one are closed, and the recovery opens the third.
+        const closed = spentLater ? 2 : 0
+        expect(creates).toBe(Math.max(1, closed))
+        if (spentLater) {
+          const retired = nested.filter((event) => event.kind === 'execution-abandoned').at(-1)
+          expect(retired).toMatchObject({ outcome: 'stopped', pendingCause: 'request-rejected' })
+          expect(retired).not.toHaveProperty('final')
+        }
         const restartedProvider = providerOver(durableRetainedProvider(providerFile))
         const restarted = createFileRunContext(join(directory, 'run'))
         await superviseForTest(root, 'Delegate.', {
@@ -530,7 +553,9 @@ describe('nested retained owner journal isolation', () => {
         if (settlement?.kind === 'settled' && settlement.outRef) {
           expect(await restarted.blobs.get(settlement.outRef)).toEqual({ finalizedBy: 'manager' })
         }
-        expect(recoveredNested.filter((event) => event.kind === 'execution-input')).toHaveLength(1)
+        expect(recoveredNested.filter((event) => event.kind === 'execution-input')).toHaveLength(
+          1 + closed,
+        )
         expect(recoveredNested.filter((event) => event.kind === 'execution-result')).toHaveLength(1)
         expect(
           recoveredParent.filter((event) => event.kind === 'spawned' && event.id === spawn.id),
@@ -546,7 +571,7 @@ describe('nested retained owner journal isolation', () => {
               event.kind === 'metered' && event.id === spawn.id && event.spend.tokens.input > 0,
           ),
         ).toHaveLength(1)
-        expect(creates).toBe(1)
+        expect(creates).toBe(1 + closed)
         return
       }
       expect(

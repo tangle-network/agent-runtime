@@ -39,9 +39,10 @@ function invocationTurn(args: StreamProviderExecutorArgs) {
   const correction = isFormatCorrection(args.task) ? args.task : undefined
   const original = correction ? correction.originalTask : args.task
   const defaultTurn = taskToTurnInput(original, linked)
+  // The mapping reads the registered profile; a model an operator chose goes on the turn it returns.
   const mapped = providerTurnWithDefaults(
     providerTurnDefaults(args.options.promptOptions, `providerAsExecutor(${args.provider.name})`),
-    args.options.taskToTurn?.(original, args.profile, defaultTurn) ?? defaultTurn,
+    args.options.taskToTurn?.(original, args.scope.profile, defaultTurn) ?? defaultTurn,
     linked,
   )
   // Preserve the profile, route and turn defaults that were bound to the work. The
@@ -53,7 +54,7 @@ function invocationTurn(args: StreamProviderExecutorArgs) {
       : mapped,
   )
   if (args.options.defaults?.metadata?.runtimeProviderPlacement === undefined) return turn
-  if (turn.model !== undefined && turn.model !== concreteProfileModel(args.profile)) {
+  if (turn.model !== undefined && turn.model !== concreteProfileModel(args.scope.profile)) {
     throw new ValidationError('provider placement: taskToTurn cannot replace the profile model')
   }
   const declared = providerTurnDefaults(args.options.promptOptions, 'provider placement')
@@ -77,13 +78,11 @@ export async function* streamProviderExecutor(
   if (authoredTurn.previousRun !== undefined)
     throw new ValidationError('provider task mapping cannot replace the retained predecessor')
   const selection = args.retention?.modelSelection
-  if (selection && !args.retention?.previousRun)
-    throw new ValidationError('a sealed native model selection lacks its immediate predecessor')
   const turn = selection
     ? {
         ...authoredTurn,
         model: selection.request.modelChange.model,
-        previousRun: args.retention?.previousRun,
+        ...(args.retention?.previousRun && { previousRun: args.retention.previousRun }),
       }
     : authoredTurn
   if (
@@ -110,7 +109,7 @@ export async function* streamProviderExecutor(
   const retained = source.retained
   if (retained)
     args.retention?.onPendingSpend?.(() => usage.interruptedSpend(started, retained.exactUsage))
-  const observer = new ProviderTurnObserver(args, usage, retained !== undefined, turn.model)
+  const observer = new ProviderTurnObserver(args, usage, retained, turn.model)
   const settlement = new ProviderTurnSettlement(
     args,
     environment,
@@ -120,7 +119,12 @@ export async function* streamProviderExecutor(
     started,
   )
   try {
-    yield* observer.consume(source.events)
+    try {
+      yield* observer.consume(source.events)
+    } catch (error) {
+      // A stopped execution may end its stream without a result. Its confirmed stop is the ending.
+      if ((await observer.silence.settled()) === undefined) throw error
+    }
     yield* settlement.settle()
   } catch (error) {
     yield* settlement.fail(error)
@@ -171,6 +175,8 @@ export interface ProviderInvocationEnd {
     readonly failure?: AgentTurnFailure
     /** The producer's dated reset, when it gave one outside `failure` (a legacy outcome). */
     readonly resetAt?: string
+    /** Runtime ended the turn because its model went silent, after some work or none. */
+    readonly silent?: { readonly worked: boolean }
   }
   /** The execution's spend so far, this invocation included. */
   readonly spent?: Spend

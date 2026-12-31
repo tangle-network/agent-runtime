@@ -8,6 +8,7 @@ import type { DriverAttemptStop } from './driver-attempt-evidence'
 import type { RootSteer } from './driver-control-acknowledgers'
 import { createInbox, INBOX_RECEIPT_KEY, type Inbox, type InboxReceipt } from './inbox'
 import { machineBoundDrives } from './machine-wait'
+import { createMessageRefusals, type MessageRefusals } from './parked-messages'
 import { isPeerMailEnvelope, PEER_MAIL_WIRE_KEY } from './peer-mail'
 import { reportScopeOwnerMachine } from './scope-owner-materialization'
 import { createProgressTracker, progressStop, type SettledLedger } from './stop-rules'
@@ -78,6 +79,8 @@ export interface ManagerActState {
   readonly stopController: AbortController
   readonly coordinationLifetime: ReturnType<typeof linkAbort>
   harnessInvocationActive: boolean
+  /** Why running executions refused the lead messages that still wait. */
+  readonly refusals: MessageRefusals
   /** The stop this root pauses on between drives; a drive's start clears it. */
   pausedOn: DriverAttemptStop | undefined
   progressStopReason: string | undefined
@@ -113,7 +116,7 @@ export async function openManagerSession(
     config.resolveTools && context
       ? await bindSupervisorTools(config.resolveTools, context, scope.signal, slot)
       : undefined
-  const nodeObserver = bindSupervisorNodeObserver(context, config.observeNodeEvent, deps.onEvent)
+  const observers = bindSupervisorNodeObserver(context, config.observeNodeEvent, deps.onEvent)
   const state: ManagerActState = {
     task,
     scope,
@@ -122,6 +125,7 @@ export async function openManagerSession(
     stopController: new AbortController(),
     coordinationLifetime: linkAbort(scope.signal),
     harnessInvocationActive: false,
+    refusals: createMessageRefusals(),
     pausedOn: undefined,
     progressStopReason: undefined,
     ledger: undefined,
@@ -133,7 +137,7 @@ export async function openManagerSession(
     context,
     priorCoordination,
     nodeTools,
-    progressStopObserver(deps, state, nodeObserver),
+    { ...observers, onEvent: progressStopObserver(deps, state, observers.onEvent) },
   )
   const { handle: mcp, controls } = served
   state.ledger = mcp
@@ -189,10 +193,23 @@ function serveManagerCoordination(
   context: SupervisorNodeContext | undefined,
   priorCoordination: PriorCoordination | undefined,
   nodeTools: Awaited<ReturnType<typeof bindSupervisorTools>> | undefined,
-  onEvent: SupervisorAgentDeps['onEvent'],
+  { onEvent, observeQuestion }: ReturnType<typeof bindSupervisorNodeObserver>,
 ): ReturnType<typeof serveCoordinationMcpForManager> {
   const { deps } = config
   const { scope, stopController, coordinationLifetime } = state
+  // Fence the awaited event transaction itself. Racing only the control poll would leave
+  // its late continuation able to deliver an instruction after the manager stopped.
+  const fenced =
+    (observer: typeof onEvent): NonNullable<typeof onEvent> =>
+    async (event, record) => {
+      await runAbortable(
+        async () => {
+          await observer?.(event, record)
+        },
+        coordinationLifetime.signal,
+        'supervisor coordination stopped',
+      )
+    }
   return serveCoordinationMcpForManager(
     {
       scope,
@@ -222,17 +239,8 @@ function serveManagerCoordination(
       },
       ...supervisorCoordinationObservers(deps),
       ...(deps.continuityByProfile ? { continuityByProfile: deps.continuityByProfile } : {}),
-      // Fence the awaited event transaction itself. Racing only the control poll would leave
-      // its late continuation able to deliver an instruction after the manager stopped.
-      onEvent: async (event, record) => {
-        await runAbortable(
-          async () => {
-            await onEvent?.(event, record)
-          },
-          coordinationLifetime.signal,
-          'supervisor coordination stopped',
-        )
-      },
+      onEvent: fenced(onEvent),
+      ...(observeQuestion ? { observeQuestion: fenced(observeQuestion) } : {}),
       ...(deps.replaySettlements ? { replaySettlements: true } : {}),
       ...(deps.preflightSpawn ? { preflightSpawn: deps.preflightSpawn } : {}),
       ...(deps.spawnCeilings ? { spawnCeilings: deps.spawnCeilings } : {}),
@@ -278,7 +286,7 @@ function managerInboxRoute(
   const { nextTurnInbox } = state
   const withNextTurnFallback = (message: unknown): unknown => {
     if (message === null || typeof message !== 'object') return message
-    const original = (message as Record<string, unknown>)[INBOX_RECEIPT_KEY]
+    const { [INBOX_RECEIPT_KEY]: original, messageId } = message as Record<string, unknown>
     return {
       ...message,
       [INBOX_RECEIPT_KEY]: (receipt: InboxReceipt) => {
@@ -286,6 +294,12 @@ function managerInboxRoute(
           receipt.status === 'failed' &&
           ((receipt.cause === 'unavailable' && controls.receiveLeadMessage(message)) ||
             (receipt.cause === 'closed' && nextTurnInbox.deliver(message)))
+        if (
+          receipt.status === 'failed' &&
+          receipt.cause === 'unavailable' &&
+          typeof messageId === 'string'
+        )
+          state.refusals.refused(messageId, receipt.reason)
         if (!queued && typeof original === 'function') original(receipt)
       },
     }
@@ -329,6 +343,12 @@ export function observeManagerControls(
       ? {}
       : {
           deliverRoot: (message: RootSteer) => live.inbox?.(message) ?? false,
+          rootRefusal: (messageId: string) => {
+            const { harnessInvocationActive, refusals } = session.state
+            if (!harnessInvocationActive) return undefined
+            if (config.deliver === undefined) return 'this harness takes no message inside a turn'
+            return refusals.reason(messageId) ?? 'it takes no message yet'
+          },
           rootPause: () => {
             const stop = session.state.pausedOn
             if (stop === undefined) return undefined

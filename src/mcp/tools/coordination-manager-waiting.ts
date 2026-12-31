@@ -1,5 +1,7 @@
+import { ValidationError } from '../../errors'
 import type { Scope } from '../../runtime'
 import { armDeadlineTimer } from '../../runtime/supervise/deadline'
+import { scopeEnvironmentPlace } from '../../runtime/supervise/environment-places'
 import type { BusRecord, EventBus } from '../../runtime/supervise/event-bus'
 import type { InboxReceipt } from '../../runtime/supervise/inbox'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
@@ -16,8 +18,12 @@ import {
   wakeEventKinds,
 } from './coordination-events'
 import { type ManagerState, settledWorkers } from './coordination-manager-state'
+import type { createRouteRouting } from './coordination-route-routing'
 import type { createSettlementDrain } from './coordination-settlement-drain'
-import type { createWorkerObservation } from './coordination-worker-observation'
+import {
+  type createWorkerObservation,
+  environmentWaitReport,
+} from './coordination-worker-observation'
 
 // Wait on the event bus without spending manager model turns.
 
@@ -28,6 +34,8 @@ type WaitingEnv = {
   readonly ledger: ReadonlyArray<SettledWorker>
   readonly workers: ReturnType<typeof createWorkerObservation>
   readonly settlements: ReturnType<typeof createSettlementDrain>
+  /** The flow's gates: each one asked and not yet routed is open work that no worker holds. */
+  readonly routes: Pick<ReturnType<typeof createRouteRouting>, 'isDeciding' | 'nextDecision'>
   readonly ready: () => Promise<void>
   readonly nodeForWorker: (id: string) => unknown
   readonly leadPublishing: () => number
@@ -82,21 +90,21 @@ function hasOpenWork(env: WaitingEnv, options?: { readonly includeSettled?: bool
     env.openReceiptCount() > 0 ||
     env.leadPublishing() > 0 ||
     // A settlement taken from the cursor and still being published, with its analysis.
-    env.settlements.isBusy()
+    env.settlements.isBusy() ||
+    env.routes.isDeciding()
   )
 }
 
 // Every live worker reports progress and none is stalled; unknown progress counts as stalled. One
-// without a machine makes none, so its manager is still woken to reconsider it.
-function liveWorkersProgressing({ workers }: WaitingEnv): boolean {
+// without a machine makes none, so its manager is still woken to reconsider it. An open gate with no
+// worker beside it is a quiet wait: only a person can move it.
+function openWorkProgressing({ routes, workers }: WaitingEnv): boolean {
   const running = workers.openWork().running
-  return (
-    running.length > 0 &&
-    running.every((node) => {
-      const progress = workers.readProgress(node.id)
-      return progress?.stalled === false && progress.machineWait === undefined
-    })
-  )
+  if (running.length === 0) return routes.isDeciding()
+  return running.every((node) => {
+    const progress = workers.readProgress(node.id)
+    return progress?.stalled === false && progress.machineWait === undefined
+  })
 }
 
 // Child questions wake the manager; its own ask_parent is record-only.
@@ -151,6 +159,7 @@ async function awaitWake(env: WaitingEnv, input: AwaitWakeInput): Promise<Manage
     events,
     live: env.workers.liveSnapshot(),
     freeSlots: env.workers.freeWorkerSlots(),
+    ...environmentWaitReport(env.opts.scope),
     idleMs: Date.now() - startedAt,
     ...(quietHeartbeats === 0 ? {} : { quietHeartbeats }),
   })
@@ -168,7 +177,7 @@ async function waitForWakeCondition(
   input: AwaitWakeInput,
   startedAt: number,
 ): Promise<WaitOutcome | undefined> {
-  const { bus, workers } = env
+  const { bus, state, workers } = env
   let quietHeartbeats = 0
   let heartbeatAt = startedAt + Math.max(0, input.heartbeatMs)
   const deadlineAt = input.deadlineAt ?? Number.POSITIVE_INFINITY
@@ -212,6 +221,7 @@ async function waitForWakeCondition(
         !workerQuestionPending(env) &&
         !outsideWake &&
         !input.signal.aborted &&
+        !state.stopped &&
         Date.now() < wakeAt
       ) {
         // Both executing and completed-but-unread children still need cursor delivery.
@@ -225,8 +235,14 @@ async function waitForWakeCondition(
           elapsed.then(() => 'elapsed' as const),
           aborted.then(() => 'aborted' as const),
           outside.then(() => 'outside' as const),
+          env.routes.nextDecision().then(() => 'decided' as const),
         ])
         if (done === 'idle') cursorIdle = true
+        // A decision queues no event. It started more work, or it was the last of the flow's.
+        if (done === 'decided') {
+          cursorIdle = false
+          if (!hasOpenWork(env)) break
+        }
         // A drained settle can close the work with nothing queued to wake on: a map item settles
         // without a wake, and on a resume its join and every step after it replay from the journal.
         if ((done === 'idle' || done === 'drained') && !hasOpenWork(env)) break
@@ -240,7 +256,7 @@ async function waitForWakeCondition(
         !input.signal.aborted &&
         Date.now() >= heartbeatAt &&
         Date.now() < deadlineAt &&
-        liveWorkersProgressing(env)
+        openWorkProgressing(env)
       ) {
         quietHeartbeats += 1
         heartbeatAt = Date.now() + input.heartbeatMs
@@ -292,6 +308,11 @@ async function awaitSettlement(
   signal?: AbortSignal,
 ): Promise<ReadonlyArray<string>> {
   const { opts, ledger } = env
+  const place = scopeEnvironmentPlace(opts.scope)
+  if (place?.bounded && place.held > 0)
+    throw new ValidationError(
+      'awaitSettlement: this run bounds open environments (environmentPlaces), and this turn holds one that the awaited worker may need; end the turn, and its settlement starts the next one',
+    )
   const wanted = new Set(workerIds)
   const settledIds = () => ledger.filter((worker) => wanted.has(worker.id)).map((w) => w.id)
   await env.ready()

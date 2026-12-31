@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ResourceRequestSchema } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
@@ -21,10 +22,12 @@ import type {
 } from './coordination-contracts'
 import type { ContinuityMode } from './coordination-messages'
 import { modelSubstitutionReport } from './coordination-model-attribution'
+import type { WorkerActions } from './coordination-worker-actions'
 import { admissionWaitReport } from './coordination-worker-observation'
 
 type AdmissionDeps = {
   readonly opts: CoordinationToolsOptions
+  readonly actions: WorkerActions
   readonly ledger: ReadonlyArray<SettledWorker>
   readonly liveWorkerCount: () => number
   readonly freeWorkerSlots: () => number | null
@@ -43,9 +46,8 @@ type AdmissionState = AdmissionDeps & {
   readonly profileNameByWorker: Map<string, string>
   // Assignment id → the worker spawned under it, which a child manager's question names.
   readonly workerByAssignment: Map<string, string>
-  // Worker id → the live child Handle from its spawn. `Handle.abort` is the ONLY per-child abort
-  // (its controller cascades to that child's subtree and no sibling), and the scope does not
-  // re-expose it, so `abortWorker` must keep the handle from the spawn that minted it. Entries
+  // Worker id → the live child Handle from its spawn. `Handle.abort` cascades to that child's
+  // subtree and no sibling. A worker recovered after a restart has none: its scope aborts it. Entries
   // are never deleted (liveness is re-checked against the view at abort time); the map is
   // bounded by the run's spawn count, like `profileNameByWorker`.
   readonly liveHandles: Map<string, Handle<unknown>>
@@ -507,14 +509,20 @@ function startedSpawnReport(
 // that, a driver reads "budget" and walks its request down until it gives up.
 function refusedSpawnReport(state: AdmissionState, res: Extract<SpawnResult, { ok: false }>) {
   const usdStop = state.opts.scope.budget?.usdStop
+  // Runtime reads a Bridge run (`cli`) only while its worker is live, so nobody can recover one that
+  // settled in doubt here. A prior process's worker is not in this view: a resume may recover it.
+  const lostBridgeRun =
+    res.priorId !== undefined &&
+    state.opts.scope.view.nodes.find((node) => node.id === res.priorId)?.runtime === 'cli'
   return {
     error: res.reason,
     ...(res.reason === 'budget-exhausted' && usdStop !== undefined ? { dollarLimit: usdStop } : {}),
     reason: spawnRefusalReason(res.reason, res.shortfalls, {
       usdUnbudgeted:
         "this run's root budget declares no maxUsd, so a child budget naming maxUsd can never be admitted at any amount — spawn with a budget that omits maxUsd",
-      inDoubt:
-        'this key has a prior worker recorded as started without a terminal receipt; no replacement was started because that remote worker may still be running — inspect or recover the exact prior execution before retrying',
+      inDoubt: lostBridgeRun
+        ? 'this key belongs to a CLI Bridge worker whose run may have finished unread; no replacement was started because its work may be done and paid for'
+        : 'this key has a prior worker recorded as started without a terminal receipt; no replacement was started because that remote worker may still be running — inspect or recover the exact prior execution before retrying',
       // Nothing is exhausted and nothing was cancelled: this run's driver already
       // finished and the supervisor is joining. A caller that reaches here is working
       // past the end of its own request; the honest report is that the stage never
@@ -533,7 +541,9 @@ function refusedSpawnReport(state: AdmissionState, res: Extract<SpawnResult, { o
         }
       : res.reason === 'in-doubt'
         ? {
-            hint: 'Do not retry this key. Use the recorded prior worker identity to inspect or recover that exact execution. A terminal receipt or explicit recovery is required before replacement work can start.',
+            hint: lostBridgeRun
+              ? 'Do not retry this key: nothing in this run can recover a CLI Bridge run. If you still need the work, spawn it under a new key. The old run may have finished and cost money, or still be running, so look for what it left before you pay for the work again.'
+              : 'Do not retry this key. Use the recorded prior worker identity to inspect or recover that exact execution. A terminal receipt or explicit recovery is required before replacement work can start.',
           }
         : {}),
     live: state.liveWorkerCount(),
@@ -545,9 +555,10 @@ function refusedSpawnReport(state: AdmissionState, res: Extract<SpawnResult, { o
 // (profile name before label) with the exact workerId first; only LIVE workers resolve, so an
 // already-settled or unknown reference returns `undefined` instead of a false "aborted".
 function abortWorker(
-  { opts, profileNameByWorker, liveHandles }: AdmissionState,
+  { opts, actions, profileNameByWorker, liveHandles }: AdmissionState,
   ref: string,
   reason?: string,
+  operationId: string = randomUUID(),
 ): { readonly id: string; readonly label: string } | undefined {
   const live = opts.scope.view.nodes.filter((node) => isLiveNodeStatus(node.status))
   const target =
@@ -556,8 +567,9 @@ function abortWorker(
     live.find((node) => node.label === ref)
   if (target === undefined) return undefined
   const handle = liveHandles.get(target.id)
-  if (handle === undefined) return undefined
-  handle.abort(reason)
+  if (handle !== undefined) handle.abort(reason)
+  else if (scopeNodeReaders.get(opts.scope)?.abort(target.id, reason) !== true) return undefined
+  actions.record(target.id, operationId)
   return { id: target.id, label: target.label }
 }
 

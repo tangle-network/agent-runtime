@@ -7,6 +7,8 @@ import type { RunCancellationReason } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { DeadlineCheckIn, TeardownAnswer } from './deadline'
+import type { EnvironmentPlace, RunEnvironmentPlaces } from './environment-places'
+import type { FinishedReadBack } from './finished-read-back'
 import type { JudgeWorker, WorkJudgement } from './judgement'
 import type { LiveMachineWait } from './machine-wait'
 import type { ExecutorProgress } from './progress'
@@ -78,6 +80,12 @@ export interface ScopeArgs {
   /** @internal The slot this scope's own manager holds in its parent scope. A nested scope's first
    *  running child works on it while the manager waits. Absent on a root scope. */
   readonly slotOwner?: SlotPermit
+  /** @internal The bound on open worker environments, shared by every scope of the run. Absent: no
+   *  environment waits, and every settlement and wait keeps its ordinary path. */
+  readonly environmentPlaces?: RunEnvironmentPlaces
+  /** @internal The place of this scope's own manager. Absent on a root scope, whose environment is
+   *  not a worker's. */
+  readonly ownerPlace?: EnvironmentPlace
   /** Optional policy that keeps part of each manager's budget for its own inference. */
   readonly reservationPolicy?: RecursiveReservationPolicy
   /** The budget from which this scope's owner-share floor is derived. */
@@ -93,6 +101,9 @@ export interface ScopeArgs {
   readonly judgeWorker?: JudgeWorker
   /** Abort signal for this scope; an abort cascades into every live child's executor. */
   readonly signal: AbortSignal
+  /** Aborts when someone cancels the run, also after a deadline has aborted `signal`. Nested scopes
+   *  inherit it. */
+  readonly runCancelled?: AbortSignal
   /** Injected clock — keeps the journal `at` timestamp deterministic in tests. */
   readonly now?: () => number
   /** Lifecycle stream sink. `spawn` emits `agent.spawn`, `next` emits `agent.child` — the
@@ -178,11 +189,16 @@ export interface ChildAdmission {
   reservation?: Budget
   grantedAtMs?: number
   deadlineAtMs?: number
+  /** When Runtime stops this child for time, whatever it does: the run's deadline, or its own time
+   *  box when check-ins are off. Absent when nothing does. */
+  stopAtMs?: number
   /** The admission gate this child currently waits on; absent once admitted. Mirrored onto the
    *  live tree so a manager can see WHY a queued worker has not started. */
   gate?: 'budget' | 'slot' | 'seat'
   /** ISO 8601 reopen time for a `seat` gate, when the seat chain declares one. */
   resumeAt?: string
+  /** How a deadline treats a recovered worker the provider may have finished. */
+  readBack?: FinishedReadBack
   /** Re-arm the parent's deadline timer (and its hand-in) at a later `deadlineAtMs`. */
   rearmDeadline?: (deadlineAtMs: number) => void
 }
@@ -283,9 +299,15 @@ export interface LiveChild {
    *  still running, another ask awaits it instead of sending a second (see
    *  `singleFlightTeardown`). Unbounded itself; each caller bounds its wait. */
   readonly askTeardown?: (grace: number | 'brutalKill' | 'infinity') => Promise<TeardownAnswer>
+  /** A teardown was acknowledged, perhaps after the settlement had stopped waiting for it. */
+  teardownAcknowledged?: boolean
+  /** The executor's optional answer to whether its execution ended, captured at spawn. */
+  readonly readStopped?: () => boolean
   /** The executor's `heldEnvironments` read, captured at spawn: what a sweeper must delete when
    *  this child's teardown stays unconfirmed. */
   readonly readHeldEnvironments?: () => ReadonlyArray<HeldEnvironment>
+  /** Machines this child's own tree names, when it ended before it could ask them to stop. */
+  unaskedEnvironments?: ReadonlyArray<HeldEnvironment>
   /** The scope this child's recursive executor owns, once it has mounted one. */
   readonly readNestedScope?: () => Scope<unknown> | undefined
   /** Persist the executor's harness transcript as it stands now. A retained release may read a
@@ -304,6 +326,8 @@ export interface LiveChild {
   teardownDetail?: string
   /** The executor answered that asking again cannot change its answer. */
   teardownPermanent?: boolean
+  /** The last teardown left only the stop of the agent without proof. */
+  stopUnproven?: boolean
   /** The settlement retry's pass over this child still in flight, so a later pass awaits it. */
   teardownRetry?: Promise<void>
   /** What the judge said, kept so a teardown failure after it does not lose the answer. */

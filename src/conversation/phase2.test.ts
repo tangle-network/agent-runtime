@@ -1,5 +1,5 @@
 /**
- * Phase 2 — retry/deadline/circuit-breaker + header propagation.
+ * Phase 2 — retry/deadline + header propagation.
  * Each block exercises one primitive end-to-end against the real runner; no
  * unit-test-only fakes of the primitives themselves.
  */
@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createIterableBackend } from '../backends'
 import type { AgentBackendContext, AgentExecutionBackend, RuntimeStreamEvent } from '../types'
-import { CircuitOpenError, defaultIsRetryable } from './call-policy'
+import { defaultIsRetryable } from './call-policy'
 import { defineConversation } from './define-conversation'
 import { FORWARD_HEADERS } from './headers'
 import { runConversation } from './run-conversation'
@@ -216,26 +216,6 @@ describe('call-policy — deadlines', () => {
     expect(defaultIsRetryable(new Error('ECONNRESET'))).toBe(true)
     expect(defaultIsRetryable(new Error('fetch failed'))).toBe(true)
     expect(defaultIsRetryable(new Error('model refused: 400 bad request'))).toBe(false)
-  })
-})
-
-// ── Call policy: circuit breaker ───────────────────────────────────────
-
-describe('call-policy — circuit breaker', () => {
-  it('breaker resets after a success', async () => {
-    // Verify by direct usage: 1 failure (open), wait past cooldown, success closes it.
-    const { CircuitBreakerState } = await import('./call-policy')
-    const breaker = new CircuitBreakerState({ failuresToOpen: 1, cooldownMs: 20 })
-    breaker.recordFailure(1000)
-    expect(() => breaker.preflight('p', 1010)).toThrow(CircuitOpenError)
-    // After cooldown the breaker auto-closes on next preflight.
-    expect(() => breaker.preflight('p', 1050)).not.toThrow()
-    breaker.recordSuccess()
-    // After success the consecutive-failure counter is zero, so a brand-new
-    // failure has to clear the (still-1) threshold again before re-opening.
-    breaker.recordFailure(2000)
-    // failuresToOpen=1, so this single failure DOES re-open the breaker.
-    expect(() => breaker.preflight('p', 2010)).toThrow(CircuitOpenError)
   })
 })
 

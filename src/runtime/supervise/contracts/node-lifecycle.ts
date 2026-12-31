@@ -257,7 +257,7 @@ export interface NodeSnapshot {
   readonly budget: Budget
   /** Why a waiting node has not started: the admission gate it holds on (`slot`, `budget` or
    *  `seat`). Absent once admitted. A `seat` gate means it waits for a model seat, not a worker
-   *  slot. */
+   *  slot. `slot` also covers a wait for one of the run's `environmentPlaces`. */
   readonly gate?: 'budget' | 'slot' | 'seat'
   /** ISO 8601 reopen time for `gate`, when the gate declares one (a seat gate). Absent on a
    *  slot/budget gate, which clears as soon as capacity frees. */
@@ -265,9 +265,13 @@ export interface NodeSnapshot {
   /** Present while an admitted node has no machine to run on: its provider is still placing it, or
    *  refused and is asked again. Its status is `acquiring`. */
   readonly machineWait?: MachineWait
-  /** Epoch ms of this node's own execution deadline, from its admission grant when known. A
-   *  `resumeAt` at or after it means the node cannot run in this run. */
+  /** Epoch ms of this node's own execution deadline, from its admission grant when known. A node
+   *  that is told at its time box goes on after it while it progresses. */
   readonly deadlineAt?: number
+  /** Epoch ms at which Runtime stops this waiting node for time, whatever it does: the run's
+   *  deadline, or its own time box when `deadlineCheckIn` is `false`. A `resumeAt` at or after it
+   *  means the node cannot run in this run. Known only in the live tree. */
+  readonly stopAt?: number
   /** Exact nested journal tree owned by this node, when Runtime attested recursive ownership. */
   readonly ownedTreeRoot?: NodeId
   /** Manager-scoped assignment identity, including deterministic ids for unkeyed siblings. */

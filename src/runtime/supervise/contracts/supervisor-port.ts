@@ -90,6 +90,9 @@ export interface SupervisorOpts {
    *  instead of being refused. The root holds no slot. Omit/`<= 0` bounds concurrency by the budget
    *  alone. */
   readonly workerSlots?: number | import('../worker-slots').WorkerSlots
+  /** The bound on provider environments open at once below the root, as a number or as an allocator
+   *  from `createEnvironmentPlaces`. See `SuperviseOptions.environmentPlaces`. Omit for no bound. */
+  readonly environmentPlaces?: number | import('../environment-places').EnvironmentPlaces
   /** Opt in to keeping each manager's inference share free of its children's slices. A resumed
    *  run must use the same policy. */
   readonly reservationPolicy?: RecursiveReservationPolicy

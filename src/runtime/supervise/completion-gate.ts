@@ -142,9 +142,9 @@ export function gateFactoryOnDeliverable(
       ...(source.continueInvocation === undefined
         ? {}
         : {
-            continueInvocation: async (task: unknown) => {
+            continueInvocation: async (task, selection) => {
               processing.current?.continueInvocation()
-              return checkedRetention(await source.continueInvocation!(task))
+              return checkedRetention(await source.continueInvocation!(task, selection))
             },
           }),
     })
@@ -286,6 +286,9 @@ function wrapCompletionGate<Out>(
       ? { harnessTranscriptSettled: () => inner.harnessTranscriptSettled?.() ?? Promise.resolve() }
       : {}),
     execute: (task, signal) => gateExecution(() => inner.execute(task, signal), signal),
+    ...(inner.executionEnded
+      ? { executionEnded: (signal: AbortSignal) => inner.executionEnded!(signal) }
+      : {}),
     ...(inner.recover
       ? {
           recover: (task: unknown, signal: AbortSignal) =>
@@ -374,6 +377,9 @@ export function mapExecutorResult<In, Out>(
       ? { harnessTranscriptSettled: () => inner.harnessTranscriptSettled?.() ?? Promise.resolve() }
       : {}),
     execute: (task, signal) => mapExecution(() => inner.execute(task, signal), task, signal),
+    ...(inner.executionEnded
+      ? { executionEnded: (signal: AbortSignal) => inner.executionEnded!(signal) }
+      : {}),
     ...(inner.recover
       ? {
           recover: (task: unknown, signal: AbortSignal) =>

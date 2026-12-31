@@ -49,7 +49,8 @@ export interface BridgeSeam {
    * another run's files, and `workspaceRoot` is the structural guard against it.
    */
   harnessStore?: BridgeHarnessStore
-  /** Local native capture, after the admitted jobs are proven terminal. Retained live, never serialized. */
+  /** Local native capture, after the admitted jobs are proven terminal or, on the retained provider
+   *  path, with `ending: 'unknown'`. Retained live, never serialized. */
   harnessTranscript?: (request: {
     readonly sessionId: string
     readonly harness: HarnessType
@@ -59,6 +60,12 @@ export interface BridgeSeam {
     readonly runs: readonly { readonly runId: string; readonly requestDigest: string }[]
     /** Present on the retained provider path; verified against its terminal status. */
     readonly controlRef?: AgentExactRunControlRef
+    /** The provider does not know how the run ended, so its agent may still be running. The run may
+     *  not even have ended: a provider can also answer `unknown` when its read of a live run
+     *  failed. Answer `agentStopped: true` only with proof that the whole process tree of the run
+     *  is gone; a process's exit alone is not enough. Without it the record stays incomplete and
+     *  its source environment is kept. */
+    readonly ending?: 'unknown'
     readonly signal: AbortSignal
   }) => Promise<HarnessTranscriptCapture>
   /** Caller-owned deadline for each bridge turn. Runtime enforces it locally and sends the
@@ -66,12 +73,13 @@ export interface BridgeSeam {
   timeoutMs?: number
   /**
    * Longest model silence a bridge turn may hold: no stream event while no tool call is open. A
-   * turn that stays silent this long fails, its bridge run is cancelled, and the driver re-enters
-   * the run. A tool call the bridge reported and has not answered holds the clock, so a long tool
-   * is never cut: magnetar-rust-20261018b ran one for 32 minutes. Off when absent. The bridge must
-   * declare `toolCallSpans: true` on the model's route (`GET /v1/capabilities?model=`): its stream
-   * reports each tool call at start and end. Every turn on a route that does not is refused before
-   * dispatch, since a long tool would read as silence.
+   * turn that stays silent this long ends, its bridge run is cancelled, and the same session goes
+   * on: a driver re-enters the run and a worker continues. A tool call the bridge reported and has
+   * not answered holds the clock, so a long tool is never cut: magnetar-rust-20261018b ran one for
+   * 32 minutes. The bridge must declare `toolCallSpans: true` on the model's route
+   * (`GET /v1/capabilities?model=`): its stream reports each tool call at start and end. Every turn
+   * on a route that does not is refused before dispatch, since a long tool would read as silence.
+   * Absent, such a route takes the run's `model-silence-seconds` limit and any other route has none.
    */
   modelSilenceMs?: number
   /** Stable, caller-owned cli-bridge session id for harness-side resume. Defaults

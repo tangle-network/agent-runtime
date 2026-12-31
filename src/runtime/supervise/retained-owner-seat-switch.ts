@@ -1,14 +1,35 @@
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
+import {
+  assertNoUnprovenClose,
+  assertProvenClose,
+  unprovenCloseOf,
+} from '../environment-close-answer'
+import { describeRetainedNativeStops, stopRetainedNativeExecution } from '../retained-native-stop'
 import { runAbortable } from './abortable'
+import { type EnvironmentRelease, scopeEnvironmentPlace } from './environment-places'
+import { errMessage } from './error-message'
+import {
+  reconcileCheckpointRequests,
+  refusedAtSnapshotLimit,
+} from './retained-owner-checkpoint-requests'
 import { checkpointOwnerWorkspace } from './retained-owner-checkpoint-rotation'
+import {
+  continuedEnvironment,
+  reconcileScopeRetainedOwnerEnvironment,
+} from './retained-owner-environment-recovery'
 import {
   ownerWorkspaceRetentionFailures,
   reconcileOwnerWorkspaceBeforeReuse,
+  unusableEnvironmentIds,
 } from './retained-owner-evidence'
+import { stagedModelSelection } from './retained-owner-model-selection'
+import { retentionHoldRefusal, unsettledOwnerRuns } from './retained-owner-release'
 import { type OwnerState, owners } from './retained-owner-state'
 import { scopeRetainedOwnerTurnEnded } from './retained-owner-turn-lifecycle'
 import type { Scope, SpawnEvent } from './types'
+
+type EnvironmentTeardown = Extract<SpawnEvent, { kind: 'environment-teardown' }>
 
 /** A committed turn is the seat boundary. Keep its native home for a same-harness provider
  * continuation; only a provider/harness change needs a new environment, and a checkpoint of the
@@ -63,14 +84,143 @@ export async function releaseScopeRetainedOwnerForSeatPause(
   scope: Scope<unknown>,
   resumeAt: string,
 ): Promise<void> {
+  await giveBackScopeRetainedOwnerEnvironment(scope, `seat paused until ${resumeAt}`)
+}
+
+/**
+ * Give an owner's environment back between two of its turns: checkpoint the workspace, then retire
+ * the environment that checkpoint holds. The next drive starts a new one from the checkpoint. It
+ * can be asked again after any failure. A lost answer to the delete is settled by the next try's
+ * lookup, which finds the environment gone. Under a bound on open environments, one that ended while
+ * its manager waited is deleted as it is: it takes no checkpoint, and the next drive would find the
+ * same loss.
+ */
+export async function giveBackScopeRetainedOwnerEnvironment(
+  scope: Scope<unknown>,
+  detail: string,
+): Promise<EnvironmentRelease> {
   const state = owners.get(scope)
-  if (state?.provider === undefined) return
+  if (state?.provider === undefined) return 'released'
+  // Before a checkpoint is asked for: the request would stay unanswered and keep the environment.
+  if (scopeEnvironmentPlace(scope)?.bounded === true && (await endedWhileWaiting(scope, state)))
+    return releaseRetiredScopeOwnerEnvironments(scope)
   const owned = await checkpointOwner(scope, state)
   const at = owned.map((event) => event.kind).lastIndexOf('workspace-checkpoint')
   const checkpoint = owned[at]
   const later = owned.slice(at + 1).some((event) => event.kind.startsWith('execution-'))
-  if (checkpoint?.kind === 'workspace-checkpoint' && !later)
-    await retireCheckpointed(scope, state, owned, checkpoint, `seat paused until ${resumeAt}`)
+  if (checkpoint?.kind === 'workspace-checkpoint' && !later) {
+    const evidence = await retireCheckpointed(scope, state, owned, checkpoint, detail)
+    return evidence === undefined ? 'released' : { kept: evidence }
+  }
+  const refusal = owned
+    .slice(at + 1)
+    .reverse()
+    .find((event) => event.kind === 'workspace-checkpoint-refused')
+  if (state.checkpointsUnavailable !== undefined)
+    return { kept: `no checkpoint of its last turn: ${state.checkpointsUnavailable}` }
+  // A refusal such as a snapshot limit can lift, so a later try may still get one.
+  throw new Error(
+    `no checkpoint of its last turn: ${
+      refusal?.kind === 'workspace-checkpoint-refused' ? refusal.message : 'none was taken'
+    }`,
+  )
+}
+
+/** Ask the provider whether the owner's environment ended after its last turn, and journal it. */
+async function endedWhileWaiting(scope: Scope<unknown>, state: OwnerState): Promise<boolean> {
+  const { args, provider } = state
+  await scopeRetainedOwnerTurnEnded(scope)
+  await state.checkpointing
+  const owned = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
+  const id = continuedEnvironment(owned)?.admission.environmentId
+  // A delete that left its agent in doubt is judged by the next delete, never by a lookup.
+  if (id === undefined || unprovenCloseOf({ provider: provider!.name, id }) !== undefined)
+    return false
+  return (await reconcileScopeRetainedOwnerEnvironment(scope)).state === 'lost'
+}
+
+/**
+ * Delete the environments this owner's journal already calls terminal or retired, so that the one it
+ * continues in can have their place. No turn runs in them again, and the end of the run would delete
+ * them under the same checks: a verified workspace receipt where one is owed, and no checkpoint
+ * request without an answer. Files newer than the last checkpoint go with them. A request that the
+ * provider does not know of is waited for until its age proves that no checkpoint was made; one
+ * refused at a snapshot limit made none. What else a later try may do throws, so that it is tried
+ * again.
+ */
+export async function releaseRetiredScopeOwnerEnvironments(
+  scope: Scope<unknown>,
+): Promise<EnvironmentRelease> {
+  const state = owners.get(scope)
+  if (state?.provider === undefined) return 'released'
+  const { provider, args } = state
+  await state.checkpointing
+  const owned = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
+  const gone = new Set(
+    owned.flatMap((event) =>
+      event.kind === 'environment-teardown' && event.destroyed ? [event.environmentId] : [],
+    ),
+  )
+  const open = [...unusableEnvironmentIds(owned)].filter((id) => !gone.has(id))
+  if (open.length === 0) return 'released'
+  // An unanswered request may have made a snapshot that only its source can find and delete.
+  const checkpoints = owned.filter(
+    (event) =>
+      (event.kind === 'workspace-checkpoint' || event.kind === 'workspace-checkpoint-requested') &&
+      open.includes(event.environmentId),
+  )
+  const unresolved = await reconcileCheckpointRequests(state, checkpoints, scope.signal)
+  // A refusal settles a request only when the provider also knows of no such checkpoint: a first
+  // send whose answer was lost may have made one.
+  const unanswered = unresolved.filter(
+    (request) => request.absentAt === undefined || !refusedAtSnapshotLimit(owned, request),
+  )
+  let kept: string | undefined
+  let waitsFor: string | undefined
+  let later: Error | undefined
+  for (const environmentId of open) {
+    const requests = unanswered.filter(({ event }) => event.environmentId === environmentId)
+    if (requests.length > 0) {
+      const absentAt = Math.max(
+        ...requests.map((request) => request.absentAt ?? Number.POSITIVE_INFINITY),
+      )
+      const why = requests.map(({ reason }) => reason).join('; ')
+      const request = `a checkpoint request of environment ${environmentId} has no answer (${why})`
+      const cause = requests.find((unresolved) => unresolved.cause !== undefined)?.cause
+      if (!Number.isFinite(absentAt))
+        later ??= new Error(`${request}, so its source stays`, { cause })
+      else {
+        const until = new Date(absentAt).toISOString()
+        waitsFor ??= `${request}, so its source stays until ${until}, when it counts as never made`
+      }
+      continue
+    }
+    // Nothing runs in a terminal environment. One that only could not be confirmed may still work.
+    const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(30_000)])
+    const stops = await Promise.all(
+      unsettledOwnerRuns(owned, args.nodeId, provider.name, environmentId).map((controlRef) =>
+        stopRetainedNativeExecution({ provider, controlRef, signal, now: args.now }),
+      ),
+    )
+    if (stops.some(({ effect }) => effect !== 'cancelled' && effect !== 'not_live'))
+      throw new Error(describeRetainedNativeStops(stops))
+    try {
+      const evidence = await retireCheckpointed(
+        scope,
+        state,
+        owned,
+        { environmentId },
+        'deleted for the environment its manager continues in',
+      )
+      kept ??= evidence
+    } catch (error) {
+      if (!retentionHoldRefusal(error)) throw error
+      kept ??= `its provider refuses deletion under a retention hold: ${errMessage(error)}`
+    }
+  }
+  if (waitsFor !== undefined) return { waitsFor }
+  if (later !== undefined) throw later
+  return kept === undefined ? 'released' : { kept }
 }
 
 async function checkpointOwner(scope: Scope<unknown>, state: OwnerState): Promise<SpawnEvent[]> {
@@ -81,30 +231,58 @@ async function checkpointOwner(scope: Scope<unknown>, state: OwnerState): Promis
   return loadNodeEvents(state.args.journal, state.args.rootId, state.args.nodeId)
 }
 
-/** Retire a checkpointed environment whose capture is complete, and commit the teardown so
- * recovery never tries its old session; the next one receives fresh create-time credentials. */
+/** Retire a checkpointed or unusable environment whose capture is complete, and commit the teardown
+ * so recovery never tries its old session; the next one receives fresh create-time credentials.
+ * Answers why an environment stays when its source is still evidence. */
 async function retireCheckpointed(
   scope: Scope<unknown>,
   { provider, args, nextSequence }: OwnerState,
   owned: readonly SpawnEvent[],
   { environmentId }: { readonly environmentId: string },
   detail: string,
-): Promise<void> {
-  if ((await ownerWorkspaceRetentionFailures(owned, args)).has(environmentId)) return
+): Promise<string | undefined> {
+  const evidence = (await ownerWorkspaceRetentionFailures(owned, args)).get(environmentId)
+  if (evidence !== undefined) return evidence
   if (!provider?.get)
     throw new ValidationError('seat change requires a provider with exact environment lookup')
   const unusable = (event: SpawnEvent) =>
     event.kind === 'environment-teardown' &&
     event.destroyed &&
     event.environmentId === environmentId
-  if (owned.some(unusable)) return
+  if (owned.some(unusable)) return undefined
   const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(30_000)])
+  const teardown = (row: Pick<EnvironmentTeardown, 'destroyed' | 'detail' | 'modelSelection'>) =>
+    args.journal.appendEvent(args.rootId, {
+      kind: 'environment-teardown',
+      id: args.nodeId,
+      provider: provider.name,
+      environmentId,
+      ...row,
+      seq: nextSequence(),
+      at: new Date(args.now()).toISOString(),
+    })
+  // Its session goes with the environment, and the choice an operator staged there must not. The
+  // environment can go while the answer or this process is lost, so the choice is journaled first.
+  const { modelSelection, unread } = await stagedModelSelection(
+    provider,
+    owned,
+    environmentId,
+    signal,
+  )
+  if (modelSelection)
+    await teardown({
+      destroyed: false,
+      detail: `${detail}; its delete is not confirmed yet`,
+      modelSelection,
+    })
   const environment = await runAbortable(
     () => provider.get!(environmentId),
     signal,
     'seat change environment lookup timed out',
   )
-  if (environment !== null) {
+  const name = { provider: provider.name, id: environmentId }
+  if (environment === null) assertNoUnprovenClose(name)
+  else {
     if (
       environment.id !== environmentId ||
       environment.provider !== provider.name ||
@@ -112,16 +290,18 @@ async function retireCheckpointed(
     ) {
       throw new ValidationError('seat change cannot retire the exact source environment')
     }
-    await runAbortable(() => environment.destroy!(), signal, 'seat change retirement timed out')
+    const answer: unknown = await runAbortable(
+      () => environment.destroy!(),
+      signal,
+      'seat change retirement timed out',
+    )
+    assertProvenClose(name, answer)
   }
-  await args.journal.appendEvent(args.rootId, {
-    kind: 'environment-teardown',
-    id: args.nodeId,
-    provider: provider.name,
-    environmentId,
+  await teardown({
     destroyed: true,
-    detail,
-    seq: nextSequence(),
-    at: new Date(args.now()).toISOString(),
+    detail: unread
+      ? `${detail}; this try could not read whether a model was staged in its session`
+      : detail,
   })
+  return undefined
 }

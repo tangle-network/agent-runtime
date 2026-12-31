@@ -396,9 +396,11 @@ check: { node: intake, pointer: /pass, equals: true }
   }
   const graph = graphFromStored(loaded.graph)
   expect((await runGraph(graph, options)).result.kind).toBe('winner')
+  const run = { id: options.runId, executions: [] }
   expect(JSON.parse(await readFile(join(cwd, 'received.json'), 'utf8'))).toEqual({
     task: { hello: 'world' },
     trigger,
+    run,
   })
   await expect(readFile(join(cwd, 'escaped'))).rejects.toMatchObject({ code: 'ENOENT' })
   expect((await runGraph(graph, { ...options, resume: true })).result.kind).toBe('winner')
@@ -438,6 +440,7 @@ check: { node: intake, pointer: /pass, equals: true }
   expect(JSON.parse(await readFile(join(cwd, 'received.json'), 'utf8'))).toEqual({
     task: { hello: 'again' },
     trigger,
+    run,
   })
   expect(await readFile(join(cwd, 'count'), 'utf8')).toBe('ran\nran\n')
 }, 60_000)

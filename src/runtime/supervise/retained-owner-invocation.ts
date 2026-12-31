@@ -7,7 +7,12 @@ import { stopRetainedNativeExecution } from '../retained-native-stop'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { addSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
-import { spentCreateKey } from './driver-attempt-evidence'
+import {
+  DriverAttemptsExhaustedError,
+  type DriverAttemptStop,
+  spentCreateKey,
+} from './driver-attempt-evidence'
+import { driverWorkInDoubt } from './driver-in-doubt'
 import { errMessage, errorText } from './error-message'
 import { notifyExecutionAdmitted } from './executor-observation'
 import { executorFailureReason } from './executor-outcome'
@@ -18,6 +23,7 @@ import {
   type RetainedWorkspaceRestore,
   type RetainedWorkspaceRestoreReceipt,
   SeatCheckpointProofError,
+  spentKeyRefusalOf,
 } from './retained-executor'
 import { ownerProviderCapabilities, restoreBefore } from './retained-owner-environment-recovery'
 import {
@@ -58,6 +64,12 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
   const state: OwnerState = {
     args,
     admissions,
+    // Events before the recorded read position are not read again, so their changes come with it.
+    modelChanges: admissions.some(
+      (row) => row.phase === 'dispatched' && row.controlRef.executionId === observed?.executionId,
+    )
+      ? [...(observed?.modelChanges ?? [])]
+      : [],
     nextSequence: () => {
       state.journaledAt = Date.now()
       return ++sequence
@@ -87,6 +99,9 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
       get modelSelection() {
         return state.modelSelection
       },
+      get modelChanges() {
+        return state.modelChanges
+      },
       get priorSession() {
         return state.priorSession
       },
@@ -115,7 +130,9 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
         })
       },
       get observed() {
-        return observed
+        return observed === undefined || state.modelChanges.length === 0
+          ? observed
+          : { ...observed, modelChanges: [...state.modelChanges] }
       },
       onObserved: (position) => {
         observed = position
@@ -192,6 +209,7 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
           ...(result.verdict ? { verdict: result.verdict } : {}),
           ...(result.outcome ? { outcome: result.outcome } : {}),
           ...(result.outputFormat === undefined ? {} : { outputFormat: result.outputFormat }),
+          ...(state.modelChanges.length ? { modelChanges: [...state.modelChanges] } : {}),
           seq: ++sequence,
           at: new Date(args.now()).toISOString(),
         }
@@ -292,11 +310,33 @@ async function releaseDeadRetainedExecution(
   })
 }
 
-/** Abandon only after a confirmed stop. Without one, journal nothing. */
+/**
+ * What an abandonment records when the driver ends on it, so a later process does not start another
+ * invocation. A nested manager that still owns work in doubt records none: its node stays open, and
+ * the process that recovers that work goes on under a new key.
+ */
+async function finalRetirement(
+  { args }: OwnerState,
+  failure: RetainedExecutionPendingError,
+  stop: DriverAttemptStop | undefined,
+): Promise<Pick<Extract<SpawnEvent, { kind: 'execution-abandoned' }>, 'final'>> {
+  const refusal = stop === undefined ? undefined : spentKeyRefusalOf(failure.cause)
+  if (stop === undefined || refusal === undefined) return {}
+  if (args.nodeId !== args.rootId) {
+    const tree = (await args.journal.loadTree(args.rootId)) ?? []
+    const ended = new DriverAttemptsExhaustedError(failure, [], stop)
+    if (driverWorkInDoubt(tree, args.nodeId, ended)) return {}
+  }
+  return { final: { stop, refusal } }
+}
+
+/** Abandon only after a confirmed stop. Without one, journal nothing. `finalStop` says the driver
+ *  ends here ({@link finalRetirement}). */
 export async function abandonScopeRetainedOwnerInvocation(
   scope: Scope<unknown>,
   failure: RetainedExecutionPendingError,
   failures: number,
+  finalStop?: DriverAttemptStop,
 ): Promise<boolean> {
   const state = owners.get(scope)
   if (state === undefined || state.inputSequence === undefined) return false
@@ -363,6 +403,7 @@ export async function abandonScopeRetainedOwnerInvocation(
   const keySpent = dispatched === undefined && spentCreateKey(failure)
   // A timeout cannot prove the keyed create ended. Do not open a new key beside it.
   if (!stopped && !keySpent) return false
+  const final = await finalRetirement(state, failure, finalStop)
   await args.journal.appendEvent(args.rootId, {
     kind: 'execution-abandoned',
     id: args.nodeId,
@@ -371,6 +412,7 @@ export async function abandonScopeRetainedOwnerInvocation(
     failures,
     detail: errorText(errMessage(failure)).slice(0, 2_048),
     outcome: 'stopped',
+    ...final,
     ...(stop === undefined
       ? {}
       : {
@@ -618,6 +660,7 @@ export async function prepareScopeRetainedOwnerTask(
     at: new Date(args.now()).toISOString(),
   })
   state.taskRef = taskRef
+  state.modelChanges.length = 0
   state.modelSelection = continuation?.modelSelection
   state.previousRun = continuation?.previousRun
   state.leadMessageIds = messages.map((message) => message.id)

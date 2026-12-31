@@ -1,12 +1,16 @@
 import { closesCursorSlot } from '../../durable/spawn-journal/event-index'
+import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
+import { NATIVE_STOP_UNCONFIRMED } from '../environment-close-answer'
 import { errMessage } from './error-message'
+import { journaledCustody } from './journaled-custody'
 import { isTerminalNodeStatus } from './node-status'
 import {
   closeRetainedSlots,
   hasRetriableTeardowns,
   nestedManagerScopeReaders,
+  NestedScopeNeverMountedError,
   RETAINED_RELEASE_TIMEOUT_MS,
   retainedReleasers,
   retainedSlotClosers,
@@ -25,7 +29,28 @@ import type {
   RetainedExecutionState,
   Scope,
   SpawnEvent,
+  SpawnJournal,
 } from './types'
+
+/** Close a manager that never mounted its scope as unconfirmed, and name what its journal knows. */
+async function nameUnreachedMachines(
+  child: LiveChild,
+  journal: SpawnJournal,
+  cause: NestedScopeNeverMountedError,
+): Promise<void> {
+  // Nothing in this process can reach those machines, now or on another sweep.
+  child.teardownPermanent = true
+  let gap = ''
+  try {
+    const custody = journaledCustody(await loadSpawnForest(journal, child.ownedTreeRoot!))
+    child.unaskedEnvironments = [...custody.held.values()].flat()
+    if (custody.unknown.size > 0)
+      gap = `; the journal cannot name the machine of ${[...custody.unknown].join(', ')}`
+  } catch (error) {
+    gap = `; its machines cannot be named, because its journal could not be read: ${errMessage(error)}`
+  }
+  child.teardownDetail = `${cause.message}; ${NATIVE_STOP_UNCONFIRMED}${gap}`
+}
 
 /** Release settled child environments and close their retained journal slots. */
 export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
@@ -143,6 +168,7 @@ export function bindChildTeardown<Out>(
                 receipt.detail ? `: ${receipt.detail}` : ''
               }`
               if (receipt.permanent === true) child.teardownPermanent = true
+              child.stopUnproven = receipt.stopUnproven === true
             }
           } catch (error) {
             child.teardownDetail = errMessage(error)
@@ -155,18 +181,25 @@ export function bindChildTeardown<Out>(
     )
   })
   // One sweep at a time: the run's release and a nested manager's own release reach the same
-  // children, and a second sweep beside the first would close their slots twice.
-  let sweeping: Promise<void> | undefined
-  retainedReleasers.set(scope, () => {
-    sweeping ??= sweepRetained().finally(() => {
+  // children, and a second sweep beside the first would close their slots twice. A sweep of `only`
+  // one child covers no other.
+  let sweeping: { readonly only: LiveChild | undefined; readonly done: Promise<void> } | undefined
+  retainedReleasers.set(scope, async (only) => {
+    while (sweeping !== undefined) {
+      const { only: swept, done } = sweeping
+      await done
+      if (swept === undefined || swept === only) return
+    }
+    const done = sweepRetained(only).finally(() => {
       sweeping = undefined
     })
-    return sweeping
+    sweeping = { only, done }
+    await done
   })
-  async function sweepRetained(): Promise<void> {
+  async function sweepRetained(only: LiveChild | undefined): Promise<void> {
     // Any other unconfirmed child (a destroy that failed on the ordinary path) is retried by
     // `teardownRetriers`, not here.
-    const held = retainedHeld()
+    const held = retainedHeld().filter((child) => only === undefined || child === only)
     const released = await Promise.all(
       held.map(
         async (
@@ -204,7 +237,9 @@ export function bindChildTeardown<Out>(
               }
             }
             return { child, receipts }
-          } catch {
+          } catch (error) {
+            if (error instanceof NestedScopeNeverMountedError)
+              await nameUnreachedMachines(child, args.journal, error)
             // The executor answered with no receipt at all. Nothing can be named, so the node
             // stays unconfirmed rather than being receipted as released.
             return { child, receipts: [] }
@@ -256,11 +291,14 @@ export function bindChildTeardown<Out>(
     child.budgetViolation = child.retainedViolation
     const settledAt = child.settledAt
     // The record restates the driver's settlement, with one exception: a session the release read
-    // after the failure path could not. Only an available receipt replaces the earlier one.
+    // after the failure path could not, or could not read whole. Only an available receipt replaces
+    // a missing one, and only a whole one replaces an incomplete one.
     let settlement = child.resolved
-    if (settlement.harnessTranscript?.status !== 'available' && child.readTranscriptAtRelease) {
+    const earlier = settlement.harnessTranscript
+    const missing = earlier?.status !== 'available'
+    if ((missing || earlier.coverageComplete === false) && child.readTranscriptAtRelease) {
       const atRelease = await child.readTranscriptAtRelease()
-      if (atRelease.status === 'available')
+      if (atRelease.status === 'available' && (missing || atRelease.coverageComplete === true))
         settlement = { ...settlement, harnessTranscript: atRelease }
     }
     await args.journal.appendEvent(

@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import type { ChildQuestionInbox } from '../../mcp/tools/coordination-questions'
-import { composeRuntimeHooks, type RuntimeHooks } from '../../runtime-hooks'
+import type { DecideGate } from '../../mcp/tools/coordination-route-contracts'
+import { composeRuntimeHooks, notifyRuntimeHookEvent, type RuntimeHooks } from '../../runtime-hooks'
 import {
   persistHarnessTranscript,
   readHarnessTranscript,
@@ -220,6 +221,9 @@ function pendingCancellationRun(profile: SupervisorProfile, task: unknown, opts:
         ? {}
         : { reservationPolicy: options.reservationPolicy }),
       ...(options.workerSlots === undefined ? {} : { workerSlots: options.workerSlots }),
+      ...(options.environmentPlaces === undefined
+        ? {}
+        : { environmentPlaces: options.environmentPlaces }),
       ...(options.teardownConfirmMs === undefined
         ? {}
         : { teardownConfirmMs: options.teardownConfirmMs }),
@@ -260,9 +264,9 @@ async function startSupervisedRun(run: SupervisedRun) {
       )
     : undefined
   const runDir = options.runDir === undefined ? undefined : resolve(options.runDir)
-  const agent = rootSupervisorAgent(run, priorCoordination, runDir)
   const recorder = rootSpanRecorder(setup)
   const hooks = runHooks(options, recorder, run.workers)
+  const agent = rootSupervisorAgent(run, priorCoordination, runDir, hooks)
 
   const supervisor = createSupervisor<unknown, unknown>()
   if (runControl !== undefined) supervisor.attach(runControl)
@@ -331,6 +335,7 @@ function rootSupervisorAgent(
   run: SupervisedRun,
   priorCoordination: PriorCoordination | undefined,
   runDir: string | undefined,
+  hooks: RuntimeHooks | undefined,
 ): Agent<unknown, unknown> {
   const { setup, workers, runControl } = run
   const { options, canonicalProfile, registeredProfile, deliverable, log, runId, rootOwnerId } =
@@ -396,7 +401,9 @@ function rootSupervisorAgent(
     ...(options.wake !== undefined ? { wake: options.wake } : {}),
     ...(options.mapOnSettle ? { mapOnSettle: options.mapOnSettle } : {}),
     ...(options.routeFlow ? { routeFlow: options.routeFlow } : {}),
-    ...(options.decideGate ? { decideGate: options.decideGate } : {}),
+    ...(options.decideGate
+      ? { decideGate: observedGate(options.decideGate, hooks, setup.runId, setup.now) }
+      : {}),
     ...(options.continuityByProfile ? { continuityByProfile: options.continuityByProfile } : {}),
     ...supervisorTurnOptions(options),
     // The root alone pauses where it would stop: `driverRetry` reaches every manager, but nested
@@ -427,6 +434,43 @@ function rootSupervisorAgent(
   return run.testBrain === undefined
     ? supervisorAgent(canonicalProfile, agentDeps)
     : supervisorAgentWithTestBrain(canonicalProfile, { ...agentDeps, brain: run.testBrain })
+}
+
+/** A gate as `agent.decision` events: `before` when it is asked, `after` with the wait it took. What
+ *  was asked, who answered and the note stay in the run's own records, never in a hook or a span. */
+function observedGate(
+  decide: DecideGate,
+  hooks: RuntimeHooks | undefined,
+  runId: string,
+  now: () => number,
+): DecideGate {
+  return async (request, signal) => {
+    const startedAt = now()
+    const { gate, visit } = request
+    const event = (phase: 'before' | 'after', payload: object): void =>
+      notifyRuntimeHookEvent(hooks, {
+        id: `${runId}:gate:${gate}#${visit}:${phase}`,
+        runId,
+        target: 'agent.decision',
+        phase,
+        timestamp: now(),
+        payload: { gate, visit, ...payload },
+      })
+    event('before', request.default ? { default: request.default } : {})
+    const decision = await decide(request, signal)
+    // The run ended first: there is no decision to report.
+    if (decision === undefined) return undefined
+    event('after', {
+      startedAt,
+      endedAt: now(),
+      status: 'ok',
+      ...(decision.kind === 'choose'
+        ? { choice: decision.choice, defaulted: decision.defaulted === true }
+        : { stopped: true }),
+      replayed: decision.replayed === true,
+    })
+    return decision
+  }
 }
 
 /** Built ONLY when `otel` is configured AND an exporter resolves; the default path allocates nothing. */
@@ -542,6 +586,9 @@ function rootRunOptions(
       ? { retainRestorePoint: options.retainRestorePoint }
       : {}),
     ...(options.workerSlots !== undefined ? { workerSlots: options.workerSlots } : {}),
+    ...(options.environmentPlaces === undefined
+      ? {}
+      : { environmentPlaces: options.environmentPlaces }),
     ...(options.reservationPolicy ? { reservationPolicy: options.reservationPolicy } : {}),
     ...(options.deadlineCheckIn === undefined ? {} : { deadlineCheckIn: options.deadlineCheckIn }),
     ...(options.budgetStopHoldMs === undefined

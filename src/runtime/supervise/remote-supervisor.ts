@@ -4,6 +4,8 @@ import {
   type DownMessageDeliveryOutcome,
   downMessageRefusalReasons,
 } from '../../mcp/tools/coordination-messages'
+import type { OperatorOutcome, OperatorReceipt } from '../../mcp/tools/coordination-operations'
+import { recordValue } from '../../record-value'
 import { type RuntimeFailureCause, runtimeFailureCauseSchema } from '../failure-cause'
 import { connectHttpMcp, type HttpMcpServerSpec } from '../http-mcp-client'
 import type { StdioMcpConnection } from '../stdio-mcp-client'
@@ -19,6 +21,7 @@ const agentSchema = z
     status: z.string(),
     runtime: z.string(),
     failure: runtimeFailureCauseSchema.optional(),
+    revision: z.string().optional(),
   })
   .passthrough()
 const treeSchema = z.object({
@@ -56,6 +59,11 @@ export interface RemoteSupervisorAgent {
   readonly status: string
   readonly runtime: string
   readonly failure?: RuntimeFailureCause
+  /** Changes when an operator would decide differently: the worker's status, wait, failure or
+   * questions, or any steer, answer or cancel for it, by an operator or its manager, with or without
+   * an operation id. Absent from a Runtime without operations, and for a worker `operations` cannot
+   * reach: one that a nested manager leads, or that ended before Runtime restarted. */
+  readonly revision?: string
 }
 
 /** Current owned tree, including nested managers and resumed nodes. */
@@ -114,6 +122,38 @@ export type RemoteSupervisorSteerResult = z.infer<typeof steerSchema>
 /** @useDeclaredType */
 export type RemoteSupervisorCancelResult = z.infer<typeof cancelSchema>
 
+const receiptSchema = z.object({
+  operationId: z.string(),
+  kind: z.enum(['steer', 'cancel']),
+  workerId: z.string(),
+  state: z.enum(['applied', 'held', 'requested', 'refused', 'unknown']),
+  outcome: z.custom<OperatorOutcome>((value) => typeof value === 'string' && value.length <= 64),
+  machineMayRemain: z.literal(true).optional(),
+  at: z.number(),
+})
+
+/** One steer or cancel under an id its caller keeps. Repeat it unchanged after a lost answer. */
+export type RemoteSupervisorOperation = {
+  readonly operationId: string
+  readonly workerId: string
+  /** The `revision` the operator decided on; the operation is declined once it has changed. */
+  readonly ifRevision?: string
+} & (
+  | { readonly kind: 'steer'; readonly instruction: string; readonly interrupt?: boolean }
+  | { readonly kind: 'cancel'; readonly reason?: string }
+)
+
+/** Operations that survive a lost answer and the loss of the client that sent them. */
+export interface RemoteSupervisorOperations {
+  /** Applied at most once per `operationId`; a repeat returns its receipt. A cancel is answered
+   * `requested` until the worker's stop is confirmed: read `receipt` until its state changes, or
+   * the run ends. */
+  apply(operation: RemoteSupervisorOperation): Promise<OperatorReceipt>
+  /** The receipt of an earlier operation as it is now, or undefined when this Runtime never
+   * admitted it. */
+  receipt(operationId: string): Promise<OperatorReceipt | undefined>
+}
+
 /** A separate capability for the same manager's owned workers, without manager tool grants. */
 export interface RemoteSupervisorControl extends RemoteSupervisorReader {
   steer(
@@ -122,6 +162,9 @@ export interface RemoteSupervisorControl extends RemoteSupervisorReader {
     options?: { readonly interrupt?: boolean },
   ): Promise<RemoteSupervisorSteerResult>
   cancel(workerId: string, reason?: string): Promise<RemoteSupervisorCancelResult>
+  /** Absent when the connected Runtime predates it: `steer` and `cancel` are then never safe to
+   * repeat. */
+  readonly operations?: RemoteSupervisorOperations
 }
 
 async function callRemoteSupervisor(
@@ -167,6 +210,11 @@ export async function connectRemoteSupervisor(
   return supervisorReader(connection)
 }
 
+function acceptsArgument(inputSchema: unknown, name: string): boolean {
+  const properties = recordValue(recordValue(inputSchema)?.properties)
+  return properties !== undefined && Object.hasOwn(properties, name)
+}
+
 /** Connect with the dedicated /control capability, keeping credentials on the protected transport. */
 export async function connectRemoteSupervisorControl(
   access: CoordinationControlAccess,
@@ -183,8 +231,27 @@ export async function connectRemoteSupervisorControl(
     await connection.close()
     throw new ValidationError('remote supervisor control requires the exact operator tool set')
   }
+  const receipt = async (tool: string, args: Record<string, unknown>) =>
+    receiptSchema
+      .nullable()
+      .parse((await callRemoteSupervisor(connection, tool, args)).operation) ?? undefined
+  // An older server ignores an argument it does not know, so ask its schema before relying on one.
+  const operations: RemoteSupervisorOperations | undefined = connection.tools.every(
+    (tool) => tool.name === 'read_journal' || acceptsArgument(tool.inputSchema, 'operationId'),
+  )
+    ? {
+        async apply({ kind, ...args }) {
+          const applied = await receipt(kind === 'steer' ? 'steer_agent' : 'cancel_worker', args)
+          if (applied === undefined)
+            throw new ValidationError('remote supervisor returned no operation receipt')
+          return applied
+        },
+        receipt: (operationId) => receipt('observe_agent', { operationId }),
+      }
+    : undefined
   return {
     ...supervisorReader(connection),
+    ...(operations === undefined ? {} : { operations }),
     steer: async (workerId, instruction, options = {}) =>
       steerSchema.parse(
         await callRemoteSupervisor(connection, 'steer_agent', {

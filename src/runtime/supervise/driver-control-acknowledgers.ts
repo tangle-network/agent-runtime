@@ -31,6 +31,7 @@ import {
   writeWorkerCancellation,
   writeWorkerSteerAcknowledgement,
 } from './run-layout'
+import { cancelOutcome, scopeNodeReaders } from './scope-observation'
 import type { Scope } from './types'
 
 const SPAWN_JOURNAL_FILE = 'spawn-journal.jsonl'
@@ -161,6 +162,8 @@ interface SteerAcknowledgerDeps {
   readonly deliverRoot?: (message: RootSteer) => boolean
   /** The stop-pause holding the root, read when a root steer waits for a turn. */
   readonly rootPause?: () => WorkerSteerAcknowledgement['pausedOn']
+  /** Why the root's running execution has not taken a root steer that waits for a turn. */
+  readonly rootRefusal?: (messageId: string) => string | undefined
   readonly dir: string
   readonly coord: {
     steerWorker(
@@ -199,7 +202,7 @@ function samePendingRootSteer(deps: SteerAcknowledgerDeps, message: LeadMessage)
     claim.worker === request.worker &&
     claim.requestDigest === request.requestDigest &&
     claim.requestedAt === request.at &&
-    claim.detail === QUEUED_ROOT_DETAIL + rootPauseDetail(claim.pausedOn)
+    claim.detail.startsWith(QUEUED_ROOT_DETAIL)
   )
 }
 
@@ -212,7 +215,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
 } {
   const iso = () => new Date(deps.now()).toISOString()
   const awaiting = new Map<string, WorkerSteerRequest>()
-  // The stop each queued root steer's acknowledgement last named: a new pause is written once,
+  // The stop and refusal each queued root steer's acknowledgement last named: each is written once,
   // never again as a live child's spend moves `tokensLeft`.
   const named = new Map<string, string>()
   // The exclusive claim has one owner. Serialize its provisional writes with its final receipt.
@@ -227,7 +230,8 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
     // A receipt answered while an earlier write was awaited has already written the outcome.
     if (!awaiting.has(request.operationId)) return
     const { pausedOn, why } = paused()
-    const key = pausedOn?.stop ?? ''
+    const refusal = deps.rootRefusal?.(request.operationId)
+    const key = JSON.stringify([pausedOn?.stop, refusal])
     if (named.get(request.operationId) === key) return
     named.set(request.operationId, key)
     const write = (provisional.get(request.operationId) ?? Promise.resolve()).then(() =>
@@ -235,7 +239,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
         ...base(request),
         effect: 'unknown',
         observedAt: iso(),
-        detail: QUEUED_ROOT_DETAIL + why,
+        detail: `${QUEUED_ROOT_DETAIL}${why}${refusal === undefined ? '' : `; the running turn could not take it: ${refusal}`}`,
         ...(pausedOn === undefined ? {} : { pausedOn }),
       }),
     )
@@ -540,6 +544,8 @@ function steerAcknowledgementDetail(outcome: Pick<DownMessageEvent, 'outcome'>):
       return 'the exact worker is live but its inbox is not open at this moment; try again shortly, and read the worker first'
     case 'scope-stopped':
       return 'the owning manager stopped before delivery'
+    case 'revision-changed':
+      return 'the exact worker changed after it was observed, so the steer was not sent'
     case 'runtime-error':
       return 'delivery outcome is unknown after a runtime error'
   }
@@ -623,6 +629,17 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
         (n.id === request.worker || n.label === request.worker) && isTerminalNodeStatus(n.status),
     )
     const goneId = settledNode?.id ?? deps.coord.settled().find((w) => w.id === request.worker)?.id
+    const gone = goneId === undefined ? undefined : scopeNodeReaders.get(deps.scope)?.ended(goneId)
+    if (goneId !== undefined && gone?.status === 'cancelled' && !gone.stopped) {
+      write({
+        ...base,
+        effect: 'cancel_requested',
+        workerId: goneId,
+        detail: `worker '${goneId}' was told to stop before; termination not yet proven`,
+        terminated: [],
+      })
+      return
+    }
     if (goneId !== undefined) {
       write({
         ...base,
@@ -650,7 +667,10 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
     if (workerId === undefined) return
     const terminal = deliveredTerminal(workerId)
     if (terminal === undefined) return
-    if (terminal === 'down') {
+    const outcome = cancelOutcome(scopeNodeReaders.get(deps.scope)?.ended(workerId))
+    // Runtime stopped waiting for the worker, but nothing has confirmed yet that it stopped.
+    if (outcome === 'stopping') return
+    if (terminal === 'down' && outcome !== 'not-live') {
       write({
         ...record,
         effect: 'cancelled',
@@ -666,7 +686,7 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
       effect: 'not_live',
       observedAt: iso(),
       terminated: [],
-      detail: `worker '${workerId}' settled done despite the abort request; nothing was terminated`,
+      detail: `worker '${workerId}' ended by itself (${terminal}) despite the abort request; nothing was terminated`,
     })
   }
 
@@ -701,6 +721,9 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
       else {
         tracked.set(record.operationId, record)
         watch(record)
+        // An earlier process told this worker to stop. If it was recovered, it is told again.
+        if (record.effect === 'cancel_requested' && record.workerId !== undefined)
+          scopeNodeReaders.get(deps.scope)?.abort(record.workerId, record.reason)
       }
     }
   }

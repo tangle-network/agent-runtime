@@ -329,7 +329,27 @@ function peerAuditRegistry(
       : undefined
 }
 
+/** Only a provider answers whether an environment is gone, so only its environments can be bounded. */
+function assertEnvironmentPlaces(options: SuperviseOptions): void {
+  if (options.environmentPlaces === undefined) return
+  const { backend, driverBackend } = options
+  const ownsWorkers = options.makeWorkerAgent !== undefined || options.makeLeafAgent !== undefined
+  if (backend?.backend !== 'provider' && !(backend === undefined && ownsWorkers))
+    throw new ValidationError(
+      `supervise: environmentPlaces bounds the environments of a 'provider' backend; the worker backend is ${backend === undefined ? 'not set' : `'${backend.backend}'`}`,
+    )
+  if (backend?.backend === 'provider' && backend.shared !== undefined)
+    throw new ValidationError(
+      'supervise: environmentPlaces cannot be combined with shared boxes, whose workers open no environment of their own',
+    )
+  if (driverBackend?.backend === 'sandbox')
+    throw new ValidationError(
+      "supervise: environmentPlaces cannot count the environments of a 'sandbox' driverBackend; use a 'provider' backend",
+    )
+}
+
 function assertWorkerSeams(options: SuperviseOptions): void {
+  assertEnvironmentPlaces(options)
   if (options.makeWorkerAgent && options.authorizeSpawn) {
     throw new ValidationError(
       'supervise: authorizeSpawn cannot be combined with caller-owned makeWorkerAgent; use makeLeafAgent to override leaf execution inside the authorized path, or use backend-derived workers',

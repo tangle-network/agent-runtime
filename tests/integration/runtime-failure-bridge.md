@@ -4,17 +4,21 @@
 
 The four subscription cases use a separate wrapper around the actual installed Claude binary. The wrapper delegates only a lone `--version` or read-only settings selectors followed by `auth status --json`; every other argument list records an attempt and exits before inference. A disposable HOME and public test settings exercise the genuine producer's signed-out, selected API-key and unverified bearer admission. The public `Config.subscriptionsOnly` setting is enabled by `BRIDGE_SUBSCRIPTIONS_ONLY=1`. Native status is never fabricated. This proves refusal before inference, not account validity, a subscription model turn, or native PATH portability inside a jail.
 
-The qualifier targets Bridge merge `dd33f4a283cd830f9b7c7bca936ad43316e46787` (cli-bridge #349, package `cli-bridge` 0.3.0, tree `e107f55b9c12d3dbe6b26caa5b55200ca77c8710`), whose public source [archive](https://github.com/drewstone/cli-bridge/archive/dd33f4a283cd830f9b7c7bca936ad43316e46787.tar.gz) has SHA-256 `e71582c25fd6d39023aef5ee28c339adcc2d504a88f1004c12313e542a47bb2c` and 854839 bytes (pnpm integrity `sha512-50TL9zDr9yLAXgBay8sCR/v9PKzowbkQe8LxYAbmbWg26KCse0tBegQiseVOhZOLokXcxLqqJ7DAl5+T12g3/A==`). It is the first merge that refuses a plain-string coordination header in its jail, which `bridge-jail-coordination.test.ts` exercises on Linux bwrap: a supervised `claude-code` root whose native fixture calls `submit_result` through the jail relay, with the host registering Runtime's coordination listener through `coordination.publicUrl`. The qualifier verifies these archive bytes, installs that archive as a production package outside the Runtime lockfile, and pairs its public entry with the Runtime source SHA. The older `30861a2947beb93b03a11ebff3941f7d585808c7` artifact predates the provider native capture cases and does not qualify them. A passing producer gate alone supplies no Runtime consumer proof.
-
-Supply `RUNTIME_BRIDGE_PACKAGE_ENTRY` as the installed package's public `index.mjs` entry URL and `RUNTIME_BRIDGE_NATIVE_CLAUDE_BIN` as the qualified actual native executable. The paired admission command fails explicitly if either is missing:
+Run it with one command on a linux x64 host:
 
 ```sh
-RUNTIME_BRIDGE_PACKAGE_ENTRY="${RUNTIME_BRIDGE_PACKAGE_ENTRY:?Supply the qualified installed public Bridge entry URL}" \
-RUNTIME_BRIDGE_NATIVE_CLAUDE_BIN="${RUNTIME_BRIDGE_NATIVE_CLAUDE_BIN:?Supply the qualified actual Claude executable}" \
-pnpm exec vitest run tests/integration/runtime-failure-bridge.test.ts
+pnpm run verify:runtime-bridge
 ```
 
-Run through the maintained gate on the admitted native host. The default suite without the package-entry variable explicitly skips this paired proof; it is distinct from the mandatory qualifying command. Every case in the file must pass with none skipped. The original five retain child native model/auth codes, unchanged `all-children-down` lifecycle, actual journal/replay/observer equality, protected HTTP reads, caller cancellation with confirmed process disappearance, and worker-payload non-authority. Legacy journal reasons remain unknown rather than decoding native prose.
+[`scripts/verify-runtime-bridge.mjs`](../../scripts/verify-runtime-bridge.mjs) owns the two pins. It installs the Bridge at a commit from the Bridge's own frozen lockfile and Claude Code at an npm integrity, runs this file with a scratch `HOME` and an environment that carries no login or key, fails unless every case passed and none was skipped, and deletes what it made. A passing run qualifies those pins with this checkout. It is not the repository gate, a release check, or proof that a deployed Bridge has the change.
+
+`pnpm run verify:runtime-bridge --final-json` installs only the Bridge and runs only the final-JSON case below. It starts no agent program and no container, so any linux x64 gate host may run it; run it when either copy of the rule changes, because the default suite cannot see the two drift apart.
+
+The default suite has neither pin, so it skips the paired cases. To run them, or `bridge-jail-coordination.test.ts` on Linux bwrap, against another installed Bridge, set `RUNTIME_BRIDGE_PACKAGE_ENTRY` to its public `index.mjs` URL and `RUNTIME_BRIDGE_NATIVE_CLAUDE_BIN` to a Claude executable.
+
+One case holds the two final-JSON decoders together. The Bridge settles its own path and Runtime settles the provider path, each with its own copy of the rule in [`final-json.ts`](../../src/runtime/environment-provider/final-json.ts); the same native messages go through both, and any difference fails. One difference is the contract, not the rule: the Bridge accepts only an object, because `response_format: json_object` names one, while the provider path also accepts an array or a scalar.
+
+The original five retain child native model/auth codes, unchanged `all-children-down` lifecycle, actual journal/replay/observer equality, protected HTTP reads, caller cancellation with confirmed process disappearance, and worker-payload non-authority. Legacy journal reasons remain unknown rather than decoding native prose.
 
 The served-model cases retain actual protocol-child observations through the public Bridge HTTP API, Runtime provider execution and file-backed spawn journals. Two-child controls cold-load that journal: equivalent numeric date spellings remain one identity, while a dated snapshot and an opaque token with the same date text remain distinct. Each child must independently settle with known evidence, so a reducer that incorrectly collapses the two identities cannot pass through an earlier unknown-child refusal. These disposable protocol calls exercise identity transport and reduction, not an external model provider.
 

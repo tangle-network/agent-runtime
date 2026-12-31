@@ -202,6 +202,59 @@ export function summarizeTeam(children: Iterable<LiveChild>): SubtreeSummary | u
   })
 }
 
+/** A settled child. Runtime can stop waiting for a worker before anything confirms it stopped. */
+export interface EndedChild {
+  readonly status: NodeSnapshot['status']
+  /** Its work is confirmed to have ended. */
+  readonly stopped: boolean
+  /** Its machine is confirmed to be released as well. */
+  readonly released: boolean
+}
+
+/** What this process knows of a child's end. */
+export function endedChild(child: LiveChild): EndedChild | undefined {
+  if (!isTerminalNodeStatus(child.status)) return undefined
+  // A nested manager can acknowledge a teardown while its own environment is still retained.
+  const released =
+    (child.retainedExecution ?? 'released') === 'released' &&
+    (child.cleanupConfirmed || child.teardownAcknowledged === true)
+  return {
+    status: child.status,
+    stopped: released || child.readStopped?.() === true,
+    released,
+  }
+}
+
+/** What the journal proves about the end of a child that an earlier process ran. */
+export function recordedEnd(
+  resumeFrom: ScopeArgs['resumeFrom'],
+  id: NodeId,
+): EndedChild | undefined {
+  const node = resumeFrom?.view.nodes.find((candidate) => candidate.id === id)
+  if (node === undefined || !isTerminalNodeStatus(node.status)) return undefined
+  const last = resumeFrom?.events
+    ?.filter(
+      (event) =>
+        event.id === id &&
+        (event.kind === 'teardown-confirmed' ||
+          event.kind === 'admission-granted' ||
+          event.kind === 'execution-admitted'),
+    )
+    .at(-1)
+  const released = node.retainedExecution === 'released' || last?.kind === 'teardown-confirmed'
+  return { status: node.status, stopped: released, released }
+}
+
+/** How a requested cancel ended. `stopping`: nothing has confirmed yet that the worker stopped. */
+export function cancelOutcome(
+  ended: EndedChild | undefined,
+): 'stopping' | 'cancelled' | 'not-live' | undefined {
+  if (ended === undefined) return undefined
+  if (ended.status === 'done') return 'not-live'
+  if (!ended.stopped) return 'stopping'
+  return ended.status === 'cancelled' ? 'cancelled' : 'not-live'
+}
+
 /** Runtime already owns an index of children. A lookup must return the same snapshot as
  * the public tree view without materializing the manager's entire history for each settle. */
 export const scopeNodeReaders = new WeakMap<
@@ -209,6 +262,11 @@ export const scopeNodeReaders = new WeakMap<
   {
     readonly root: NodeId
     readonly read: (id: NodeId) => NodeSnapshot | undefined
+    /** Abort one live child by its exact id, also one this process recovered and never spawned.
+     *  False: this process runs no such child. */
+    readonly abort: (id: NodeId, reason?: string) => boolean
+    /** What is known of a child that settled, here or in an earlier process. */
+    readonly ended: (id: NodeId) => EndedChild | undefined
     readonly childCount: number
     readonly counts: { readonly live: number; readonly queued: number }
     readonly freeSlots: number | null
@@ -229,6 +287,7 @@ export function nodeSnapshot(root: NodeId, c: LiveChild): NodeSnapshot {
           ...(c.admission.deadlineAtMs === undefined
             ? {}
             : { deadlineAt: c.admission.deadlineAtMs }),
+          ...(c.admission.stopAtMs === undefined ? {} : { stopAt: c.admission.stopAtMs }),
         }
       : {}),
     ...(c.machineWait && isLiveNodeStatus(c.status)

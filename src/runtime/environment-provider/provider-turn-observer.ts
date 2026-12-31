@@ -8,6 +8,8 @@ import type { AgentEnvironmentEvent } from '@tangle-network/agent-interface/envi
 import type { SandboxEvent } from '@tangle-network/sandbox'
 import { claudeAssistantUsageFrame, modelsCalled } from '../harness-usage'
 import { observedModelMatchesDeclared, reportedServedModel } from '../model-identity'
+import { stopRetainedNativeExecution } from '../retained-native-stop'
+import { limitTimeoutSignal, runtimeLimitMs } from '../runtime-limits'
 import {
   sameModelId,
   sandboxEventProviderModels,
@@ -20,6 +22,7 @@ import {
   recordRuntimeOwnedProviderModel,
 } from '../supervise/materialization'
 import { concreteProfileModel } from '../supervise/model-policy'
+import type { AcceptedModelChange } from '../supervise/retained-executor'
 import { withToolBinaryStored } from '../supervise/stored-binary-text'
 import { decodeBoxPart } from '../supervise/trace-source'
 import type { UsageEvent } from '../supervise/types'
@@ -32,13 +35,15 @@ import {
   textFromEnvironmentEvent,
 } from './provider-event-projection'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
-import type { RetainedAwaitingResult } from './provider-retained-observation'
+import { ProviderModelSilence } from './provider-model-silence'
+import type { RetainedAwaitingResult, RetainedObservation } from './provider-retained-observation'
 import type { ProviderUsageAccount } from './provider-usage-account'
 
 /** Reads one turn's provider events into archive, text, failures, trace steps, progress and usage. */
 export class ProviderTurnObserver {
   readonly archive: ReturnType<typeof createTurnEventArchive>
   readonly failures = createProviderFailureLedger()
+  readonly silence: ProviderModelSilence
   text = ''
   terminal = false
   private readonly seenTraceCalls = new Set<string>()
@@ -49,12 +54,39 @@ export class ProviderTurnObserver {
   constructor(
     private readonly args: StreamProviderExecutorArgs,
     private readonly usage: ProviderUsageAccount,
-    private readonly retained: boolean,
+    private readonly retained: RetainedObservation | undefined,
     turnModel: string | undefined,
   ) {
+    // Read the limit here, in the run's own scope.
+    this.silence = new ProviderModelSilence(
+      retained &&
+        (async () => {
+          const stop = await stopRetainedNativeExecution({
+            now: args.retention?.now,
+            provider: args.provider,
+            controlRef: retained.handle.controlRef,
+            handle: retained.handle,
+            signal: AbortSignal.any([
+              args.signal,
+              limitTimeoutSignal(runtimeLimitMs('native-stop-seconds')),
+            ]),
+          })
+          if (stop.effect === 'not_live') retained.readResultAgain()
+          return stop
+        }),
+      args.scope.state.toolCallReports,
+    )
     this.archive = createTurnEventArchive(args.retention?.openList)
     this.launchModel = turnModel ?? concreteProfileModel(args.profile)
     this.declaredModel = this.launchModel
+    // A reattached stream resumes after its recorded position and does not repeat these.
+    for (const change of args.retention?.modelChanges ?? []) this.selectModel(change)
+  }
+
+  private selectModel({ request, acknowledgement }: AcceptedModelChange): void {
+    const { model } = request.modelChange
+    this.acceptedChanges.set(request.operationId, { model, digest: acknowledgement.requestDigest })
+    this.usage.selectModel(model)
   }
 
   private acceptModelChange(event: AgentEnvironmentEvent): void {
@@ -80,11 +112,9 @@ export class ProviderTurnObserver {
         throw new Error('provider reused a model change operation for another request')
       return
     }
-    this.acceptedChanges.set(request.operationId, {
-      model: request.modelChange.model,
-      digest: ack.requestDigest,
-    })
-    this.usage.selectModel(request.modelChange.model)
+    const change = { request, acknowledgement: ack }
+    this.selectModel(change)
+    this.args.retention?.modelChanges?.push(change)
   }
 
   // A response for an already running call can follow a newer selection. Group observed
@@ -152,7 +182,7 @@ export class ProviderTurnObserver {
   ): AsyncGenerator<UsageEvent> {
     const toolParts = createSandboxToolPartState()
     const storeBinaryText = this.args.retention?.storeBinaryText
-    for await (const arrived of events) {
+    for await (const arrived of this.silence.watch(events)) {
       if ('awaitingResultSince' in arrived) {
         const since = arrived.awaitingResultSince
         yield { kind: 'progress', progress: { kind: 'awaiting-result', since } }
@@ -175,9 +205,9 @@ export class ProviderTurnObserver {
       this.failures.observe(event, sandboxEvent)
       // One projection for every sandbox-shaped stream: the provider event is adapted to the
       // sandbox wire the mappers already read, so live output needs no provider-specific parser.
-      for (const progress of sandboxProgressEvents(sandboxEvent, toolParts)) {
-        yield { kind: 'progress', progress }
-      }
+      const reported = sandboxProgressEvents(sandboxEvent, toolParts)
+      this.silence.observe(reported)
+      for (const progress of reported) yield { kind: 'progress', progress }
       const metered = sandboxFramesFromEnvironmentEvent(event, sandboxEvent).flatMap((frame) => [
         ...this.usage.observe(frame, this.observeModelBoundary),
       ])
@@ -190,7 +220,7 @@ export class ProviderTurnObserver {
       }
       const { eventStreamComplete, usdKnown } = event.data
       if (
-        this.retained &&
+        this.retained !== undefined &&
         event.type === 'result' &&
         eventStreamComplete === false &&
         usdKnown === false

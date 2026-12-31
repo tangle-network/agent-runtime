@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { type AgentProfile, agentProfileSchema } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
+import { NATIVE_STOP_UNCONFIRMED } from '../environment-close-answer'
 import { agentHarness } from '../harness-role'
 import { linkAbort } from './abortable'
 import {
@@ -24,8 +25,10 @@ import { bridgeTranscript } from './bridge-transcript'
 import {
   type ActiveBridgeRun,
   BRIDGE_CANCEL_LONG_POLL_MS,
+  type BridgeRunEnding,
   type BridgeRunStateRead,
   bridgeRunStateGet,
+  bridgeRunStopped,
   cancelBridgeRunToTerminal,
 } from './bridge-transport'
 import {
@@ -313,7 +316,7 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
     async cancel(request): Promise<ExecutorCancellation> {
       // The bridge OWNS a cancel operation and reports terminal state, so this arm can answer with
       // provider evidence instead of a local abort.
-      const live = [...activeRuns.values()].filter((run) => !run.terminal)
+      const live = [...activeRuns.values()].filter((run) => !bridgeRunStopped(run))
       const observedAt = () => new Date().toISOString()
       if (live.length === 0) {
         return {
@@ -326,39 +329,43 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
       }
       controller.abort('executor cancelled')
       const grace = request.signal === undefined ? 'infinity' : BRIDGE_CANCEL_LONG_POLL_MS
-      const terminal = await Promise.all(
+      const endings = await Promise.all(
         live.map((run) => cancelBridgeRunToTerminal(seam, run, grace, request.signal)),
       )
       const evidence = {
         operationId: request.operationId,
-        runs: live.map((run, index) => ({ id: run.id, terminal: terminal[index] === true })),
+        runs: live.map((run, index) => ({ id: run.id, ending: endings[index] })),
       }
-      if (terminal.every(Boolean)) {
+      const unproven = describeUnprovenStops(live, endings)
+      if (unproven === undefined) {
         return {
           status: 'accepted',
           effect: 'cancelled',
           observedAt: observedAt(),
-          detail: 'the bridge reported every run terminal after the cancel operation',
+          detail: 'the bridge proved every run stopped after the cancel operation',
           evidence,
         }
       }
       return {
         status: 'unknown',
-        effect: 'cancel_requested',
+        // A closed run has no cancellation left in progress; what became of its agent is not known.
+        effect: endings.includes('live') ? 'cancel_requested' : 'unknown',
         observedAt: observedAt(),
-        detail:
-          'the bridge accepted the cancel operation but a run had not reached terminal state within the deadline',
+        detail: unproven,
         evidence,
       }
     },
-    async teardown(grace): Promise<{ destroyed: boolean }> {
+    async teardown(grace) {
       controller.abort()
-      const remaining = [...activeRuns.values()].filter((run) => !run.terminal)
-      if (remaining.length === 0) return { destroyed: true }
-      const terminal = await Promise.all(
+      const remaining = [...activeRuns.values()].filter((run) => !bridgeRunStopped(run))
+      const endings = await Promise.all(
         remaining.map((run) => cancelBridgeRunToTerminal(seam, run, grace)),
       )
-      return { destroyed: terminal.every(Boolean) }
+      const detail = describeUnprovenStops(remaining, endings)
+      if (detail === undefined) return { destroyed: true }
+      return endings.includes('live')
+        ? { destroyed: false, detail }
+        : { destroyed: false, detail, permanent: true, stopUnproven: true }
     },
     resultArtifact() {
       if (!artifact) {
@@ -368,6 +375,20 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
     },
   }
   return attestRuntimeOwnedPendingExecutor(executor, 'cli', plannedDeclaration, plannedBinding)
+}
+
+/** Why these runs are not proven stopped, or undefined when every one is. */
+function describeUnprovenStops(
+  runs: readonly ActiveBridgeRun[],
+  endings: readonly BridgeRunEnding[],
+): string | undefined {
+  const reasons = runs.flatMap((run, index) => {
+    if (endings[index] === 'stopped') return []
+    return endings[index] === 'unknown'
+      ? [`the Bridge closed run ${run.id} without proof that its agent stopped`]
+      : [`the Bridge had not ended run ${run.id} when Runtime stopped waiting`]
+  })
+  return reasons.length === 0 ? undefined : `${reasons.join('; ')}; ${NATIVE_STOP_UNCONFIRMED}`
 }
 
 /** Everything `bridgeExecutor.progress()` answers from. Every field is written by the turn loop as

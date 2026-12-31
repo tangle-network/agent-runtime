@@ -19,6 +19,7 @@ import type { ProviderLeafOut } from './provider-executor-admission'
 import { isFormatCorrection } from './provider-format-correction'
 import {
   captureProviderHarnessTranscript,
+  holdsUnsavedWholeTranscript,
   persistProviderHarnessTranscript,
 } from './provider-harness-transcript'
 import type { ProviderInvocationEnd, StreamProviderExecutorArgs } from './provider-invocation'
@@ -32,6 +33,17 @@ const futureInstant = (value: unknown): value is string =>
   typeof value === 'string' &&
   /(?:Z|[+-]\d\d:?\d\d)$/iu.test(value) &&
   Date.parse(value) > Date.now()
+
+/** A turn whose model went silent, in the terms of a lost connection: the same session goes on. */
+const silentOutcome = (
+  error: string,
+): NonNullable<ReturnType<ProviderTurnObserver['failures']['finish']>> => ({
+  success: false,
+  status: 'failed',
+  error,
+  errorCode: 'TRANSPORT_LOST',
+  failure: { kind: 'infra', code: 'TRANSPORT_LOST' },
+})
 
 /** What the settled turn left behind and what the teardown must still decide about. */
 export class ProviderTurnSettlement {
@@ -91,13 +103,23 @@ export class ProviderTurnSettlement {
     const { args, usage } = this
     const file = args.scope.state.fileOutput
     await file?.settled()
-    const outcome = this.observer.failures.finish()
+    const native = this.observer.failures.finish()
+    // Work that finished while the stop was on its way stands, and so does a failure with a cause.
+    const cut =
+      native?.failure === undefined && !this.observer.failures.succeeded()
+        ? await this.observer.silence.settled()
+        : undefined
+    const outcome = cut === undefined ? native : silentOutcome(cut)
     yield* usage.settleTurn({
       failed: outcome?.status === 'failed' || this.observer.failures.answerCut(),
       capacityRefused: outcome?.failure?.kind === 'capacity',
     })
     yield* usage.settleUnpricedWork()
-    if ((args.options.requireTerminalEvent ?? true) && !this.observer.terminal) {
+    if (
+      (args.options.requireTerminalEvent ?? true) &&
+      !this.observer.terminal &&
+      cut === undefined
+    ) {
       throw new ValidationError(
         `providerAsExecutor(${args.provider.name}): stream ended without a terminal result/done/status event`,
       )
@@ -195,6 +217,7 @@ export class ProviderTurnSettlement {
           cause: errorText(nativeFailure.error ?? ''),
           ...(failure ? { failure } : {}),
           ...(resetAt === undefined ? {} : { resetAt }),
+          ...(cut === undefined ? {} : { silent: { worked: this.observer.silence.worked } }),
         }
     }
     const controls = args.scope.state.retained?.capabilities.retainedControl
@@ -274,7 +297,9 @@ export class ProviderTurnSettlement {
         : error
     this.failed = true
     await this.stopEndedHarness()
-    await this.readLiveTranscript()
+    // This turn's own whole copy, read before its commit, is saved again below.
+    if (!(this.commitStarted && holdsUnsavedWholeTranscript(args.scope)))
+      await this.readLiveTranscript()
     if (this.retained) {
       try {
         await persistProviderHarnessTranscript(

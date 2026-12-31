@@ -29,11 +29,13 @@ const projectEvent = (ev: CoordinationEvent): Record<string, unknown> => {
     }
   }
   if (ev.type === 'question') return { type: 'question', question: ev.question }
+  if (ev.type === 'question-decision') return { ...ev }
   if (ev.type === 'finding') return { type: 'finding', ...ev.finding }
   if (ev.type === 'submission') return { type: 'submission', result: ev.result }
   if (ev.type === 'answer') return { type: 'answer', ...ev.down, questionId: ev.questionId }
   if (ev.type === 'instruction') return { type: 'instruction', ...ev.instruction }
   if (ev.type === 'delivery-attempt') return { type: 'delivery-attempt', ...ev.attempt }
+  if (ev.type === 'operation') return { type: 'operation', ...ev.operation }
   // Peer mail is sideways and record-only, so the driver never pulls it either. Projected
   // explicitly rather than through the `down` fallback below: a member with no `down` property
   // spread through that fallback would yield a bare `{ type }` and drop the whole payload.

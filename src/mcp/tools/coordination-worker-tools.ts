@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { agentProfileSchema } from '@tangle-network/agent-interface'
 import { inheritedExecutionFields } from '../../runtime/supervise/inherited-execution'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
@@ -20,8 +21,9 @@ import {
 } from './coordination-profile-schema'
 import type { createSpawnAdmission } from './coordination-spawn-admission'
 import { idArg } from './coordination-worker-argument'
+import type { WorkerActions } from './coordination-worker-actions'
 import type { createWorkerObservation } from './coordination-worker-observation'
-import { admissionWaitReport } from './coordination-worker-observation'
+import { admissionWaitReport, environmentWaitReport } from './coordination-worker-observation'
 import {
   type ResolveSpawnResourcePathsResult,
   resolveSpawnResourcePaths,
@@ -34,6 +36,7 @@ type WorkerToolsCtx = {
   readonly opts: CoordinationToolsOptions
   readonly profileTable: CoordinationToolsOptions['profiles']
   readonly spawn: ReturnType<typeof createSpawnAdmission>
+  readonly actions: WorkerActions
   readonly workers: ReturnType<typeof createWorkerObservation>
   readonly descendantOutRefs: ReadonlySet<string>
   readonly redactJournalEvent: (value: unknown) => unknown
@@ -57,7 +60,7 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'reserves only the channels capped by the pool. workerSlots sets concurrency. A funded ' +
       'worker waits with `status: "queued"` when every slot is busy and starts when one frees. ' +
       'A worker held at admission carries `gate` (`slot`, `budget` or `seat`) and, for a model ' +
-      "seat, the `resumeAt` that seat reopens; when that falls after the worker's own deadline the " +
+      'seat, the `resumeAt` that seat reopens; when that falls after `stopAt`, its last time, the ' +
       'result says `willRunInThisRun: false`, so cancel_worker it or do the work yourself. ' +
       'A new worker whose budget cannot fit is refused immediately. Wait for settlements or ' +
       'request a smaller allocation before trying again. End your turn to be woken with results. ' +
@@ -71,7 +74,8 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'key when the executor provably died with the process (an inline worker — the same ' +
       '`resumed: "retried"`, naming the interruption). A key with no terminal receipt whose ' +
       'execution may still exist elsewhere (sandbox, CLI bridge, router) is refused ' +
-      '(`error: "in-doubt"`) until its exact prior execution is recovered; the first spawn of a ' +
+      '(`error: "in-doubt"`) until its exact prior execution is recovered, and the refusal says ' +
+      'what to do when nobody can recover it; the first spawn of a ' +
       'recovered key returns that worker (`resumed: "recovered"`), any other spawn of a key still ' +
       'running is refused (`error: "duplicate-key"`). ' +
       'Returns `freeSlots`: how many MORE workers start at once (`null` = no slot bound), and ' +
@@ -360,11 +364,12 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       '`progress.team` counts the agents below it (working, queued, done, down) and its idle ' +
       'clock reads the newest activity anywhere in that team, so a lead whose workers are busy ' +
       'is not stalled. A queued worker says WHY it waits: `gate` (`slot`, `budget` or `seat`) and, ' +
-      "for a model seat, `resumeAt`. When `resumeAt` falls after the worker's own deadline it " +
+      'for a model seat, `resumeAt`. When `resumeAt` falls after `stopAt`, its last time, it ' +
       'reports `willRunInThisRun: false` — it will not act in this run, so cancel_worker it or do ' +
       'the work yourself. A worker with `waitingForMachine` has no machine and does no work until it gets one: ' +
       'it says since when, how often the provider refused one, why, and when it asks again. You may ' +
       'keep waiting, cancel_worker it, spawn one with smaller `resources`, or do the work yourself. ' +
+      '`environmentWait` says why environment places do not come free for the workers that wait for one. ' +
       'A completed worker reports its terminal status and output before your next wake. ' +
       '`settlementPending` means its event has not yet been delivered. The output is ' +
       'what the worker submitted, often a plain string, else its provider ' +
@@ -530,6 +535,7 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
   const pending = node.settlementPending
   return {
     ...workers.projectNodeEvidence(node),
+    ...(isLiveNodeStatus(node.status) ? environmentWaitReport(opts.scope) : {}),
     events:
       args.events === false && eventCursor === undefined
         ? { status: 'omitted' }
@@ -612,7 +618,7 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
   }
 }
 
-function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDescriptor {
+function cancelWorkerTool({ opts, spawn, actions, workers }: WorkerToolsCtx): McpToolDescriptor {
   return {
     name: 'cancel_worker',
     description:
@@ -638,39 +644,45 @@ function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDesc
     handler: async (raw) => {
       const a = obj(raw)
       const workerId = str(a.workerId, 'workerId')
-      const why = a.reason === undefined ? 'cancelled by its manager' : str(a.reason, 'reason')
-      // Exact ids only: a label or profile name could name a sibling the manager did not mean.
-      const { nodes, root } = opts.scope.view
-      const worker = nodes.find((node) => node.id === workerId)
-      const cancelled =
-        worker && isLiveNodeStatus(worker.status) ? spawn.abortWorker(workerId, why) : undefined
-      if (
-        cancelled === undefined &&
-        worker?.parent === root &&
-        (await opts.scope.releaseHeld?.(workerId, 'cancel-worker')) === true
-      ) {
-        return {
-          released: true,
-          workerId,
-          live: workers.liveWorkerCount(),
-          queued: workers.queuedWorkerCount(),
-        }
-      }
-      if (cancelled === undefined) {
+      const reason = a.reason === undefined ? undefined : str(a.reason, 'reason')
+      const ended = await cancelWorker({ opts, spawn, actions }, workerId, reason)
+      const counts = { live: workers.liveWorkerCount(), queued: workers.queuedWorkerCount() }
+      if (ended === undefined) {
         return {
           error: 'not-live' as const,
           reason: `'${workerId}' is not a live worker you spawned; only your own running or queued workers can be cancelled`,
-          live: workers.liveWorkerCount(),
-          queued: workers.queuedWorkerCount(),
+          ...counts,
         }
       }
-      return {
-        cancelled: true,
-        workerId: cancelled.id,
-        label: cancelled.label,
-        live: workers.liveWorkerCount(),
-        queued: workers.queuedWorkerCount(),
-      }
+      if ('released' in ended) return { released: true, workerId, ...counts }
+      return { cancelled: true, workerId: ended.id, label: ended.label, ...counts }
     },
   }
+}
+
+/** What ended: a live worker, a settled one that still held its session, or nothing. */
+export type CancelledWorker =
+  | { readonly id: string; readonly label: string }
+  | { readonly released: true }
+  | undefined
+
+/** End one of this manager's workers. `current` is read in the same step as the abort. */
+export async function cancelWorker(
+  { opts, spawn, actions }: Pick<WorkerToolsCtx, 'opts' | 'spawn' | 'actions'>,
+  workerId: string,
+  reason = 'cancelled by its manager',
+  operation?: { readonly id: string; readonly current: () => boolean },
+): Promise<CancelledWorker> {
+  if (operation?.current() === false) return undefined
+  // Exact ids only: a label or profile name could name a sibling the manager did not mean.
+  const { nodes, root } = opts.scope.view
+  const worker = nodes.find((node) => node.id === workerId)
+  if (worker && isLiveNodeStatus(worker.status)) {
+    const cancelled = spawn.abortWorker(workerId, reason, operation?.id)
+    if (cancelled !== undefined) return cancelled
+  }
+  if (worker?.parent !== root) return undefined
+  if ((await opts.scope.releaseHeld?.(workerId, 'cancel-worker')) !== true) return undefined
+  actions.record(workerId, operation?.id ?? randomUUID())
+  return { released: true }
 }

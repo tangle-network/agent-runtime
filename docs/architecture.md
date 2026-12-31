@@ -756,6 +756,10 @@ within-run column splits into in-flight and across-round).
   durability.
 - **REAL** — `supervise(..., { runDir, runId })` restores committed settlements, exact profile/task/candidate identity, measured spend, pending waits, and the original absolute deadline from the file-backed stores.
   The coordination log restores prior questions, findings, and authorized instruction receipts; the in-process router receives all three in its resume brief, while an external manager receives prior questions and the other evidence remains in the durable log.
+  A worker's question is in that log before `onCoordinationEvent` or `list_questions` shows it, and its id never names another question.
+  A resumed run calls the hook again, with the same event id, for each question the log does not show decided: treat a repeated event id as the same question, and if you already have an answer, send it again once `onControlReady` was called: the repeated call may come before the control address exists. The run does not wait for those calls, and one that throws is logged as an undelivered `escalation` and repeated by the next resume.
+  An answer sent as a steer (`fileEscalateQuestion`) or by a parent manager is not in the asker's log, so its question is shown again.
+  `answer_question` takes the question's text as `question` and refuses the answer (`question-mismatch`) when the id names a question with another text.
   An active child that lacks a terminal record is charged at its full declared reservation and its token/dollar telemetry remains explicitly unknown; a retry can use only safely remaining capacity.
   Authorized instruction receipts are evidence and are never auto-delivered to a new worker.
 - **LIMIT** — built-in executors do not reattach work that was active when their process died.

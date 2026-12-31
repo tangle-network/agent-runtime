@@ -104,6 +104,10 @@ function shortfallClause(shortfall: ReservationShortfall): string {
   return `${channel} has ${room} free now (${asked}); your own turns draw ${channel} from this same pool before a retry is admitted, so ask for well under ${room}${returning}`
 }
 
+/** How a refused key says that its journaled spawn had another profile or task. */
+export const keyConflictReason =
+  "this key is already recorded for a different profile or task in this run's journal"
+
 /**
  * The reason text `spawn_worker` returns for a refused spawn. Every rejection kind names its own
  * cause: a live-worker cap, a depth limit, or a key collision is not an empty budget, and telling a
@@ -133,7 +137,7 @@ export function spawnRefusalReason(
     case 'duplicate-key':
       return 'a worker under this key is still live; wait for it to settle, or use a different key for different work'
     case 'key-conflict':
-      return "this key is already recorded for a different profile or task in this run's journal; use a new key for different work"
+      return `${keyConflictReason}; use a new key for different work`
     case 'invalid-identity':
       return 'a keyed spawn needs a complete execution identity to journal, and this profile and task did not produce one; spawn again without a key'
     case 'budget-exhausted': {

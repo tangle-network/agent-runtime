@@ -2,6 +2,7 @@ import type { HarnessTranscriptCapture } from '../../harness-transcript'
 import type { ReservationShortfall } from '../budget'
 import type { FinalizerSettled } from '../finalizer'
 import type { ExecutorProgress, WorkerProgress } from '../progress'
+import type { RecordedOrder } from '../recorded-order'
 import type { TraceSource } from '../trace-source'
 import type { Spend } from './accounting'
 import type { NodeExecutionIdentity } from './execution-identity'
@@ -100,7 +101,13 @@ export interface Scope<Out> {
     opts: SpawnOpts,
   ):
     | { ok: true; handle: Handle<C>; prior?: SpawnPrior<C> }
-    | { ok: false; reason: SpawnRejection; shortfalls?: readonly ReservationShortfall[] }
+    | {
+        ok: false
+        reason: SpawnRejection
+        shortfalls?: readonly ReservationShortfall[]
+        /** The child whose unresolved execution holds the key, on an `in-doubt` refusal. */
+        priorId?: NodeId
+      }
   /** ray.wait n=1 over this scope's in-memory live set; resolves as each child settles;
    *  `null` when the live set is empty. */
   next(): Promise<Settled<Out> | null>
@@ -213,6 +220,10 @@ export interface Scope<Out> {
     queued: number
     freeSlots: number | null
     unconfirmed: ReadonlyArray<UnconfirmedTeardown>
+    /** The run's `environmentPlaces`: how many worker environments are open, being created or not
+     *  confirmed gone, and how many workers wait for one. `waitsFor` counts the places of other runs
+     *  on the same allocator and names none of them. Absent when the run sets none. */
+    environments?: import('../environment-places').EnvironmentPlaces
   }>
 }
 
@@ -237,6 +248,8 @@ export interface UnconfirmedTeardown {
   readonly attempts?: number
   /** Why the last attempt did not confirm destruction. */
   readonly detail?: string
+  /** Nothing is left to release; only the stop of the node's agent is without proof. */
+  readonly stopUnproven?: boolean
 }
 
 /**
@@ -248,6 +261,8 @@ export interface UnconfirmedTeardown {
 export interface ResumedWork<Out> {
   readonly settled: ReadonlyArray<Settled<Out>>
   readonly view: TreeView
+  /** The order in which the prior processes acted on this work: a replay repeats it. */
+  readonly order?: RecordedOrder
   /**
    * Keyed assignments from the prior journal: `SpawnOpts.key` → what the journal proves about it.
    * `completed`/`down` carry the rehydrated settlement; `in-doubt` means the spawn was journaled

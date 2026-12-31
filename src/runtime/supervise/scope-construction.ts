@@ -1,12 +1,15 @@
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
+import { RunCancellationReason } from './abortable'
 import { checkInIdleMs } from './deadline'
 import { freeSlots } from './dispatch'
 import { driverRetryHistory } from './driver-retry-history'
+import { bindScopeEnvironmentPlace, type EnvironmentRelease } from './environment-places'
 import { errorText } from './error-message'
 import { type WorkerReach, workerReachListeners } from './machine-wait'
 import { isTerminalNodeStatus } from './node-status'
+import { recordedOrder } from './recorded-order'
 import { owners } from './retained-owner-state'
 import { registerScopeRetainedOwner } from './retained-scope-owner'
 import { bindRunMoney } from './run-money'
@@ -20,7 +23,10 @@ import {
   liveTeamReaders,
   pauseRecorders,
   recoveryStarters,
+  releaseFinishedManager,
   releasingScopes,
+  retainedReleasers,
+  retryUnconfirmedTeardowns,
   runtimeOwnedProviderMeters,
   subtreeReaders,
   unconfirmedTeardownOf,
@@ -29,9 +35,11 @@ import {
 import type { LiveChild, ScopeArgs } from './scope-contract'
 import { assertRecursiveReservationPolicy } from './scope-identity'
 import {
+  endedChild,
   makeTreeView,
   nodeSnapshot,
   readLiveTeam,
+  recordedEnd,
   reenteredWorkers,
   scopeNodeReaders,
   summarizeTeam,
@@ -90,6 +98,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       for (const listener of reachListeners) listener(reach)
     },
     releaseHeld,
+    releaseEnvironment: (child) => releaseSettledEnvironment(scope, args, child, releaseHeld),
     watchSettlement: (child): void => cursor.watch(child),
     publishSettlement: (child, settlement): Promise<unknown> => cursor.publish(child, settlement),
   })
@@ -100,6 +109,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     ? {
         settled: args.resumeFrom.settled as ReadonlyArray<Settled<Out>>,
         view: args.resumeFrom.view,
+        order: recordedOrder(args.resumeFrom.events ?? []),
         keys: args.resumeFrom.keys as ReadonlyMap<string, ResumedKeyState<Out>>,
         priorSpend: args.resumeFrom.priorSpend,
         reentered: reenteredWorkers(args.resumeFrom, args.parentId),
@@ -136,6 +146,9 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
         working: workerSlots.working,
         queued: workerSlots.queued,
         freeSlots: available(),
+        ...(args.environmentPlaces === undefined
+          ? {}
+          : { environments: args.environmentPlaces.places }),
         // Settled nodes whose teardown was never acknowledged, each scope naming its OWN children.
         unconfirmed: Object.freeze(
           [...children.values()]
@@ -146,6 +159,8 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     },
   }
   bindRunMoney(scope, workerSlots)
+  if (args.ownerPlace !== undefined)
+    bindScopeEnvironmentPlace(scope as Scope<unknown>, args.ownerPlace)
   workerReachListeners.set(scope, reachListeners)
   scopeNodeReaders.set(scope, {
     counts,
@@ -159,6 +174,16 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     read(id) {
       const child = children.get(id)
       return child === undefined ? undefined : nodeSnapshot(args.parentId, child)
+    },
+    abort(id, reason) {
+      const child = children.get(id)
+      if (child === undefined || isTerminalNodeStatus(child.status)) return false
+      child.abortChild(new RunCancellationReason('worker-handle', reason ?? 'worker cancelled'))
+      return true
+    },
+    ended(id) {
+      const child = children.get(id)
+      return child === undefined ? recordedEnd(args.resumeFrom, id) : endedChild(child)
     },
   })
   childDrains.set(scope, async () => {
@@ -204,6 +229,62 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     now,
   })
   return scope
+}
+
+/**
+ * Give back what one settled child still holds, because another worker waits for its place. Each
+ * step is the one its own settlement or the run's end uses: the hold of a budget stop, a finished
+ * manager's environment, a failed delete, a retained execution its manager already heard end. What
+ * is left is a create whose answer was lost, which only its place can still name. An execution that
+ * may still finish is no one's to end in a run whose resume recovers it. One whose create never
+ * named an environment did not start, so its create is settled in every run. A continuation that a
+ * restart brought back and that ended before it entered its environment did nothing in it, so the
+ * environment goes back to the worker it was to continue.
+ */
+async function releaseSettledEnvironment<Out>(
+  scope: Scope<Out>,
+  args: ScopeArgs,
+  child: LiveChild,
+  releaseHeld: (child: LiveChild, reason: 'hold-ceiling') => Promise<boolean>,
+): Promise<EnvironmentRelease> {
+  const run = args.environmentPlaces!
+  const place = run.of(child.id, args.depth + 1)
+  // Until the settlement is published, neither the release sweep nor the retries see this child.
+  if (!isTerminalNodeStatus(child.status)) return 'wait'
+  const pending = child.recoveryPending === true
+  const named = (environmentId?: string) =>
+    (child.readHeldEnvironments?.() ?? []).some(
+      (held) => environmentId === undefined || held.environmentId === environmentId,
+    )
+  if (pending && run.keeps)
+    return child.ownedTreeRoot === undefined && !named() && place.handBack === undefined
+      ? place.releaseUnnamed(undefined, named)
+      : { kept: 'its execution may still finish, and a resume of this run recovers it' }
+  const steps = [
+    () => releaseHeld(child, 'hold-ceiling'),
+    async () => {
+      const nested = child.readNestedScope?.()
+      if (nested !== undefined && !pending) await releaseFinishedManager(nested)
+    },
+    () => retryUnconfirmedTeardowns(scope as Scope<unknown>),
+    async () => retainedReleasers.get(scope)?.(child),
+  ]
+  for (const step of steps) {
+    await step()
+    if (place.held === 0) return 'released'
+  }
+  if (place.handBack !== undefined && child.ownedTreeRoot === undefined && !named()) {
+    const entered = (await loadNodeEvents(args.journal, args.root, child.id)).some(
+      (row) => row.kind === 'execution-admitted' && row.admission.phase !== 'intent',
+    )
+    if (!entered && place.handBack()) return 'released'
+  }
+  return place.releaseUnnamed(
+    child.teardownPermanent === true && named()
+      ? (child.teardownDetail ?? 'its environment is kept as evidence')
+      : undefined,
+    named,
+  )
 }
 
 /** The owner's reserved share of its own budget, which child admission must leave free. */
@@ -339,7 +420,16 @@ async function recoverRetainedChildren<Out>(
       )
       if (!result.ok)
         throw new ValidationError(`scope recovery admission refused '${node.id}': ${result.reason}`)
-      adopted.push(children.get(node.id)!)
+      const child = children.get(node.id)!
+      adopted.push(child)
+      if (recovery.cancellation !== undefined) {
+        const { source } = recovery.cancellation
+        const cancel = () =>
+          child.abortChild(new RunCancellationReason(source, 'cancelled before Runtime restarted'))
+        // A manager takes its own workers back first, so that they are stopped with it.
+        if (child.recoveryReady === undefined) cancel()
+        else void child.recoveryReady.then(cancel)
+      }
     }
     // A recovered child can reach its deadline before mounting its descendants; its outcome
     // belongs to next(), not to this barrier, which rejected settlement or storage still fails.

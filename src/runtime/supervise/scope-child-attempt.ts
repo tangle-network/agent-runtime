@@ -11,7 +11,7 @@ import {
   budgetLeases,
   type ReservationTicket,
 } from './budget'
-import { teardownExecutor } from './deadline'
+import { teardownExecutor, unprovenStopOf } from './deadline'
 import { errMessage } from './error-message'
 import { withBudgetResources } from './resources'
 import type { ChildAdmission, LiveChild } from './scope-contract'
@@ -143,6 +143,10 @@ export class ChildExecutionAttempt<C> {
     } catch (error) {
       this.teardownFailure = error
       live.teardownDetail = errMessage(error)
+      const stop = unprovenStopOf(error)
+      live.stopUnproven = stop !== undefined
+      // The settlement then waits for no retry: this answer is final.
+      if (stop?.permanent === true) live.teardownPermanent = true
       throw error
     }
   }

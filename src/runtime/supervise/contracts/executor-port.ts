@@ -53,6 +53,13 @@ export interface Executor<Out> {
     signal: AbortSignal,
   ): Promise<ExecutorResult<Out>> | AsyncIterable<UsageEvent>
   /**
+   * Whether the execution {@link recover} would reattach already ended by itself, so its result can
+   * be read without letting it run on. False while it runs and once it was stopped. Rejects when the
+   * provider cannot say. It reads only, and never starts, steers or stops anything. A deadline asks
+   * it before it stops a recovered child; an executor that omits it is stopped at the deadline.
+   */
+  executionEnded?(signal: AbortSignal): Promise<boolean>
+  /**
    * Optional inbox: receive an out-of-band message from the driver mid-run (the `send`/`steer_agent`
    * verb). A streaming executor drains pending messages between turns and folds them into the next
    * step (a steer / interrupt / resume). A one-shot executor that can't be steered mid-flight omits
@@ -68,6 +75,11 @@ export interface Executor<Out> {
    * messages wait for a turn boundary or interrupt the turn.
    */
   takesNotes?(): boolean
+  /**
+   * True while a steer handed to `deliver` reaches the native execution that runs now, instead of
+   * waiting for its next turn. Runtime then hands a manager's waiting steers to that execution.
+   */
+  steersLive?(): boolean
   /**
    * Optional LIVE progress: what this worker is doing RIGHT NOW, read synchronously and
    * cheaply while `execute` is still streaming. The scope already derives activity timing,
@@ -123,6 +135,10 @@ export interface Executor<Out> {
      *  execution held for reconciliation) or cannot destroy it at all. The settlement retry stops
      *  asking. */
     permanent?: boolean
+    /** With `destroyed: false`: nothing is left to release, and only the stop of the agent is
+     *  without proof. A turn that had completed keeps its result; the node is still named as
+     *  unconfirmed. */
+    stopUnproven?: boolean
   }>
   /**
    * Optional acknowledgement window for a remote cleanup requested as `'brutalKill'`.
@@ -149,6 +165,12 @@ export interface Executor<Out> {
    * holds no provider environment omits the method.
    */
   heldEnvironments?(): ReadonlyArray<HeldEnvironment>
+  /**
+   * True once the provider confirmed that the execution has ended, though its environment may
+   * still be held. An executor that can stop its work without releasing its environment
+   * implements it; for any other, only a confirmed teardown says that the work stopped.
+   */
+  executionStopped?(): boolean
   /**
    * The environment a settled turn kept because it ended over its budget, so a keyed re-spawn can
    * run the next turn in the same environment and harness session. `undefined` once nothing is

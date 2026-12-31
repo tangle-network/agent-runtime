@@ -1,4 +1,4 @@
-import { redact } from '@tangle-network/agent-eval/traces'
+import { redact } from '@tangle-network/agent-eval/redaction'
 import { type Sha256Digest, sha256DigestSchema } from '@tangle-network/agent-interface'
 import { ConfigError } from '../errors'
 import type { ImproveCandidateValidationInput, ImproveCandidateValidator } from './improve-types'

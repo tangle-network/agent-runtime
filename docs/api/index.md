@@ -6217,7 +6217,7 @@ the outbound request; backends that don't issue HTTP may ignore them.
 
 > **RetryableErrorPredicate** = (`err`) => `boolean`
 
-Pure judgment of whether an error is worth retrying. Defaults: TimeoutError, AbortError, fetch-level network errors.
+Pure judgment of whether an error is worth retrying. Defaults: TimeoutError, AbortError, fetch-level network errors, and an HTTP status that says to ask again.
 
 #### Parameters
 

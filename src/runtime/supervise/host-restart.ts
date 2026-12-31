@@ -182,7 +182,7 @@ export function hostRestartReconnect(
     /** Read an already admitted execution, keeping the first refusal and one final summary.
      * Only structured transport fields are persisted; provider response bodies are private. */
     async read<T>(
-      operation: 'environment-get' | 'reattach' | 'exact-result',
+      operation: 'environment-get' | 'reattach' | 'exact-result' | 'model-selection',
       executionId: string,
       onEvidence: ((out: unknown) => Promise<void>) | undefined,
       read: () => Promise<T>,

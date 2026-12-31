@@ -8,10 +8,13 @@ import {
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
-import { sameControlCoordinates } from '../retained-run-binding'
+import { exactSession, sameControlCoordinates } from '../retained-run-binding'
+import { mintRetainedIdentity } from '../retained-run-start'
 import type { RetainedRunHandle } from '../retained-run-types'
+import { RunCancellationReason } from '../supervise/abortable'
 import { bridgeStopSignalKey } from '../supervise/bridge-config'
 import type { TeardownAnswer } from '../supervise/deadline'
+import { environmentPlaceOf } from '../supervise/environment-places'
 import { readOptionalAbortSignal } from '../supervise/executor-seams'
 import {
   INBOX_RECEIPT_KEY,
@@ -20,6 +23,7 @@ import {
   parseNotice,
   renderInboxMessages,
 } from '../supervise/inbox'
+import { LEAF_CONTINUATION_TASK } from '../supervise/leaf-continuation'
 import { attestRuntimeOwnedPendingExecutor } from '../supervise/materialization'
 import { providerEnvironmentCreateProfile } from '../supervise/provider-visible-profile'
 import { retainedExecutorContext } from '../supervise/retained-executor'
@@ -55,6 +59,11 @@ export function createProviderExecutor(
   options: ProviderExecutorOptions,
   placement?: { id: string; digest: string },
 ): Executor<unknown> {
+  const place = environmentPlaceOf(ctx)
+  if (place !== undefined) {
+    place.expected = true
+    provider = place.provider(provider)
+  }
   const windowMs = options.capacityRetryWindowMs
   if (windowMs !== undefined && !(typeof windowMs === 'number' && windowMs >= 0))
     throw new ValidationError(
@@ -153,6 +162,7 @@ export function createProviderExecutor(
   state.fileOutputRequired = options.outputFile !== undefined
   state.pending = admittedEnvironmentId(retention) !== undefined
   state.workspaceControlRef = admittedControlRef(retention)
+  state.dispatchedRun = state.workspaceControlRef
   state.providerSessionId = state.workspaceControlRef?.sessionId ?? null
   let executor!: Executor<unknown>
   const scope: ProviderExecutorScope = {
@@ -201,7 +211,9 @@ export function createProviderExecutor(
           },
         }
       : {}),
+    progress: () => (state.waitingNote === undefined ? undefined : { note: state.waitingNote }),
     takesNotes: () => liveSteer(state) !== undefined && harnessTakesNotes(createProfile.harness),
+    steersLive: () => liveSteer(state) !== undefined,
     deliver(message) {
       const steer = liveSteer(state)
       if (steer === undefined) return false
@@ -256,9 +268,11 @@ export function createProviderExecutor(
     },
     execute: run,
     recover: (task, signal) => run(task, signal, true),
+    executionEnded: (signal) => executionEnded(scope, signal),
     cancel: (request) => cancelExecution(scope, request),
     teardown: (_grace) => teardownExecution(scope),
     heldEnvironments: () => heldEnvironments(scope),
+    executionStopped: () => state.harnessStopped && state.currentRun !== undefined,
     heldForContinuation: () => heldForContinuation(scope),
     releaseRetained: scope.nativeControl.withoutRunningHarness((signal) =>
       releaseRetainedExecution(scope, signal),
@@ -283,6 +297,35 @@ export function createProviderExecutor(
   )
 }
 
+/**
+ * Whether the admitted execution a recovery would reattach ended by itself. A dispatch whose reply
+ * was never journaled left no control reference, but its session was minted for that one turn, so
+ * the session's status is the execution's. Nothing is dispatched before the environment admission.
+ */
+async function executionEnded(
+  { provider, retention }: ProviderExecutorScope,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const admitted = retention?.admissions.find((admission) => admission.phase === 'environment')
+  if (admitted?.phase !== 'environment') return false
+  const controlRef = admittedControlRef(retention)
+  const minted = mintRetainedIdentity(admitted.idempotencyKey, admitted.turnId)
+  if (
+    controlRef === undefined &&
+    (minted.sessionId !== admitted.sessionId || minted.executionId !== admitted.executionId)
+  )
+    throw new Error('its dispatch was not confirmed, and its session also serves other turns')
+  const environment = await provider.get?.(admitted.environmentId, { signal })
+  if (!environment) throw new Error('retained provider environment is unavailable')
+  const session = controlRef
+    ? exactSession(environment, controlRef).session
+    : environment.session?.(admitted.sessionId, { signal })
+  const status = await session?.status({ signal })
+  if (status === undefined || status === null || status === 'unknown')
+    throw new Error('the provider could not report the execution status')
+  return status === 'completed' || status === 'failed' || status === 'expired'
+}
+
 /** The steering call of the execution that runs now, or undefined while none can be reached. */
 function liveSteer(state: ProviderExecutorState): RetainedRunHandle['steer'] {
   const retained = state.retained
@@ -302,7 +345,8 @@ async function cancelExecution(
   request: ExecutorCancellationRequest,
 ): Promise<ExecutorCancellation> {
   const { state, provider } = scope
-  const retained = state.retained
+  // The handle of an earlier turn cannot stop the turn that is starting now.
+  const retained = state.retainedSuperseded ? undefined : state.retained
   if (retained) {
     // A concurrent teardown must preserve the source while the exact stop is unresolved.
     if (!state.harnessStopped) state.workspacePreservationRequired = true
@@ -310,6 +354,7 @@ async function cancelExecution(
     const acknowledgement = await retained.cancel(request)
     if (
       state.retained === retained &&
+      !state.retainedSuperseded &&
       sameControlCoordinates(retained.controlRef, target) &&
       acknowledgement.status !== 'conflict' &&
       (acknowledgement.effect === 'cancelled' || acknowledgement.effect === 'not_live')
@@ -328,6 +373,22 @@ async function cancelExecution(
       observedAt: acknowledgement.snapshot.observedAt,
       evidence: { operationId: request.operationId, controlRef: target },
       ...(acknowledgement.reason ? { detail: acknowledgement.reason } : {}),
+    }
+  }
+  if (state.pending || state.retainedSuperseded) {
+    // The reason marks an explicit cancel: with it, the run is stopped once it is named.
+    scope.controller.abort(
+      new RunCancellationReason('scope', request.reason ?? 'cancelled', request.operationId),
+    )
+    return {
+      status: 'unknown',
+      effect: 'cancel_requested',
+      observedAt: new Date().toISOString(),
+      detail: `providerAsExecutor(${provider.name}): the provider has not named this turn's run yet, so nothing was asked of it; Runtime stops the run as soon as it is named`,
+      evidence: {
+        operationId: request.operationId,
+        ...(state.environment ? { environmentId: state.environment.id } : {}),
+      },
     }
   }
   // The provider streams a turn rather than dispatching a durable run, so this executor holds
@@ -418,12 +479,3 @@ function heldForContinuation(scope: ProviderExecutorScope): HeldForContinuation 
     },
   }
 }
-
-/** What a leaf is told when it continues after a refused turn. The session carries its
- *  conversation and the environment its files, so the instruction names neither the provider nor
- *  the refusal: a director told the details of a provider failure spent its children probing the
- *  infrastructure (discovery-lab AGENTS.md). */
-export const LEAF_CONTINUATION_TASK =
-  'Your previous turn was interrupted before it finished. This is the same task in the same ' +
-  'session: your conversation so far and the files in your workspace are where you left them. ' +
-  'Continue from where you stopped. Do not start over.'

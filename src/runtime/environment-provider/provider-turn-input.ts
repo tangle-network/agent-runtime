@@ -88,6 +88,11 @@ export function wholeCharacterTurn(turn: AgentTurnInput): AgentTurnInput {
   }
 }
 
+/** `profile` on the model an operator chose, or as it is when nobody chose one. */
+export function profileOnModel(profile: AgentProfile, model: string | undefined): AgentProfile {
+  return model === undefined ? profile : { ...profile, model: { ...profile.model, default: model } }
+}
+
 /** Native model admission needs its complete profile and an identity for each fresh turn. */
 export function nativeCredentialTurnProfile(
   turn: AgentTurnInput,

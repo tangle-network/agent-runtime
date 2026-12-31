@@ -49,6 +49,7 @@ interface Run {
   /** The harness waits to repeat a failed model call: it takes no note, and its turn runs on. */
   retrying: boolean
   ended: boolean
+  done?: true
 }
 
 const scenario = process.argv[2] as NoteScenario
@@ -64,11 +65,15 @@ const state: CloudState = {
   seen: {},
   coordinatorStarts: 0,
   awaitingRestart: false,
+  awaitingSteer: false,
+  cancels: [],
+  runs: [],
   failures: [],
 }
 /** What the harness answers its next notes. It takes every note after these. */
 const answers: CloudState['steers'][number]['answer'][] = []
 let origin = ''
+let steerParked = false
 
 const profileOf = (run: Run) => object(run.backend.profile ?? run.box.backend.profile)
 const nameOf = (run: Run) => String(profileOf(run).name)
@@ -176,6 +181,11 @@ class Lead {
   async submits(): Promise<void> {
     const reply = await this.call('submit_result', { result: { answer: 'assembled' } })
     if (reply.accepted !== true) throw new Error(`not accepted: ${JSON.stringify(reply)}`)
+  }
+  /** A tool call that is reported only once it has ended. */
+  ran(tool: string): void {
+    const state = { status: 'completed', input: {}, output: 'ok' }
+    this.part({ type: 'tool', tool, callID: `call-${this.parts}`, state })
   }
   private part(fields: Fields, delta?: string): void {
     this.parts += 1
@@ -290,6 +300,35 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
     })
     lead.says('I end my turn to wait.')
   },
+  async parked(lead) {
+    lead.says('I start.')
+    // Its first answer comes before the native session takes input.
+    answers.push('not_live')
+    await lead.runs('bash', () => notes(2))
+    lead.says('I read what came.')
+    await lead.submits()
+  },
+  async 'silent-worker'(lead) {
+    lead.says('I divide the work.')
+    await lead.spawn('hull')
+    await lead.runs('bash', () =>
+      until(() => runs.some((run) => nameOf(run) === 'hull' && run.done)),
+    )
+    lead.says('The hull is done.')
+    await lead.submits()
+  },
+  async 'silent-lead'(lead) {
+    if (lead.turn === 2) {
+      // This stream reports a call once it has ended, so the silence after it may be another call.
+      lead.ran('bash')
+      await delay(QUIET_MS)
+      return lead.submits()
+    }
+    lead.says('I start.')
+    await lead.runs('bash', () => delay(QUIET_MS))
+    lead.says('I think about')
+    await new Promise(() => undefined)
+  },
   async restart(lead) {
     lead.says('I divide the work.')
     await lead.spawn('hull')
@@ -312,6 +351,20 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
     await lead.submits()
   },
 }
+/** Several times the silence bound the test sets. */
+const QUIET_MS = 5_000
+
+/** A worker whose model works, goes silent, and finishes when its session is continued. */
+async function silentWorker(worker: Lead): Promise<void> {
+  if (worker.turn === 1) {
+    await worker.runs('bash', () => delay(QUIET_MS))
+    worker.says('Next I will')
+    await new Promise(() => undefined)
+  }
+  finish(worker.run, { text: 'The hull is done.' })
+  worker.run.done = true
+}
+
 /** Whether this note names the worker with this label or its id. */
 function named(message: string, name: string): boolean {
   const run = runs.findIndex((candidate) => nameOf(candidate) === name)
@@ -355,6 +408,7 @@ function dispatch(box: Box, executionId: string, input: Fields, response: Server
     }
     run = started
     runs.push(started)
+    state.runs.push({ name: nameOf(started), box: box.id, session: started.sessionId })
     emit(started, {
       type: 'execution.started',
       data: { sessionId: started.sessionId, executionId, runControlRef: started.ref },
@@ -375,6 +429,10 @@ function dispatch(box: Box, executionId: string, input: Fields, response: Server
         },
       )
     }
+  }
+  if (scenario === 'silent-worker' && nameOf(run) === 'hull' && run.frames.length === 1) {
+    const turn = runs.filter((candidate) => nameOf(candidate) === 'hull').length
+    void silentWorker(new Lead(run, turn))
   }
   response.writeHead(200, { 'content-type': 'text/event-stream' })
   response.end(encodeFrame(run.frames[0]!, 1))
@@ -435,6 +493,11 @@ async function runtime(
       conflicts: [],
     })
   }
+  if (path === '/agents/run/stream' && scenario === 'parked') {
+    // The turn's input is sealed, and nothing can steer it until this dispatch answers.
+    state.awaitingSteer = true
+    await until(() => steerParked)
+  }
   if (path === '/agents/run/stream')
     return dispatch(box, String(request.headers['x-execution-id']), input, response)
   const named = path.match(/^\/agents\/sessions\/([^/]+?)(\/steer)?$/)
@@ -459,13 +522,17 @@ async function runtime(
   if (path === '/agents/run/cancel') {
     const run = object(input.run)
     const current = runs.find((candidate) => candidate.executionId === run.executionId)
-    if (current && !current.ended) finish(current, { error: 'cancelled' })
+    const live = current !== undefined && !current.ended
+    if (live) {
+      state.cancels.push(nameOf(current))
+      finish(current, { error: 'cancelled' })
+    }
     return json(response, 200, {
       operationId: input.operationId,
       requestDigest: input.requestDigest,
       run,
       status: 'accepted',
-      effect: current ? 'cancelled' : 'not_live',
+      effect: live ? 'cancelled' : 'not_live',
     })
   }
   // This service keeps no files, snapshots or measurements.
@@ -477,6 +544,10 @@ async function runtime(
 async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
   const url = new URL(request.url!, origin)
   if (url.pathname === '/fixture/state') return json(response, 200, state)
+  if (url.pathname === '/fixture/steer-parked') {
+    steerParked = true
+    return json(response, 200, {})
+  }
   // The coordinator's public address is this service's, so it outlives the coordinator's process.
   if (url.pathname === '/fixture/coordinator') {
     const { key, target } = await body(request)

@@ -46,7 +46,7 @@ import {
 } from './error-message'
 
 import { turnFailureOf } from './executor-outcome'
-import { RetainedExecutionPendingError } from './retained-executor'
+import { RetainedExecutionPendingError, recordedSpentKeyFailure } from './retained-executor'
 import { isSeatSwitchRefusal } from './seat-chain'
 import {
   cappedDoublingMs,
@@ -341,6 +341,11 @@ export class DriverRetryLoop {
     const { run, limits } = this
     if (run.signal.aborted) return
     const stopped = run.retryHistory?.stopped
+    // A process bound applies only while it is authored; a confirmed spent key stays spent.
+    if (stopped?.refusal !== undefined) {
+      const failure = recordedSpentKeyFailure(stopped.refusal)
+      throw new DriverAttemptsExhaustedError(failure, this.attempts, stopped.stop)
+    }
     if (limits.maxCauseFailures !== undefined && stopped !== undefined) {
       throw new DriverAttemptsExhaustedError(new Error(stopped.error), this.attempts, stopped.stop)
     }
@@ -660,6 +665,7 @@ export class DriverRetryLoop {
         pending === undefined || spentCreateKey(pending) || classification === 'unavailable'
           ? 'repeated-failure'
           : 'pending-unresolved'
+      if (spentCreateKey(pending)) await this.run.resolvePending?.(pending, 1, stop)
       await this.emit({
         ...this.failureRecord(failure),
         stop,
@@ -920,31 +926,32 @@ export class DriverRetryLoop {
   // A pending invocation that failed reconciliation the same way twice, or that would now end the
   // run, is abandoned instead of retried (recording what the provider confirmed), and the next
   // drive starts a new invocation. A spent create key is abandoned at its first refusal: it can
-  // never create again. Abandonments in a row without progress are bounded too.
+  // never create again, and one the loop cannot retry is recorded with the stop that ends it.
+  // Abandonments in a row without progress are bounded too.
   private async abandonPending(
     failure: DriverFailure,
     stop: DriverAttemptStop | undefined,
   ): Promise<boolean> {
     const { run, limits } = this
     const { pending } = failure
-    if (
-      pending === undefined ||
-      run.resolvePending === undefined ||
-      !limits.retryEnabled ||
-      run.signal.aborted ||
-      this.abandonments >= limits.maxConsecutive
-    ) {
+    if (pending === undefined || run.resolvePending === undefined || run.signal.aborted)
       return false
-    }
     // A spent key's refusal is final at once, so its one failure is the whole streak.
     const spent = spentCreateKey(pending)
+    const bounded = !limits.retryEnabled || this.abandonments >= limits.maxConsecutive
     if (
       spent &&
-      (this.chargedFailures >= limits.maxAttempts ||
+      (bounded ||
+        this.chargedFailures >= limits.maxAttempts ||
         run.stopSignal?.aborted ||
         budgetStop(run.budget(), limits.now()) !== undefined)
-    )
+    ) {
+      // A root that pauses here goes on afterwards, so its retirement is not the driver's end.
+      const ends = stop ?? 'terminal-error'
+      await run.resolvePending(pending, 1, this.pausesStop(ends) ? undefined : ends)
       return false
+    }
+    if (bounded) return false
     if (
       !spent &&
       (this.sameIdle === undefined ||

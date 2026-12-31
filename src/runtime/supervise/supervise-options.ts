@@ -29,6 +29,7 @@ import type { ContinuationPolicy } from './continuation'
 import type { DeadlineCheckIn } from './deadline'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import type { DriverRetryPolicy } from './driver-retry'
+import type { EnvironmentPlaces } from './environment-places'
 import type { BusRecord } from './event-bus'
 import type { SupervisorFinalizer } from './finalizer'
 import type { GraphDeriveNodes } from './graph-derive'
@@ -358,7 +359,13 @@ export interface SuperviseOptions {
    */
   readonly escalateQuestion?: EscalateQuestion
   /** Awaited product transaction hook for every coordination record. `eventId` is stable across a
-   * lost acknowledgement and durable restart; the record is not pull-visible until this commits. */
+   * lost acknowledgement and durable restart; the record is not pull-visible until this commits.
+   * With a `runDir`, a question is in the coordination log before this is called with it. A resumed
+   * run calls it again, with the same `eventId`, for each question the log does not show decided,
+   * and does not wait: it may run beside other calls, and if it throws, the log gets an undelivered
+   * `escalation` and the next resume calls again. If you already have an answer, send it again,
+   * after `onControlReady`: the repeated call may come before the control address exists. An answer
+   * sent as a steer or by a parent manager is not in that log, so its question comes again. */
   readonly onCoordinationEvent?: (
     context: SupervisorNodeContext,
     eventId: Sha256Digest,
@@ -411,6 +418,27 @@ export interface SuperviseOptions {
    *  lends its slot to its first running child, so nested waits cannot deadlock. The root holds no
    *  slot. Omit/`<= 0` = no bound (the conserved pool stays the only bound). */
   readonly workerSlots?: number | WorkerSlots
+  /** Opt-in bound on worker environments OPEN at once across the whole recursive tree, the root's
+   *  own not counted: a number, or a `createEnvironmentPlaces` allocator, whose `open`, `waiting`
+   *  and `waitsFor` a host can read. `workerSlots` bounds working agents, and a manager that waits
+   *  keeps its environment past it. Here a waiting manager checkpoints its workspace, gives its
+   *  environment back and continues in a new one, so a team of any depth finishes with one. A
+   *  manager's environment that failed or expired is deleted while the run goes on, not at its end,
+   *  and files newer than its last checkpoint go with it (all of them when it has none). One whose
+   *  checkpoint request has no answer first waits until the request counts as never made, ten times
+   *  `workspace-checkpoint-seconds`; `waitsFor` of the allocator says so meanwhile. A place is free
+   *  only once the provider confirms the environment gone, across a restart too: pass the same
+   *  bound on `resume`. Requires `backend: 'provider'` without shared boxes; a manager needs a
+   *  provider that creates from a checkpoint (`create.workspaceCheckpoint`).
+   *  On an allocator that runs share, a place follows the `runtimeLimits` of the run that holds it,
+   *  and an agent learns of the other runs' places only how many do not come free. Places are asked
+   *  for one at a time, so a slow checkpoint delays every other release.
+   *  When every place is held by an environment that cannot be given back, each worker that waits
+   *  ends `down` with an `EnvironmentPlaceError` that names them. One such environment is that of an
+   *  execution still in doubt under `retainedAtSettlement: 'keep'`, which only a resume may end.
+   *  An in-process `awaitSettlement` is refused in a turn that holds an environment.
+   *  Omit = no bound. */
+  readonly environmentPlaces?: number | EnvironmentPlaces
   /** Analyst lenses available to the driver. Required for `analyzeOnSettle`. Unset → status quo
    *  (the driver receives settled worker outputs, no analyst findings). A `string` names an entry in
    *  `registry.analysts`. */

@@ -39,9 +39,13 @@ import {
 } from './supervisor-result'
 import { assertRootIdentity } from './supervisor-root-contract'
 import { pushRootSignal, type RootControl, rootControls } from './supervisor-root-handle'
-import { admitSupervisorRun, type SupervisorRunIntake } from './supervisor-run-intake'
+import {
+  admitSupervisorRun,
+  keepsRetained,
+  type SupervisorRunIntake,
+} from './supervisor-run-intake'
 import { joinRunChildren, type RunJoin } from './supervisor-run-join'
-import { type OpenedRunTree, openRunTree } from './supervisor-run-tree'
+import { type OpenedRunTree, openRunTree, restoreEnvironmentPlaces } from './supervisor-run-tree'
 import type {
   Agent,
   RootHandle,
@@ -78,14 +82,20 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
     // Reserve the attached control synchronously, before the first journal access: a handle is
     // one live route, so concurrent runs must not overwrite and later detach each other.
     const rootLease = attached?.acquire()
+    let ended = false
+    // A run that parked, failed to start or lost its journal is continued by a later one.
+    const closePlaces = async () =>
+      intake.environmentPlaces?.close(!ended || intake.persistence.failed || keepsRetained(opts))
     try {
       const opened = await openRunTree(opts, now)
+      if (intake.environmentPlaces !== undefined && opened.resumeFrom !== undefined)
+        await restoreEnvironmentPlaces(intake.environmentPlaces, opts, now)
       const cascade = rootCascade(intake.controller, opts)
       // The breaker counts `down` settlements via a journal decorator, so it sees every child
       // failure without intercepting `scope.next()`. Tripping aborts the same controller.
       const breaker = createIntensityBreaker(opts, () => cascade.abort('intensity breaker tripped'))
       const journal = wrapJournalForBreaker(opts.journal, breaker)
-      const scope = createRootScope<Out>(intake, opened, journal, now)
+      const scope = createRootScope<Out>(intake, opened, journal, now, cascade.cancelled)
       // The supervisor never `spawn`s on it, so the readout and join barrier are `Out`-agnostic.
       const openScope = scope as unknown as Scope<unknown>
       const ownerControl = runtimeOwnedScopeOwnerControl(root)
@@ -119,6 +129,9 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
           deadline,
           now,
         })
+        ended = true
+        // Nothing opens an environment from here on, so no other run waits for the check below.
+        await closePlaces()
         // The run's tree, not this process's: a resumed run carries the prior process's committed
         // nodes, so `tree` covers the work `spentTotal` bills for.
         intake.persistence.assertAvailable()
@@ -152,6 +165,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         runEpochMs: opened.runEpochMs,
       })
     } finally {
+      await closePlaces()
       rootLease?.release()
     }
   }
@@ -227,6 +241,7 @@ function createRootScope<Out>(
   opened: OpenedRunTree,
   journal: ReturnType<typeof wrapJournalForBreaker>,
   now: () => number,
+  runCancelled: AbortSignal,
 ): Scope<Out> {
   const { opts } = intake
   // The root's latest materialization: its first, or a later segment's (a seat, or a root segment).
@@ -248,6 +263,9 @@ function createRootScope<Out>(
     depth: 0,
     maxDepth: opts.maxDepth ?? DEFAULT_MAX_DEPTH,
     workerSlots: intake.slots,
+    ...(intake.environmentPlaces === undefined
+      ? {}
+      : { environmentPlaces: intake.environmentPlaces }),
     ...(opts.reservationPolicy
       ? { reservationPolicy: opts.reservationPolicy, ownerBudget: opts.budget }
       : {}),
@@ -255,6 +273,7 @@ function createRootScope<Out>(
     ...(intake.budgetStopHoldMs === undefined ? {} : { budgetStopHoldMs: intake.budgetStopHoldMs }),
     ...(opts.judgeWorker === undefined ? {} : { judgeWorker: opts.judgeWorker }),
     signal: intake.controller.signal,
+    runCancelled,
     now,
     hooks: opts.hooks,
     ...(opts.retainedResume ? { retainedResume: opts.retainedResume } : {}),
@@ -358,7 +377,7 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
     opts,
     now,
     persistence,
-    retainedAtSettlement: opts.retainedAtSettlement ?? (opts.resume === true ? 'keep' : 'release'),
+    retainedAtSettlement: keepsRetained(opts) ? 'keep' : 'release',
     resumeFrom: root.opened.resumeFrom,
     teardownUnconfirmed: [],
     teardownSeq: 0,
@@ -369,6 +388,7 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
   let rootStarted = false
   try {
     await startScopeRecoveries(scope)
+    intake.environmentPlaces?.recovered()
     const out = (await runAbortable(
       () => {
         rootStarted = true
@@ -446,9 +466,10 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
 /**
  * The deadline stops the root's turn, not work already handed in: the root's own accepted result
  * first, then what its workers finished. A worker settles `done` after the deadline only when its
- * result was accepted or its work had ended before it, so every such row counts, and the root's own
- * check decides. That check gets the time an accepted turn gets to end. When it gives no answer the
- * run still ends on its deadline, with the reason beside it.
+ * result was accepted, its work had ended before it, or it finished while no supervisor ran and was
+ * read back (`FinishedReadBack`). Every such row counts, and the root's own check decides. That
+ * check gets the time an accepted turn gets to end. When it gives no answer the run still ends on
+ * its deadline, with the reason beside it.
  */
 async function finishStoppedRoot<Out>(
   settled: RootSettled<Out>,

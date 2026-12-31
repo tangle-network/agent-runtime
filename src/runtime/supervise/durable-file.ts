@@ -111,9 +111,14 @@ export async function publishExclusiveDurablePiecesAsync(
     return await runFencedAsync('publishStagedFile', publishStagedFenced, temporaryPath, filePath)
   } catch (error) {
     // The failure that stopped the write is the one to report.
-    await runFencedAsync('removeStagedFile', removeStagedFenced, temporaryPath).catch(() => {})
+    await removeRunFileAsync(temporaryPath).catch(() => {})
     throw error
   }
+}
+
+/** Remove a file only the run's holder may take away, under the run's fence. */
+export function removeRunFileAsync(filePath: string): Promise<void> {
+  return runFencedAsync('removeStagedFile', removeStagedFenced, filePath)
 }
 
 /** The fenced staged append the durable writer runs. @internal */
@@ -144,7 +149,7 @@ export function publishStagedFenced(temporaryPath: string, filePath: string): bo
   })
 }
 
-/** The fenced removal of an unpublished staged file the durable writer runs. @internal */
+/** The fenced removal the durable writer runs. @internal */
 export function removeStagedFenced(temporaryPath: string): void {
   fenceRunWrite(() => rmSync(temporaryPath, { force: true }))
 }

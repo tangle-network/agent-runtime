@@ -71,7 +71,7 @@ function isBridgeSilence(error: unknown): boolean {
 const routedModels = new Map<string, Map<string, BridgeModelRoute>>()
 
 /** What a bridge's `GET /v1/capabilities?model=` says about the backend that serves a model. */
-interface BridgeModelRoute {
+export interface BridgeModelRoute {
   /** The backend's stream reports each tool call when it starts and again when it ends, the
    *  facts `modelSilenceMs` needs to tell model silence from a running tool. */
   readonly toolCallSpans: boolean
@@ -381,7 +381,27 @@ export interface ActiveBridgeRun {
   transportAttempts: number
   lastEventId: number
   terminal: boolean
-  cancelInFlight?: Promise<boolean>
+  /** The run's status in the bridge's answer to a cancel, once terminal: only `cancelled` says that
+   *  the cancel ended it. */
+  endedAs?: string
+  /** The failure the run itself reported in its stream. */
+  upstreamError?: Error
+  /** The Bridge closed the run without proof that its agent stopped. It never changes the status of
+   *  a closed run, so it is not asked again; the end of the stream does not settle it either. */
+  stopUnproven?: boolean
+  cancelInFlight?: Promise<BridgeRunEnding>
+}
+
+/** What a cancel answer proves. `unknown`: the Bridge closed the run, but its agent may still run. */
+export type BridgeRunEnding = 'stopped' | 'unknown' | 'live'
+
+/** The statuses with which the Bridge states that a closed run is over. This is the Bridge's word,
+ *  not evidence that the whole process tree is gone. `terminal: true` states even less: the Bridge
+ *  also closes a run as `unknown`. */
+const BRIDGE_STOPPED_STATUSES: ReadonlySet<unknown> = new Set(['done', 'error', 'cancelled'])
+
+export function bridgeRunStopped(run: ActiveBridgeRun): boolean {
+  return run.terminal && run.stopUnproven !== true
 }
 
 export const BRIDGE_CANCEL_LONG_POLL_MS = 30_000
@@ -437,7 +457,6 @@ export async function* streamDurableBridgeRun(
   args: StreamDurableBridgeRunArgs,
 ): AsyncIterable<BridgeStreamChunk> {
   let reconnects = 0
-  let pendingUpstreamError: Error | undefined
 
   for (;;) {
     let res: BridgeResponse
@@ -500,7 +519,7 @@ export async function* streamDurableBridgeRun(
           )
         }
         args.run.lastEventId = event.id
-        if (event.error) pendingUpstreamError = event.error
+        if (event.error) args.run.upstreamError = event.error
         if (event.chunk?.profileMaterialization) {
           const receipt = assertBridgeProfileMaterialization(
             event.chunk.profileMaterialization,
@@ -542,7 +561,7 @@ export async function* streamDurableBridgeRun(
         // `prompt.systemPrompt` and named `prompt.appendSystemPrompt` as the fix was read as a
         // dead seat and abandoned after 12 attempts. This mirrors the no-DONE path below, which
         // has preserved the provider's actual diagnostic since it was written.
-        if (pendingUpstreamError) throw pendingUpstreamError
+        if (args.run.upstreamError) throw args.run.upstreamError
         // Also TRANSPORT: a bridge that advertises the capability emits this receipt on every
         // healthy turn, so its absence WITH NO REPORTED ERROR means the turn did not survive to
         // send it — the same mid-stream death as above, arriving as a missing field instead of an
@@ -555,13 +574,13 @@ export async function* streamDurableBridgeRun(
         )
       }
       args.run.terminal = true
-      if (pendingUpstreamError) throw pendingUpstreamError
+      if (args.run.upstreamError) throw args.run.upstreamError
       return
     }
     // Preserve the provider's actual diagnostic even when a non-conforming
     // bridge drops the final [DONE]. The run remains nonterminal in our local
     // state, so teardown still has to cancel and obtain real terminal proof.
-    if (pendingUpstreamError) throw pendingUpstreamError
+    if (args.run.upstreamError) throw args.run.upstreamError
     if (args.signal.aborted) throw turnAbortedError(args.signal)
     if (reconnects >= args.maxReconnects) {
       throw new ValidationError(
@@ -598,7 +617,7 @@ export async function assertBridgeExecutionCapabilities(
   seam: ResolvedBridgeSeam,
   signal: AbortSignal,
   requiresRuntimeAttachments: boolean,
-): Promise<void> {
+): Promise<BridgeModelRoute> {
   const response = await bridgeGet(seam, '/', 0, signal)
   if (response.status < 200 || response.status >= 300) {
     throw bridgeUpstreamError(
@@ -652,6 +671,8 @@ export async function assertBridgeExecutionCapabilities(
       providerDispatch: 'not_started',
     })
   }
+  const base = seam.bridgeUrl.replace(/\/$/, '')
+  return routedModels.get(base)?.get(seam.model) ?? { toolCallSpans: false }
 }
 
 /** The subset of `Response` `streamBridgeSession` consumes: status gate, an error
@@ -834,10 +855,11 @@ export async function requestBridgeRunCancellation(
   seam: BridgeSeam,
   run: ActiveBridgeRun,
   waitMs: number,
-): Promise<boolean> {
-  if (run.terminal) return true
+): Promise<BridgeRunEnding> {
+  if (run.stopUnproven) return 'unknown'
+  if (run.terminal) return 'stopped'
   if (run.cancelInFlight) return run.cancelInFlight
-  const work = (async (): Promise<boolean> => {
+  const work = (async (): Promise<BridgeRunEnding> => {
     const response = await bridgeCancelPost(seam, run, waitMs)
     if (response.status === 404) {
       throw new ValidationError(
@@ -852,7 +874,7 @@ export async function requestBridgeRunCancellation(
     assertBridgeIdentityHeaders(response.headers, run)
     let parsed: {
       terminal?: unknown
-      run?: { id?: unknown; requestDigest?: unknown; terminal?: unknown }
+      run?: { id?: unknown; requestDigest?: unknown; terminal?: unknown; status?: unknown }
     }
     try {
       parsed = JSON.parse(response.text) as typeof parsed
@@ -871,10 +893,13 @@ export async function requestBridgeRunCancellation(
       )
     }
     if (response.status === 200 && parsed.terminal === true) {
+      if (typeof parsed.run.status === 'string') run.endedAs = parsed.run.status
+      run.stopUnproven = !BRIDGE_STOPPED_STATUSES.has(parsed.run.status)
+      if (run.stopUnproven) return 'unknown'
       run.terminal = true
-      return true
+      return 'stopped'
     }
-    if (response.status === 202 && parsed.terminal === false) return false
+    if (response.status === 202 && parsed.terminal === false) return 'live'
     throw new ValidationError(
       `bridgeExecutor: cancel ${run.id} status ${response.status} disagreed with terminal=${String(parsed.terminal)}`,
     )
@@ -887,13 +912,14 @@ export async function requestBridgeRunCancellation(
   }
 }
 
+/** Ask until the Bridge closes the run or the grace ends. An `unknown` ending is final too: waiting
+ *  or asking again cannot prove more. */
 export async function cancelBridgeRunToTerminal(
   seam: BridgeSeam,
   run: ActiveBridgeRun,
   grace: number | 'brutalKill' | 'infinity',
   stopSignal?: AbortSignal,
-): Promise<boolean> {
-  if (run.terminal) return true
+): Promise<BridgeRunEnding> {
   const deadline =
     grace === 'infinity'
       ? undefined
@@ -901,8 +927,8 @@ export async function cancelBridgeRunToTerminal(
   let first = true
   for (;;) {
     const remaining = deadline === undefined ? BRIDGE_CANCEL_LONG_POLL_MS : deadline - Date.now()
-    if (!first && remaining <= 0) return false
-    if (!first && stopSignal?.aborted) return false
+    if (!first && remaining <= 0) return 'live'
+    if (!first && stopSignal?.aborted) return 'live'
     const waitMs = Math.max(
       0,
       Math.min(
@@ -910,10 +936,10 @@ export async function cancelBridgeRunToTerminal(
         deadline === undefined ? remaining : Math.max(0, remaining),
       ),
     )
-    const terminal = await requestBridgeRunCancellation(seam, run, waitMs)
-    if (terminal) return true
+    const ending = await requestBridgeRunCancellation(seam, run, waitMs)
+    if (ending !== 'live') return ending
     first = false
-    if (deadline !== undefined && Date.now() >= deadline) return false
+    if (deadline !== undefined && Date.now() >= deadline) return 'live'
     await new Promise<void>((resolve) => setTimeout(resolve, 10))
   }
 }

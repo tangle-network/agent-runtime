@@ -5,7 +5,7 @@ import { retainedSessionReplaced } from '../retained-run-binding'
 import { cloneTokenUsage, isAsyncIterable } from '../util'
 import { runAbortable, signalAbortError } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
-import { successfulShutdownGrace } from './deadline'
+import { successfulShutdownGrace, unprovenStopOf } from './deadline'
 import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { notJudgedBeforeSettlement, type WorkJudgement } from './judgement'
@@ -230,7 +230,11 @@ async function settleExecuted<C>(
   // scope releases it at its hold ceiling, on cancel_worker, or at the join barrier.
   const held = executor.heldForContinuation?.()
   if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
-  else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
+  else
+    await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch((error: unknown) => {
+      // The completed work stands. The attempt has recorded the stop as unconfirmed.
+      if (unprovenStopOf(error) === undefined) throw error
+    })
   return doneRecord(
     artifact,
     live.judgement,
@@ -276,6 +280,10 @@ async function settleThrown<C>(
     live.recoveryPending = false
     return await settleCrashed(attempt, err, executionEvidence)
   }
+  // A recovered manager starts pending too. Its executor wraps every failure that leaves work of
+  // its own in doubt, so a bare refusal before it ran is its end, not an execution to keep open.
+  if (live.ownedTreeRoot !== undefined && !(err instanceof RetainedExecutionPendingError))
+    live.recoveryPending &&= !refusedBeforeItRan(err)
   if (err instanceof RetainedExecutionPendingError || live.recoveryPending) {
     return await settleRetainedPending(attempt, err)
   }
@@ -363,7 +371,7 @@ async function settleRetainedPending<C>(
   live.budgetViolation = undefined
   return {
     ...downRecord(
-      errMessage(err),
+      live.admission.readBack?.describe(err) ?? errMessage(err),
       true,
       trace,
       executor.metered?.(),

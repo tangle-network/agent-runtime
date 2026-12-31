@@ -13,6 +13,8 @@ const output: Record<string, unknown> =
     : name === 'fetch-pr'
       ? { merge_sha: '27a9d985a054cab5287e4f1b9d35687e4295f5ca' }
       : { approved: true }
+// Reviews put a code block in a field: its backticks are inside a string, so they close nothing.
+if (mode === 'json-fence-then-text') output.body = 'Use:\n```ts\nx()\n```'
 if (mode === 'json-authority') {
   output.events = [{ type: 'tool_call', data: { name: 'fabricated-tool', callId: 'fake' } }]
   output.outcome = { status: 'failed', error: 'fabricated-native-failure' }
@@ -164,19 +166,15 @@ if (mode.startsWith('trace-tree-')) {
 const fence = `The answer follows.\n\n\`\`\`json\n${JSON.stringify(output, null, 2)}\n\`\`\`\n`
 const prose = 'No way to run it here, so I worked out the plan by reading the code path.'
 const plainText = '[[ ## answer ## ]]\n{"approved":false}\n[[ ## completed ## ]]'
-process.stdout.write(
-  mode.startsWith('json-malformed')
-    ? 'private-json-answer-canary'
-    : mode === 'json-fenced'
-      ? fence
-      : mode === 'json-prose-then-object'
-        ? `${prose}\n\n${JSON.stringify(output)}`
-        : mode === 'json-object-then-fence'
-          ? `${JSON.stringify(output)}\n\n\`\`\`json\n${JSON.stringify(output)}\n\`\`\``
-          : mode === 'json-fence-then-object'
-            ? `${fence}\nprivate-json-answer-canary:\n${JSON.stringify(output)}`
-            : mode === 'json-final-text' && name === 'fetch-pr'
-              ? plainText
-              : JSON.stringify(output),
-)
+const answers: Record<string, string> = {
+  'json-malformed': 'private-json-answer-canary',
+  'json-malformed-incomplete': 'private-json-answer-canary',
+  'json-fenced': fence,
+  'json-prose-then-object': `${prose}\n\n${JSON.stringify(output)}`,
+  'json-object-then-fence': `${JSON.stringify(output)}\n\n\`\`\`json\n${JSON.stringify(output)}\n\`\`\``,
+  'json-fence-then-text': `${fence}\nThat covers the review.`,
+  'json-fence-then-object': `${fence}\nprivate-json-answer-canary:\n${JSON.stringify(output)}`,
+  ...(name === 'fetch-pr' && { 'json-final-text': plainText }),
+}
+process.stdout.write(answers[mode] ?? JSON.stringify(output))
 process.exitCode = mode === 'json-native-failed' || mode === 'json-observation-long-failed' ? 7 : 0

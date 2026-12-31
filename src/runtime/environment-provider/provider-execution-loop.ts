@@ -1,12 +1,14 @@
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
 import { harnessTranscriptUnavailable } from '../harness-transcript'
 import { freezeControlRef } from '../retained-run-binding'
+import { runtimeLimitCount } from '../runtime-limits'
 import { linkAbort } from '../supervise/abortable'
 import {
   finalizeRuntimeOwnedPendingExecutor,
   runtimeOwnedExecutorMaterialization,
 } from '../supervise/materialization'
-import type { RetainedExecutorContext } from '../supervise/retained-executor'
+import type { CarriedModelSelection, RetainedExecutorContext } from '../supervise/retained-executor'
+import { nextModelSelection } from '../supervise/retained-owner-model-selection'
 import type { MaterializedResources, Spend, UsageEvent } from '../supervise/types'
 import {
   reportedResetAt,
@@ -21,7 +23,14 @@ import {
   type StreamProviderExecutorArgs,
   streamProviderExecutor,
 } from './provider-invocation'
+import { profileOnModel } from './provider-turn-input'
 import { ValidationError } from './provider-validation-error'
+
+/** Turns in a row that ended without work: refused for capacity or silent, and silent alone. */
+interface IdleTurns {
+  readonly refused: number
+  readonly silent: number
+}
 
 interface Invocation {
   task: unknown
@@ -119,11 +128,12 @@ function invocationArgs(
   continued: boolean,
 ): StreamProviderExecutorArgs {
   const { state, options, provider, node, nativeControl } = scope
+  const selected = invocation.retention?.modelSelection?.request.modelChange.model
   return {
     provider,
     scope,
-    profile: scope.profile,
-    createProfile: scope.createProfile,
+    profile: profileOnModel(scope.profile, selected),
+    createProfile: profileOnModel(scope.createProfile, selected),
     task: invocation.task,
     signal,
     ...(node === undefined ? {} : { node }),
@@ -140,6 +150,7 @@ function invocationArgs(
       invocation.retention?.continueInvocation !== undefined,
     onRetained: (handle) => {
       state.retained = handle
+      state.retainedSuperseded = false
       state.workspaceControlRef = freezeControlRef(handle.controlRef)
       state.providerSessionId = state.workspaceControlRef.sessionId
       nativeControl.cancelRetainedOnManagerStop(handle)
@@ -208,11 +219,17 @@ export async function* runProviderExecution(
     const executionStartedAt = Date.now() - (retention?.priorSpent?.ms ?? 0)
     let invocation: Invocation = { task, retention, executionId: scope.executionId, recovering }
     let carried: Spend | undefined = retention?.priorSpent
-    let refusalsInARow = 0
+    let idle: IdleTurns = { refused: 0, silent: 0 }
     for (let attempt = 1; ; attempt += 1) {
       const continued = attempt > 1
       state.transcriptTask = invocation.task
       state.transcriptResult = undefined
+      if (continued) {
+        // What stopped the earlier turn says nothing about this one.
+        state.retainedSuperseded = true
+        state.dispatchedRun = undefined
+        state.harnessStopped = false
+      }
       if (continued && state.environment !== undefined) {
         state.harnessTranscript = harnessTranscriptUnavailable('capture-did-not-run')
         // A resumed turn can change this same workspace. Its predecessor's receipt cannot
@@ -238,7 +255,10 @@ export async function* runProviderExecution(
       ) {
         linked.signal.throwIfAborted()
         const correction = formatCorrection(invocation.task, ended.formatError)
-        const next = await invocation.retention.continueInvocation(correction)
+        const next = await invocation.retention.continueInvocation(
+          correction,
+          await nextInvocationModel(scope, invocation.retention, linked.signal),
+        )
         if (
           !next.executionId ||
           next.priorSession?.sessionId !== state.retained?.controlRef.sessionId ||
@@ -263,11 +283,11 @@ export async function* runProviderExecution(
         invocation,
         ended,
         attempt,
-        refusalsInARow,
+        idle,
         linked.signal,
       )
       if (next === undefined) return
-      refusalsInARow = next.refusalsInARow
+      idle = next.idle
       carried = ended.spent
       invocation = next.invocation
     }
@@ -278,15 +298,45 @@ export async function* runProviderExecution(
   }
 }
 
+/** The model a continued worker runs on: an operator's change holds for the rest of its session. */
+async function nextInvocationModel(
+  scope: ProviderExecutorScope,
+  retention: RetainedExecutorContext | undefined,
+  signal: AbortSignal,
+): Promise<CarriedModelSelection | undefined> {
+  const run = scope.state.retained?.controlRef
+  if (run === undefined) return undefined
+  const { capacityRetryWindowMs } = scope.options
+  // A known choice can hold the worker here until its deadline, so its lead must see why.
+  scope.state.waitingNote = 'waiting for the provider to say which model the next turn runs on'
+  try {
+    return await nextModelSelection(
+      {
+        run,
+        provider: scope.provider,
+        known: retention?.modelChanges?.at(-1) ?? retention?.modelSelection,
+        signal,
+      },
+      {
+        ...(retention?.deadlineMs === undefined ? {} : { deadlineMs: retention.deadlineMs }),
+        ...(capacityRetryWindowMs === undefined ? {} : { capacityRetryWindowMs }),
+        onEvidence: retention?.onEvidence,
+      },
+    )
+  } finally {
+    scope.state.waitingNote = undefined
+  }
+}
+
 /** After a refused turn, wait out the pause and open the continuation; undefined ends the execution. */
 async function pauseForContinuation(
   scope: ProviderExecutorScope,
   invocation: Invocation,
   ended: ProviderInvocationEnd,
   attempt: number,
-  refusalsBefore: number,
+  before: IdleTurns,
   signal: AbortSignal,
-): Promise<{ invocation: Invocation; refusalsInARow: number } | undefined> {
+): Promise<{ invocation: Invocation; idle: IdleTurns } | undefined> {
   const { state, options, provider } = scope
   const refusal = ended.unavailable
   const continueInvocation = invocation.retention?.continueInvocation
@@ -298,13 +348,20 @@ async function pauseForContinuation(
     return undefined
   }
   // The same pause rule a driver follows: doubling per refusal in a row, restarting after a
-  // refused turn that still did work. Only the deadline, cancellation and budget end it.
-  const refusalsInARow = ended.madeProgress ? 1 : refusalsBefore + 1
+  // refused turn that still did work. Only the deadline, cancellation and budget end it, and too
+  // many silent turns in a row. A stopped turn often reports no usage, so what it did counts too; a
+  // refusal between two silent turns says nothing about the model.
+  const madeProgress = ended.madeProgress || refusal.silent?.worked === true
+  const idle: IdleTurns = {
+    refused: madeProgress ? 1 : before.refused + 1,
+    silent: (madeProgress ? 0 : before.silent) + (refusal.silent === undefined ? 0 : 1),
+  }
+  if (refusal.silent && idle.silent >= runtimeLimitCount('same-cause-attempts')) return undefined
   const now = Date.now()
   const reset = unavailableResumeAt(reportedResetAt(refusal, now), now)
   const pauseMs =
     reset === undefined
-      ? unavailablePauseMs(refusalsInARow, options.unavailablePause || {})
+      ? unavailablePauseMs(idle.refused, options.unavailablePause || {})
       : Math.max(1_000, reset - now)
   await invocation.retention?.onPause?.({
     attempt,
@@ -312,20 +369,23 @@ async function pauseForContinuation(
     cause: refusal.cause,
     attemptMs: ended.durationMs,
     pauseMs,
-    madeProgress: ended.madeProgress,
+    madeProgress,
   })
   await sleep(pauseMs, signal)
   // Cancelled or past its deadline during the pause: the refused turn's committed result is
   // the execution's outcome, and the kept environment is released by teardown.
   signal.throwIfAborted()
-  const next = await continueInvocation(scope.continuationTask)
+  const next = await continueInvocation(
+    scope.continuationTask,
+    await nextInvocationModel(scope, invocation.retention, signal),
+  )
   if (next.executionId === undefined) {
     throw new ValidationError(
       `providerAsExecutor(${provider.name}): a continuation has no execution id of its own`,
     )
   }
   return {
-    refusalsInARow,
+    idle,
     invocation: {
       task: scope.continuationTask,
       retention: next,

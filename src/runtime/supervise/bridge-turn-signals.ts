@@ -13,6 +13,8 @@ export class BridgeTurnSignals {
   private openToolCalls = 0
   private silenceTimer: ReturnType<typeof setTimeout> | undefined
   private readonly clearTimer: (() => void) | undefined
+  /** The bound on model silence in this turn. */
+  silenceMs: number
 
   constructor(
     private readonly external: AbortSignal,
@@ -34,6 +36,14 @@ export class BridgeTurnSignals {
             true,
           )
         : undefined
+    this.silenceMs = seam.modelSilenceMs ?? Number.POSITIVE_INFINITY
+    this.listenForModel()
+  }
+
+  /** The bound for a turn whose caller set none, once its route has said that it reports calls. */
+  boundSilence(silenceMs: number): void {
+    if (this.seam.modelSilenceMs !== undefined) return
+    this.silenceMs = silenceMs
     this.listenForModel()
   }
 
@@ -44,11 +54,11 @@ export class BridgeTurnSignals {
   private listenForModel(): void {
     if (this.silenceTimer !== undefined) clearTimeout(this.silenceTimer)
     this.silenceTimer = undefined
-    if (this.seam.modelSilenceMs === undefined || this.openToolCalls > 0) return
+    if (!Number.isFinite(this.silenceMs) || this.openToolCalls > 0) return
     this.silenceTimer = setTimeout(() => {
       this.silent = true
       this.abortTurn()
-    }, this.seam.modelSilenceMs)
+    }, this.silenceMs)
     this.silenceTimer.unref?.()
   }
 

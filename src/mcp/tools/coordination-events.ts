@@ -14,7 +14,12 @@ import type {
   DownMessageDeliveryAttempt,
   DownMessageEvent,
 } from './coordination-messages'
-import type { QuestionEscalationRecord, QuestionRecord } from './coordination-questions'
+import type { OperatorOperationRecord } from './coordination-operations'
+import type {
+  QuestionEscalationRecord,
+  QuestionRecord,
+  SilentQuestionDecision,
+} from './coordination-questions'
 import type { RouteFlowEvent } from './coordination-route-contracts'
 
 /** Every message on the one typed pipe. UP (child→parent): question / settled / finding — queued for
@@ -25,6 +30,13 @@ import type { RouteFlowEvent } from './coordination-route-contracts'
  *  Receipts are never auto-delivered on restart. New kinds are additive. */
 export type CoordinationEvent =
   | { readonly type: 'question'; readonly question: QuestionRecord }
+  /** A question was deferred or escalated. Record-only. Its own kind, so that whoever prompts a
+   *  person on `question` never asks twice; an answered question has an `answer` instead. */
+  | {
+      readonly type: 'question-decision'
+      readonly questionId: string
+      readonly decision: SilentQuestionDecision
+    }
   | { readonly type: 'settled'; readonly worker: SettledWorker }
   | { readonly type: 'finding'; readonly finding: AnalystFindingEvent }
   /** A direct manager result that passed its injected completion check. Record-only: the caller
@@ -41,6 +53,9 @@ export type CoordinationEvent =
   | { readonly type: 'answer'; readonly down: DownMessageEvent; readonly questionId: string }
   | { readonly type: 'instruction'; readonly instruction: ContinuationInstruction }
   | { readonly type: 'delivery-attempt'; readonly attempt: DownMessageDeliveryAttempt }
+  /** One operator steer or cancel, by its caller's id. Record-only; it never holds the instruction
+   *  or the reason. The last row of an id is its receipt. */
+  | { readonly type: 'operation'; readonly operation: OperatorOperationRecord }
   | { readonly type: 'mail'; readonly mail: PeerMailEvent }
   /** A question left this manager through `ask_parent`, and what became of it. Record-only: the
    *  asker already holds the outcome, and an escalation is evidence for the operator, not an item
@@ -199,6 +214,8 @@ export interface ManagerWake {
   readonly live: ReadonlyArray<Record<string, unknown>>
   /** How many more workers can start now; `null` when uncapped. */
   readonly freeSlots: number | null
+  /** Why held environment places do not come free for the workers that wait for one. */
+  readonly environmentWait?: { readonly waiting: number; readonly for: ReadonlyArray<string> }
   /** How long the manager waited, with no model turn, before this wake. */
   readonly idleMs: number
   /** Heartbeats that elapsed with every live worker still progressing, and woke no turn. */
@@ -301,6 +318,7 @@ export const JOURNAL_READ_BOUNDS = Object.freeze({
  *  JSON Schema AND filters on it, so the schema cannot promise a kind the filter drops. */
 export const journalEventKinds = [
   'question',
+  'question-decision',
   'settled',
   'finding',
   'submission',
@@ -308,6 +326,7 @@ export const journalEventKinds = [
   'answer',
   'instruction',
   'delivery-attempt',
+  'operation',
   'mail',
   'escalation',
   'analyst-defined',

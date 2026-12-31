@@ -19,6 +19,7 @@ import type {
 import type { ProviderExecutorOptions } from './provider-executor-admission'
 import type { ProviderFileOutput } from './provider-file-output'
 import type { providerMaterialization } from './provider-materialization'
+import type { ToolCallReports } from './provider-model-silence'
 import type { createProviderNativeControl } from './provider-retention-lifecycle'
 
 /** Everything one provider executor knows about its environment, capture generation and release. */
@@ -30,8 +31,21 @@ export class ProviderExecutorState {
   environment: AgentEnvironment | undefined
   /** When the last provider event of this execution arrived (epoch ms). */
   lastEventAt: number | undefined
+  readonly toolCallReports: ToolCallReports = { starts: false, endsOnly: new Set() }
   artifact: ExecutorResult<unknown> | undefined
   retained: RetainedRunHandle | undefined
+  /** `retained` belongs to an earlier turn: a later one has started, or may have. */
+  retainedSuperseded = false
+  /** The run the provider accepted for the current turn, known before the turn has a handle. */
+  dispatchedRun: AgentExactRunControlRef | undefined
+  /** The run of the current turn. Undefined while its dispatch has not been answered. */
+  get currentRun(): AgentExactRunControlRef | undefined {
+    return this.retained === undefined || this.retainedSuperseded
+      ? this.dispatchedRun
+      : this.retained.controlRef
+  }
+  /** What the execution waits for between two turns; its lead reads it as `WorkerProgress.note`. */
+  waitingNote: string | undefined
   pending = false
   /**
    * The child's harness transcript, read out of the live environment. It is held HERE, not only in
@@ -76,7 +90,8 @@ export class ProviderExecutorState {
   workspaceRunActive = false
   providerSessionId: string | null = null
   workspaceControlRef: AgentExactRunControlRef | undefined
-  /** Whether the provider confirmed this execution's harness stopped. */
+  /** Whether the provider confirmed this execution's harness stopped. Without a `currentRun` it
+   *  is only known of an earlier turn, which allows a release and proves nothing about this one. */
   harnessStopped = false
   /** Settles when `harnessTranscript` is final for the running invocation
    *  (`Executor.harnessTranscriptSettled`); settled between invocations. */

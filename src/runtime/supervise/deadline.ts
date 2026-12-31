@@ -238,6 +238,21 @@ export function recoveredChildDeadlineAt(
 /** One answer from `Executor.teardown`. */
 export type TeardownAnswer = Awaited<ReturnType<Executor<unknown>['teardown']>>
 
+/** A teardown that answered, and did not confirm. */
+class TeardownUnconfirmedError extends ValidationError {
+  constructor(readonly answer: TeardownAnswer) {
+    super(`executor teardown reported destroyed=false${answer.detail ? `: ${answer.detail}` : ''}`)
+  }
+}
+
+/** The answer of a teardown that left only the stop of an agent without proof. It is no verdict on
+ *  a turn that had completed. */
+export function unprovenStopOf(error: unknown): TeardownAnswer | undefined {
+  return error instanceof TeardownUnconfirmedError && error.answer.stopUnproven === true
+    ? error.answer
+    : undefined
+}
+
 /** Invoke teardown once and bound how long the runtime waits for its acknowledgement. A hard
  * execution deadline always wins; without one, numeric grace gets a short acknowledgement
  * allowance and a brutal kill gets only that allowance. Explicit `infinity` remains unbounded
@@ -296,25 +311,26 @@ export async function teardownExecutor<Out>(
     }
   }
 
-  if (!receipt.destroyed) {
-    throw new ValidationError(
-      `executor teardown reported destroyed=false${receipt.detail ? `: ${receipt.detail}` : ''}`,
-    )
-  }
+  if (!receipt.destroyed) throw new TeardownUnconfirmedError(receipt)
 }
 
 /**
  * The optional teardown surfaces a wrapping executor forwards, so wrapping never changes how a
  * child is released: the acknowledgement window a remote teardown needs, the release of a
- * retained execution at root settlement, and the environments an unconfirmed teardown names for
- * a sweeper. A wrapper that dropped `releaseRetained` left every retained child it wrapped
- * running after settlement. Each surface is present only when the inner executor implements it.
+ * retained execution at root settlement, the environments an unconfirmed teardown names for a
+ * sweeper, and whether the work inside them has stopped. A wrapper that dropped `releaseRetained`
+ * left every retained child it wrapped running after settlement. Each surface is present only when
+ * the inner executor implements it.
  */
 export function teardownSurfaces(
   inner: Executor<unknown>,
 ): Pick<
   Executor<unknown>,
-  'teardownTimeoutMs' | 'releaseRetained' | 'heldEnvironments' | 'heldForContinuation'
+  | 'teardownTimeoutMs'
+  | 'releaseRetained'
+  | 'heldEnvironments'
+  | 'executionStopped'
+  | 'heldForContinuation'
 > {
   return {
     ...(inner.teardownTimeoutMs === undefined
@@ -326,6 +342,9 @@ export function teardownSurfaces(
     ...(inner.heldEnvironments === undefined
       ? {}
       : { heldEnvironments: () => inner.heldEnvironments!() }),
+    ...(inner.executionStopped === undefined
+      ? {}
+      : { executionStopped: () => inner.executionStopped!() }),
     ...(inner.heldForContinuation === undefined
       ? {}
       : { heldForContinuation: () => inner.heldForContinuation!() }),

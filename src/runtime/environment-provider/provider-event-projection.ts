@@ -22,6 +22,7 @@ import { isSandboxTerminalEvent, sandboxTerminalUsageField } from '../sandbox-ev
 import { ANSWER_INCOMPLETE } from '../sandbox-outcome'
 import { turnFailureOf, turnRemediationOf } from '../supervise/executor-outcome'
 import type { ExecutorResult, ResultBlobStore } from '../supervise/types'
+import { finalJson } from './final-json'
 import type { ProviderLeafOut } from './provider-executor-admission'
 
 export function sandboxEventFromEnvironmentEvent(event: AgentEnvironmentEvent): SandboxEvent {
@@ -171,6 +172,8 @@ export function createProviderFailureLedger(): {
   observe(event: AgentEnvironmentEvent, sandboxEvent: SandboxEvent): void
   /** The run finished and the end of its answer, with its use, did not arrive. */
   answerCut(): boolean
+  /** The provider reported that the run finished its work. */
+  succeeded(): boolean
   finish():
     | (AgentRunOutcome & {
         failure?: AgentTurnFailure
@@ -184,6 +187,7 @@ export function createProviderFailureLedger(): {
   let cut = false
   return {
     answerCut: () => cut,
+    succeeded: () => succeeded,
     observe(event, sandboxEvent) {
       const { data, type } = sandboxEvent
       const end = type === 'done' || type === 'result'
@@ -434,34 +438,6 @@ export function resultFromEvents(
   return { content: fallbackText, events }
 }
 
-/**
- * The JSON value that ends the final message settles it: the whole message, a fence ending it, or,
- * when it has no json fence, a line-start object ending it (the Bridge's rule in cli-bridge
- * src/runs/final-output.ts). Text after the value, including after a json fence, keeps it refused.
- */
-function finalJsonValue(text: string | undefined): string {
-  if (text === undefined) return ''
-  try {
-    JSON.parse(text)
-    return text
-  } catch {}
-  const fenced = /```(?:json)?[ \t]*\r?\n((?:(?!```)[\s\S])*)```\s*$/i.exec(text)?.[1]
-  if (fenced !== undefined) return fenced
-  if (/```json[ \t]*\r?\n[\s\S]*?\r?\n```/i.test(text)) return text
-  // A candidate is a whole object, so none parses unless the message ends with `}`; checking that
-  // first keeps a long unclosed prefix from costing one full parse per line.
-  if (!text.trimEnd().endsWith('}')) return text
-  // Last line-start `{` first; index 0 is the whole message, tried above.
-  for (let i = text.lastIndexOf('\n{'); i > 0; i = text.lastIndexOf('\n{', i - 1)) {
-    const candidate = text.slice(i + 1)
-    try {
-      JSON.parse(candidate)
-      return candidate
-    } catch {}
-  }
-  return text
-}
-
 /** Decode only the final assistant message, keeping the stream as evidence. A stream not wholly
  *  read is refused, not left pending: no later read completes an ended turn's stream. */
 export function jsonResultFromEvents(
@@ -516,13 +492,7 @@ export function jsonResultFromEvents(
           code: 'missing-final-text',
         })
   try {
-    return {
-      out: JSON.parse(finalJsonValue(text), (_key, value) => {
-        if (typeof value === 'number' && !Number.isFinite(value))
-          throw new SyntaxError('JSON number is not finite')
-        return value
-      }),
-    }
+    return { out: finalJson(text ?? '') }
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
     // SyntaxError messages can include private assistant text. Only an offset may enter the outcome.

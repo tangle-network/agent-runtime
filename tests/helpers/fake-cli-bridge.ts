@@ -14,6 +14,7 @@ export interface FakeBridgeTurn {
   readonly agent_profile: AgentProfile
   readonly runtime_attachments?: { mcp: Record<string, { url?: string }> }
   readonly messages: ReadonlyArray<{ role: string; content: string }>
+  readonly response_format?: { type: string }
 }
 
 export const FAKE_BRIDGE_RUN_DIGEST = `sha256:${'c'.repeat(64)}`
@@ -27,6 +28,8 @@ export interface FakeBridge {
 
 export async function startFakeBridge(
   turn: (body: FakeBridgeTurn, res: ServerResponse) => void | Promise<void>,
+  /** The status with which the nth cancel answer, counted from 1, closes the run. */
+  endingOf: (ask: number) => string | undefined = () => 'cancelled',
 ): Promise<FakeBridge> {
   const cancelled: string[] = []
   const server: Server = createServer((req, res) => {
@@ -66,7 +69,12 @@ export async function startFakeBridge(
       res.end(
         JSON.stringify({
           terminal: true,
-          run: { id: runId, requestDigest: FAKE_BRIDGE_RUN_DIGEST, terminal: true },
+          run: {
+            id: runId,
+            requestDigest: FAKE_BRIDGE_RUN_DIGEST,
+            terminal: true,
+            status: endingOf(cancelled.length),
+          },
         }),
       )
       return
@@ -102,13 +110,16 @@ export function openTurn(res: ServerResponse, body: FakeBridgeTurn): void {
   })
 }
 
-/** Answer one turn completely: text, usage with a provider cost receipt, the profile
- *  materialization receipt, and `[DONE]`. */
+/** Answer one turn completely: text, its value when the turn asked for JSON, usage with a provider
+ *  cost receipt, the profile materialization receipt, and `[DONE]`. */
 export function streamTurn(res: ServerResponse, body: FakeBridgeTurn, content: string): void {
   if (!res.headersSent) openTurn(res, body)
   const [harness, provider] = body.model.split('/')
   const frames = [
     { choices: [{ delta: { content } }] },
+    ...(body.response_format?.type === 'json_object'
+      ? [{ choices: [], final_output: JSON.parse(content) }]
+      : []),
     {
       usage: {
         prompt_tokens: 11,

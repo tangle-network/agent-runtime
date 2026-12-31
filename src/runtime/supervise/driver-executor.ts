@@ -13,14 +13,11 @@ import { bindRuntimeLimits } from '../runtime-limits'
 import { addSpend, unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import { type DeliverableSpec, gateFactoryOnDeliverable } from './completion-gate'
-import { isCredentialRefusal } from './credential-refusal'
 import { armAcceptedResultGrace, lastReportedActivityAt } from './deadline'
-import {
-  classifyDriverFailure,
-  DriverAttemptsExhaustedError,
-  moneyRefusal,
-} from './driver-attempt-evidence'
+import { driverWorkInDoubt } from './driver-in-doubt'
+import { environmentPlaceOf } from './environment-places'
 import { executableAgentSpecSnapshot } from './executable-spec'
+import { machineBoundDrives } from './machine-wait'
 import {
   attestRuntimeOwnedDeferredExecutor,
   runtimeOwnedScopeOwnerRuntime,
@@ -40,7 +37,7 @@ import {
   startScopeRecoveries,
   unconfirmedTeardowns,
 } from './scope'
-import { nestedTeardownScopes } from './scope-capabilities'
+import { NestedScopeNeverMountedError, nestedTeardownScopes } from './scope-capabilities'
 import type { TraceSource } from './trace-source'
 import { attestNestedDriverTreeOwner, driverRuntime, nestedDriverTreeRoot } from './tree-key'
 import type {
@@ -207,6 +204,8 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
   const deliver = driver.deliver?.bind(driver)
   const journal = spec.journal
   const seam = readNestedScopeSeam(ctx)
+  const place = environmentPlaceOf(ctx)
+  if (place !== undefined && machineBoundDrives.has(driver)) place.expected = true
 
   let artifact: ExecutorResult<unknown> | undefined
   // The nested subtree's driver INFERENCE, cached so the parent re-homes it on settle. Computed
@@ -426,38 +425,11 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
         } catch {
           // A missing tree or a malformed ledger must not mask the original error.
         }
-        const settledIds = new Set(
-          events
-            ?.filter((event) => event.kind === 'settled' || event.kind === 'cancelled')
-            .map((event) => event.id),
-        )
-        const terminalAdmissionRefusal = isTerminalAdmissionRefusal(err)
-        const turns = events?.filter(
-          (event) =>
-            event.id === seam.nodeId &&
-            (event.kind === 'execution-admitted' || event.kind === 'execution-result'),
-        )
-        const last = turns?.at(-1)
-        const inDoubt =
-          last?.kind === 'execution-result' && last.outcome?.success === false
-            ? events?.filter((event) => !turns?.includes(event))
-            : events
         if (
           driver.resultAccepted?.() === true ||
           spec.acceptedSubmission?.() === true ||
-          inDoubt?.some(
-            (event) =>
-              (event.kind === 'execution-admitted' &&
-                (event.admission.phase === 'dispatched' ||
-                  (event.id === seam.nodeId &&
-                    (event.admission.phase !== 'intent' || !terminalAdmissionRefusal)))) ||
-              event.kind === 'execution-result' ||
-              (event.kind === 'spawned' && event.parent !== undefined && !settledIds.has(event.id)),
-          )
+          driverWorkInDoubt(events ?? [], seam.nodeId, err)
         ) {
-          // Intent alone does not keep a definitive admission refusal pending, nor does a last own
-          // turn that committed a failed result (institutional-compiler-20261031c:s9). Any other
-          // admission, accepted output, or unfinished child still needs its original recovery.
           throw new RetainedExecutionPendingError(err, 'nested-recovery')
         }
         if (cleanupError !== undefined) throw cleanupError
@@ -474,7 +446,7 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
     metered(): Spend | undefined {
       return meteredSpend
     },
-    async teardown(): Promise<{ destroyed: boolean; detail?: string }> {
+    async teardown() {
       try {
         await closeActive('driver executor teardown')
       } finally {
@@ -482,12 +454,17 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
       }
       if (cleanupFailure !== undefined) throw cleanupFailure
       const unconfirmed = unconfirmedDescendants().filter(cleanupFailed)
-      return unconfirmed.length > 0
+      if (unconfirmed.length === 0) return { destroyed: true }
+      const names = unconfirmed.map((node) => node.id).join(', ')
+      const detail = `Nested executor cleanup is unconfirmed: ${names}`
+      // This manager's own agent, or one below it, may still run; its answer stands all the same.
+      return unconfirmed.every((node) => node.stopUnproven === true)
         ? {
             destroyed: false,
-            detail: `Nested executor cleanup is unconfirmed: ${unconfirmed.map((node) => node.id).join(', ')}`,
+            detail: `${detail}; ${unconfirmed.map((node) => node.detail).join('; ')}`,
+            stopUnproven: true,
           }
-        : { destroyed: true }
+        : { destroyed: false, detail }
     },
     heldEnvironments() {
       // Kept descendants stay marked `keptFor`, so the parent scope keeps them out of what a
@@ -500,7 +477,7 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
     async releaseRetained(): Promise<ReadonlyArray<EnvironmentTeardownReceipt>> {
       // The nested scope releases its retained owner and children and journals their receipts.
       // The executor's next teardown reports any release that remains unconfirmed.
-      if (nestedScopeHeld === undefined) return []
+      if (nestedScopeHeld === undefined) throw new NestedScopeNeverMountedError()
       await releaseRetainedEnvironments(nestedScopeHeld)
       return []
     },
@@ -570,29 +547,6 @@ function checkedDriverExecutor(
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────
-
-/** Positive pre-dispatch refusal evidence, or a same-failure streak that ended the retry loop; a
- *  missing dispatch record proves nothing by itself. */
-function isTerminalAdmissionRefusal(error: unknown): boolean {
-  if (
-    error instanceof DriverAttemptsExhaustedError &&
-    (error.stop === 'repeated-failure' ||
-      (error.stop === 'budget-exhausted' && moneyRefusal(error.cause) !== undefined))
-  )
-    return true
-  // The manager retry owner wraps its final failure once; no other wrapper establishes admission.
-  const failure =
-    error instanceof DriverAttemptsExhaustedError && error.stop === 'terminal-error'
-      ? error.cause
-      : error
-  return (
-    (isCredentialRefusal(failure) ||
-      (failure instanceof RetainedExecutionPendingError &&
-        failure.phase === 'admission' &&
-        failure.pendingCause === 'request-rejected')) &&
-    classifyDriverFailure(failure) === 'terminal'
-  )
-}
 
 async function closeNestedScope(scope: Scope<unknown>): Promise<void> {
   closeScopeAdmission(scope)

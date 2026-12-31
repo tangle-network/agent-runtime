@@ -16,6 +16,7 @@ import { zeroSpend } from '../util'
 import { RunCancellationReason } from './abortable'
 import { budgetLeases } from './budget'
 import { singleFlightTeardown, teardownExecutor } from './deadline'
+import { type EnvironmentPlace, environmentPlaceSeamKey } from './environment-places'
 import {
   createExecutorObservation,
   createToolProgressObserver,
@@ -125,6 +126,7 @@ export function childExecutorContext(
   seams: {
     readonly workerSlots: WorkerSlots
     readonly permit: SlotPermit
+    readonly place: EnvironmentPlace | undefined
     readonly deferredOwner: DeferredOwnerSlot
     readonly workerTrace: TraceContext | undefined
     readonly retainedContext: ChildRetention['retainedContext']
@@ -161,11 +163,7 @@ export function childExecutorContext(
       [executorObservationSeamKey]: observation,
       [retainedExecutorSeamKey]: seams.retainedContext(
         recovery?.continuation !== undefined
-          ? {
-              executionId: recovery.continuation.executionId,
-              priorSession: recovery.continuation.priorSession,
-              priorSpent: recovery.continuation.priorSpent,
-            }
+          ? recovery.continuation
           : continuing !== undefined
             ? // The successor's first invocation runs in the held environment and session.
               { executionId: id, priorSession: continuing.admission }
@@ -179,7 +177,9 @@ export function childExecutorContext(
         opts.budget,
         child.admission,
         seams.deferredOwner,
+        seams.place,
       ),
+      ...(seams.place === undefined ? {} : { [environmentPlaceSeamKey]: seams.place }),
       [workerSlotSeamKey]: workerSlotYield(seams.permit),
       ...(seams.workerTrace ? { [workerTraceSeamKey]: seams.workerTrace } : {}),
       ...(interactiveBindingDir
@@ -241,9 +241,14 @@ export function liveChildRecord<C>(
 ): LiveChild {
   const { id, identity, modelSubstitution, opts, recovery, startedAt } = child
   const { ownedTreeRoot, recoveryReady, controller, now } = start
-  const askTeardown = singleFlightTeardown(executor, () => {
+  const sendTeardown = singleFlightTeardown(executor, () => {
     live.teardownAttempts += 1
   })
+  const askTeardown: typeof sendTeardown = async (grace) => {
+    const answer = await sendTeardown(grace)
+    if (answer.destroyed) live.teardownAcknowledged = true
+    return answer
+  }
   const { counts } = start
   let status: LiveChild['status'] = start.granted ? 'acquiring' : 'queued'
   const live: LiveChild = {
@@ -353,6 +358,7 @@ export function liveChildRecord<C>(
     ...(executor.heldEnvironments
       ? { readHeldEnvironments: executor.heldEnvironments.bind(executor) }
       : {}),
+    ...(executor.executionStopped ? { readStopped: executor.executionStopped.bind(executor) } : {}),
     ...(nestedTeardownScopes.has(executor)
       ? { readNestedScope: nestedTeardownScopes.get(executor)! }
       : {}),

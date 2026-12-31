@@ -1,6 +1,7 @@
-import { mulberry32 } from '@tangle-network/agent-eval'
+import { mulberry32 } from '@tangle-network/agent-eval/statistics'
 import { contentAddress } from '../../durable/content-address'
-import type { RouteMatch } from './coordination-route-contracts'
+import { safeJsonText } from './coordination-json'
+import type { GateDecision, RouteMatch } from './coordination-route-contracts'
 
 /** A match's selected value: the value a pointer resolved to or a counter's count, or nothing. */
 export type RouteSelection =
@@ -46,4 +47,34 @@ export function routeDrawIndex(
     Number.parseInt(address.slice('sha256:'.length, 'sha256:'.length + 8), 16),
   )
   return Math.min(count - 1, Math.floor(stream() * count))
+}
+
+/** A gate's answer, checked against the gate's choices, or why it is not one. */
+export function checkedGateDecision(
+  answer: unknown,
+  choices: ReadonlyArray<string>,
+): GateDecision | string {
+  const value = answer as Partial<Record<'kind' | 'choice' | 'reason' | 'by' | 'note', unknown>>
+  const shown = safeJsonText(answer)
+  if (typeof value !== 'object' || value === null || typeof value.by !== 'string' || !value.by) {
+    return `${shown} — a decision names who decided in a non-empty by`
+  }
+  if (value.note !== undefined && typeof value.note !== 'string') return `${shown} — note is text`
+  const said = { by: value.by, ...(value.note ? { note: value.note } : {}) }
+  if (value.kind === 'choose' && typeof value.choice === 'string') {
+    if (!choices.includes(value.choice)) {
+      return `${shown} — choice is not one of ${choices.join(', ')}`
+    }
+    const defaulted = (answer as { defaulted?: unknown }).defaulted === true
+    return {
+      kind: 'choose',
+      choice: value.choice,
+      ...said,
+      ...(defaulted ? { defaulted } : {}),
+    }
+  }
+  if (value.kind === 'stop' && typeof value.reason === 'string' && value.reason.length > 0) {
+    return { kind: 'stop', reason: value.reason, ...said }
+  }
+  return `${shown} — expected { kind: 'choose', choice, by } or { kind: 'stop', reason, by }`
 }

@@ -124,6 +124,11 @@ export type {
   WorkerResumeContext,
 } from '../mcp/tools/coordination-messages'
 export type {
+  OperatorOperationRecord,
+  OperatorOutcome,
+  OperatorReceipt,
+} from '../mcp/tools/coordination-operations'
+export type {
   QuestionDecision,
   QuestionEscalationRecord,
   QuestionEscalationTarget,
@@ -605,6 +610,11 @@ export type {
   DriverReentry,
   DriverRetryPolicy,
 } from './supervise/driver-retry'
+export {
+  createEnvironmentPlaces,
+  EnvironmentPlaceError,
+  type EnvironmentPlaces,
+} from './supervise/environment-places'
 // One create or resume call's answer: status, code, request id and Retry-After, as journaled.
 export type { BoundaryAttempt } from './supervise/error-message'
 // The child→parent message bus: the one typed pipe carrying settled outputs, questions, and
@@ -650,6 +660,15 @@ export {
   runGraph,
   type TraversalContinuity,
 } from './supervise/graph'
+export {
+  type AskedGate,
+  answerGate,
+  type GateAnswer,
+  type GateOutcome,
+  type GateVisit,
+  loopLessons,
+  readGateDecisions,
+} from './supervise/graph-decisions'
 export type { GraphDeriveNodes, GraphNodeDerive } from './supervise/graph-derive'
 export * from './supervise/graph-file'
 export { projectAuthoredGraphTopology } from './supervise/graph-file-macros'

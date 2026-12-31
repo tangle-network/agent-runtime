@@ -1,7 +1,7 @@
 import { join } from 'node:path'
-import { isRecord } from '@tangle-network/agent-core'
 import type { ToolSpan } from '@tangle-network/agent-eval'
 import { ValidationError } from '../errors'
+import { recordValue } from '../record-value'
 import { readRootStream } from '../runtime/supervise/root-stream'
 import { rootStreamToolSpans, runToolSpans } from '../runtime/supervise/run-traces'
 import { decodeToolPart, toToolSpan } from '../runtime/supervise/trace-source'
@@ -75,7 +75,7 @@ export async function durableRunToolSpans(runDir: string): Promise<readonly Tool
     [...recordedSpans, ...nodeStreams.flat()].map((span) => {
       const owner = owners.get(span.runId)
       const identity = owner?.identity
-      const profileDigest = isRecord(identity) ? identity.profileDigest : undefined
+      const profileDigest = recordValue(identity)?.profileDigest
       if (owner?.label === undefined && typeof profileDigest !== 'string') return span
       return {
         ...span,
@@ -97,16 +97,16 @@ async function enrichGraphWorkerSpans(
 ): Promise<ToolSpan[]> {
   const exact = new Map<string, ToolSpan | undefined>()
   for (const [ref, observedAt] of archives) {
-    const archive = await blobs.get(ref)
-    if (!isRecord(archive) || !Array.isArray(archive.events)) {
+    const events = recordValue(await blobs.get(ref))?.events
+    if (!Array.isArray(events)) {
       throw new ValidationError(
         `worker ${nodeId}'s committed trace archive '${ref}' is missing events`,
       )
     }
     const seen = new Set<string>()
-    for (const [index, event] of archive.events.entries()) {
-      const part = isRecord(event) && isRecord(event.data) ? event.data.part : undefined
-      const step = isRecord(part) && part.type === 'tool' ? decodeToolPart(part) : undefined
+    for (const [index, event] of events.entries()) {
+      const part = recordValue(recordValue(recordValue(event)?.data)?.part)
+      const step = part?.type === 'tool' ? decodeToolPart(part) : undefined
       const { callId } = step ?? {}
       if (!step || !callId || seen.has(callId)) continue
       seen.add(callId)

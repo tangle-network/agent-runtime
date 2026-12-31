@@ -12,6 +12,7 @@ import type {
 } from '../../mcp/tools/coordination-analysts'
 import type {
   CoordinationTools,
+  CoordinationToolsOptions,
   GraphSubtasks,
   MakeWorkerAgent,
   PeerAuditAccess,
@@ -245,6 +246,8 @@ export async function serveCoordinationMcp(
       event: CoordinationEvent,
       record: BusRecord<CoordinationEvent>,
     ) => void | Promise<void>
+    /** The product's side of a question, called once `onEvent` has it. */
+    observeQuestion?: CoordinationToolsOptions['observeQuestion']
     replaySettlements?: boolean
     questionPolicy?: QuestionPolicy
     escalateQuestion?: EscalateQuestion

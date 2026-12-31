@@ -14,7 +14,11 @@ import type { HarnessTranscriptEvidence } from '../../harness-transcript'
 import type { RetainedRunEffect } from '../../retained-run-types'
 import type { DriverAttemptRecord, DriverAttemptStop } from '../driver-attempt-evidence'
 import type { GoodWhen, WorkJudgement } from '../judgement'
-import type { EvidencePendingEvent, RetainedPendingCause } from '../retained-executor'
+import type {
+  EvidencePendingEvent,
+  RetainedPendingCause,
+  SpentKeyRefusal,
+} from '../retained-executor'
 import type { Budget, BudgetViolation, Spend } from './accounting'
 import type {
   ExecutionBindingReceipt,
@@ -133,9 +137,12 @@ export type SpawnEvent =
       taskRef: string
       /** Supervisor operations carried by this exact task. Older input records carry none. */
       leadMessageIds?: readonly string[]
-      /** Exact model selection this native session inherited at an independent turn boundary. */
+      /** The model choice this turn runs on: one staged for it, else the last one its predecessor
+       *  accepted mid-turn (that receipt's boundary is `next_model_request`), else the one its
+       *  predecessor ran on. */
       modelSelection?: AgentRunModelChangeCapability['selection']
-      /** Immediate supervised predecessor this turn is authorized to continue. */
+      /** Immediate supervised predecessor the provider verifies before this turn. A choice carried
+       *  past a turn that left no native session identity names none. */
       previousRun?: AgentExactRunControlRef
       /** @internal Whether this owner must preserve an unreceipted provider workspace on resume. */
       workspaceRetention?: boolean
@@ -155,6 +162,9 @@ export type SpawnEvent =
       kind: 'execution-result'
       id: NodeId
       traceRoot?: TraceRootReceipt
+      /** Each model this turn's harness accepted for its next request, in order, with the provider's
+       *  receipt. `providerModel` evidence, never this record, says which model answered. */
+      modelChanges?: readonly NonNullable<AgentRunModelChangeCapability['selection']>[]
       seq: number
       at: string
     } & Omit<ExecutorResult<unknown>, 'out' | 'teardown'>)
@@ -185,6 +195,14 @@ export type SpawnEvent =
        * could be confirmed; it may have run, may still be running, and its spend is unknown.
        */
       outcome: 'stopped' | 'uncertain'
+      /**
+       * The driver ended here instead of starting a new invocation, for `stop`, because the
+       * provider confirmed the create key spent (`refusal`). Written before the driver's own stop
+       * record, so a coordinator that takes over ends the same way and creates nothing. Absent
+       * when the node stays open because its tree still holds work in doubt; its recovery then
+       * starts a new invocation. On a run's root, a recorded operator reopen does too.
+       */
+      final?: { stop: DriverAttemptStop; refusal: SpentKeyRefusal }
       /** The provider's answer to the stop Runtime requested, when the invocation had dispatched. */
       stop?: { executionId: string; effect: RetainedRunEffect; error?: string }
       seq: number
@@ -525,6 +543,10 @@ export type SpawnEvent =
       environmentId: string
       destroyed: boolean
       detail?: string
+      /** The model an operator had staged in this environment's session for the next turn. Runtime
+       *  journals it on a `destroyed: false` receipt before it asks for the delete, so that a lost
+       *  answer or process does not lose the choice. The last one seals the manager's next input. */
+      modelSelection?: AgentRunModelChangeCapability['selection']
       /** Present when the environment was held after a budget stop: why the hold ended. */
       heldRelease?: HeldRelease
       /** Runtime stopped continuing in this environment without destroying it, outside any
@@ -760,7 +782,19 @@ export type SpawnEvent =
       map?: { phase: 'expand' | 'item' | 'join'; index?: number }
       /** A flow gate's decision row (`from` is the gate, `traversal` its visit): who decided and
        *  the choice or stop reason. A resumed run replays it instead of asking again. */
-      gate?: { by: string } & ({ choice: string } | { stop: string })
+      gate?: { by: string; note?: string; defaulted?: true } & (
+        | { choice: string }
+        | { stop: string }
+      )
+      /** On a row into a gate, the visit it asks for and the digest of the question; on a decision's
+       *  row, the same of what was decided. A row out of a gate without `gate` names a question that
+       *  a resume did not come back to. Absent on Runtime 17's rows. */
+      question?: { visit: number; digest?: string }
+      /** Beside `gate`: where the flow followed this decision, which a replay repeats. It was the
+       *  run's `nth`, and `after` is the worker whose result was routed last before it. The rows of
+       *  two decisions may be written in the other order. Absent on Runtime 17's rows, which followed
+       *  a decision before any other result. */
+      followed?: { nth: number; after: NodeId }
       /** A routes edge's seeded draw: the edge's seed, which firing of the edge drew, the index
        *  drawn and the list's length. A replayed run derives the same index from the same values. */
       draw?: { seed: number; firing: number; index: number; count: number }

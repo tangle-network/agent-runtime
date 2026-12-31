@@ -27,6 +27,7 @@ export type Scenario =
   | 'json-fenced'
   | 'json-prose-then-object'
   | 'json-object-then-fence'
+  | 'json-fence-then-text'
   | 'json-fence-then-object'
   | 'json-authority'
   | 'json-no-terminal'

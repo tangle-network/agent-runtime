@@ -17,6 +17,7 @@ import type {
 } from '@tangle-network/agent-interface/environment-provider'
 import type { MakeWorkerAgent, WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
 import type { RetainedInteractiveAdmission } from '../retained-run-types'
+import { environmentPlaceOf } from './environment-places'
 import { executableAgentProfileSnapshot } from './executable-spec'
 import {
   type InteractiveAdmissionWriter,
@@ -129,9 +130,11 @@ export function workerFromInteractiveProvider(
     const executorFactory = (
       spec: AgentSpec,
       ctx: ExecutorContext,
-    ): Executor<InteractiveWorkerResult> =>
-      interactiveExecutor({
-        provider,
+    ): Executor<InteractiveWorkerResult> => {
+      const place = environmentPlaceOf(ctx)
+      if (place !== undefined) place.expected = true
+      return interactiveExecutor({
+        provider: place?.provider(provider) ?? provider,
         profile: spec.profile,
         context: spawnContext,
         environment: capturedEnvironment,
@@ -176,6 +179,7 @@ export function workerFromInteractiveProvider(
         nodeId: ctx.node?.nodeId,
         admission: admissionWriter(ctx, provider.name, ctx.node?.nodeId),
       })
+    }
 
     const spec: AgentSpec = {
       profile,

@@ -20,7 +20,7 @@ import type {
   UserQuestion,
 } from '@tangle-network/agent-eval'
 
-import { redact } from '@tangle-network/agent-eval/traces'
+import { redact } from '@tangle-network/agent-eval/redaction'
 import type { RuntimeFailureCause } from './runtime/failure-cause'
 import type {
   AgentRuntimeEvent,

@@ -1018,6 +1018,7 @@ describe('flow graphs — human gates', () => {
         question: 'Ship this build?',
         choices: ['approve', 'reject'],
         evidence: { build: built },
+        digest: expect.stringMatching(/^sha256:/),
       },
     ])
     expect(spawns.map((s) => s.node)).toEqual(['build', 'ship'])

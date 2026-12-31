@@ -4,9 +4,13 @@ import { resolveAgentEnvironmentProvider } from '../environment-provider/provide
 import type { HarnessTranscriptCapture } from '../harness-transcript'
 import { lastOf } from './cut-text'
 import { harnessTurnFailure } from './driver-execution-attempt'
+import { scopeEnvironmentPlace } from './environment-places'
 import { errorText } from './error-message'
 import { createActivityLog, type ExecutorProgress } from './progress'
-import { releaseScopeRetainedOwnerForSeatPause } from './retained-owner-seat-switch'
+import {
+  giveBackScopeRetainedOwnerEnvironment,
+  releaseScopeRetainedOwnerForSeatPause,
+} from './retained-owner-seat-switch'
 import {
   consumeScopeRetainedOwnerResult,
   prepareScopeRetainedOwnerSeatSwitch,
@@ -330,10 +334,12 @@ export class ManagerDriveSession {
     let pausedUntil = paused?.kind === 'seat-paused' ? paused.resumeAt : undefined
     let afterRecheck = pausedUntil !== undefined && Date.parse(pausedUntil) <= now()
     let resumeAdmission: (() => Promise<void>) | undefined
+    let lent: { withdraw(): Promise<void> } | undefined
     for (;;) {
       try {
         const seat = await seatChain.next(usageLimit && !afterRecheck, afterRecheck)
         await resumeAdmission?.()
+        await lent?.withdraw()
         this.activeSeat = seat
         if (afterRecheck) await seatSelection.onPause(root, '', 'resumed')
         return seat
@@ -344,6 +350,10 @@ export class ManagerDriveSession {
         // its unmeasured physical resource channels while its model seat is unavailable.
         await releaseScopeRetainedOwnerForSeatPause(scope, error.resumeAt).catch(() => undefined)
         resumeAdmission = await pauseScopeSeatAdmission(scope, error.resumeAt)
+        // A release that failed is tried again whenever another worker waits for the place.
+        lent ??= scopeEnvironmentPlace(scope)?.lend(() =>
+          giveBackScopeRetainedOwnerEnvironment(scope, `seat paused until ${error.resumeAt}`),
+        )
         if (error.resumeAt !== pausedUntil) {
           pausedUntil = error.resumeAt
           await seatSelection.journal.appendEvent(seatJournalRoot, {

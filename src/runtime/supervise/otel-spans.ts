@@ -267,6 +267,12 @@ function observationSpan(t: RunTrace, event: RuntimeHookEvent): OtelSpan {
     if (typeof p.exitCode === 'number' && Number.isSafeInteger(p.exitCode))
       attrs['tangle.tool.exit_code'] = p.exitCode
     if (typeof p.durationKnown === 'boolean') attrs['tangle.tool.duration_known'] = p.durationKnown
+  } else if (event.target === 'agent.decision') {
+    attrs[ATTR.spanKind] = 'CHAIN'
+    for (const key of ['gate', 'visit', 'choice', 'stopped', 'defaulted', 'replayed'] as const) {
+      const value = p[key]
+      if (value !== undefined) attrs[`tangle.decision.${key}`] = value as string | number | boolean
+    }
   } else {
     attrs[ATTR.spanKind] = 'CHAIN'
     if (event.target === 'agent.steer') {
@@ -459,7 +465,8 @@ export function createSupervisorSpanRecorder(
           event.target === 'agent.model' ||
           event.target === 'agent.tool_call' ||
           event.target === 'agent.execution' ||
-          event.target === 'agent.steer'
+          event.target === 'agent.steer' ||
+          (event.target === 'agent.decision' && str(record(event.payload).gate))
         )
           emit(observationSpan(trace, event))
       } catch {

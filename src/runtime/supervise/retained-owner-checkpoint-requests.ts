@@ -53,6 +53,11 @@ export async function checkpointHandle(
 interface UnresolvedCheckpointRequest {
   readonly event: CheckpointRequestEvent
   readonly reason: string
+  /** The provider knows of no such checkpoint, and from this time (epoch ms) on that proves that
+   *  none was made. `Infinity` when a request has no time limit. */
+  readonly absentAt?: number
+  /** What a lookup that failed threw. */
+  readonly cause?: unknown
 }
 
 /**
@@ -106,13 +111,13 @@ export async function reconcileCheckpointRequests(
         'retained owner checkpoint lookup timed out',
       )
       if (result.status === 'not_found') {
-        const requestedAt = Date.parse(event.at)
-        if (
-          Number.isFinite(requestedAt) &&
-          state.args.now() - requestedAt >= workspaceCheckpointAbsentAfterMs()
-        )
-          continue
-        unconfirmed.push({ event, reason: 'lookup not_found while the request may be in flight' })
+        const absentAt = Date.parse(event.at) + workspaceCheckpointAbsentAfterMs()
+        if (state.args.now() >= absentAt) continue
+        unconfirmed.push({
+          event,
+          reason: 'lookup not_found while the request may be in flight',
+          ...(Number.isNaN(absentAt) ? {} : { absentAt }),
+        })
         continue
       }
       if (result.status !== 'found') {
@@ -142,10 +147,29 @@ export async function reconcileCheckpointRequests(
       unconfirmed.push({
         event,
         reason: `lookup failed: ${errorText(error instanceof Error ? error.message : error)}`,
+        cause: error,
       })
     }
   }
   return unconfirmed
+}
+
+/**
+ * Whether the provider refused this request at its snapshot limit, so that a lookup that finds no
+ * checkpoint needs no more time to prove that none was made. Every other refusal can be a lost answer: the
+ * contract has one status, `unknown`, for both, and agent-provider-tangle puts the provider's own
+ * words into its message.
+ */
+export function refusedAtSnapshotLimit(
+  events: readonly SpawnEvent[],
+  { event }: UnresolvedCheckpointRequest,
+): boolean {
+  return events.some(
+    (row) =>
+      row.kind === 'workspace-checkpoint-refused' &&
+      row.idempotencyKey === event.request.idempotencyKey &&
+      /snapshot limit/i.test(row.message),
+  )
 }
 
 export function pendingCheckpoints(

@@ -14,6 +14,7 @@ import type { EnvironmentTeardownReceipt } from '../supervise/types'
 import type { ProviderExecutorScope } from './provider-executor-state'
 import {
   captureProviderHarnessTranscript,
+  holdsUnsavedWholeTranscript,
   persistProviderHarnessTranscript,
 } from './provider-harness-transcript'
 
@@ -230,6 +231,10 @@ async function captureBeforeDestroy(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const { state } = scope
+  if (holdsUnsavedWholeTranscript(scope)) {
+    await persistProviderHarnessTranscript(scope, state.transcriptTask, state.transcriptResult)
+    return
+  }
   // Only a capture replaces the earlier receipt; a second failure keeps the reason the first one
   // named. One try per executor: the read shares the release's bound, and a retry of a refused
   // destroy must not wait on a box that already failed to answer.
