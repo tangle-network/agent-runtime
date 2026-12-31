@@ -9,7 +9,11 @@ import {
   unprovenCloseIsFinal,
   unprovenCloseOf,
 } from '../environment-close-answer'
-import { describeRetainedNativeStops, stopRetainedNativeExecution } from '../retained-native-stop'
+import {
+  describeRetainedNativeStops,
+  type RetainedNativeStop,
+  stopRetainedNativeExecution,
+} from '../retained-native-stop'
 import { limitTimeoutSignal, RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import { runAbortable } from './abortable'
 import { armSilenceTimer } from './deadline'
@@ -152,7 +156,7 @@ async function releaseOwnerEnvironment(
       if (released.has(id) || state.destroys?.has(id)) return
       const runs = unsettledOwnerRuns(events, args.nodeId, provider.name, id)
       if (runs.length === 0) return
-      if (state.held?.has(id)) {
+      if (state.held?.has(id) && !runs.every((run) => ownerRunStopped(state, run))) {
         stopDetails.set(
           id,
           runs
@@ -165,20 +169,25 @@ async function releaseOwnerEnvironment(
         return
       }
       const stops = await Promise.all(
-        runs.map((controlRef) =>
-          stopRetainedNativeExecution({
-            provider,
-            controlRef,
-            signal: stopDeadline,
-            now: args.now,
-          }),
-        ),
+        runs.map((controlRef) => stopOwnerRun(state, provider, controlRef, stopDeadline)),
       )
       stopDetails.set(id, describeRetainedNativeStops(stops))
       if (stops.some((stop) => stop.effect !== 'cancelled' && stop.effect !== 'not_live'))
         unconfirmedStops.add(id)
     }),
   )
+  const standing = [...environments].filter((id) => !released.has(id))
+  // A turn that may have been sent without an answer has no name to stop it by.
+  const { admissions } = state
+  const unnamedTurn =
+    admissions.some((sent) => sent.phase === 'environment' && !released.has(sent.environmentId)) &&
+    !admissions.some((sent) => sent.phase === 'dispatched')
+  const stopped =
+    !unnamedTurn &&
+    standing
+      .flatMap((id) => unsettledOwnerRuns(events, args.nodeId, provider.name, id))
+      .every((run) => ownerRunStopped(state, run))
+  if (stopped) state.stoppedIn = standing
   const retentionFailures = await ownerWorkspaceRetentionFailures(events, args)
   const unconfirmed: string[] = []
   // Sources preserved for lack of a verified workspace receipt: evidence, never swept.
@@ -452,6 +461,30 @@ export function retentionHoldRefusal(error: unknown): boolean {
     causeChain(error).some((cause) => Reflect.get(cause, 'code') === 'RETENTION_HOLD') ||
     /\bunder retention hold\b/iu.test(errMessage(error))
   )
+}
+
+const ownerRunStopped = (state: OwnerState, run: AgentExactRunControlRef): boolean =>
+  state.stops?.has(contentAddress(run)) === true
+
+/**
+ * Stop one native run of this owner. A confirmed stop is remembered and never asked for again: the
+ * last release of a run may have no time left for an answer, and a machine whose stop then looks
+ * open is kept as evidence, which no sweeper deletes.
+ */
+export async function stopOwnerRun(
+  state: OwnerState,
+  provider: AgentEnvironmentProvider,
+  controlRef: AgentExactRunControlRef,
+  signal: AbortSignal,
+): Promise<RetainedNativeStop> {
+  const run = contentAddress(controlRef)
+  const known = state.stops?.get(run)
+  if (known !== undefined) return known
+  const { now } = state.args
+  const stop = await stopRetainedNativeExecution({ provider, controlRef, signal, now })
+  if (stop.effect === 'cancelled' || stop.effect === 'not_live')
+    (state.stops ??= new Map()).set(run, stop)
+  return stop
 }
 
 /** A destroy in flight this long is presumed lost, and the next release asks the provider again. */

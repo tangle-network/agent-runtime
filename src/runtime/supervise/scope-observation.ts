@@ -8,6 +8,7 @@ import {
   type LiveTeam,
   liveTeamReaders,
   ownerMachineReleased,
+  ownerStopped,
   SUBTREE_RESULT_LIMIT,
 } from './scope-capabilities'
 import type { LiveChild, ScopeArgs } from './scope-contract'
@@ -219,16 +220,16 @@ export interface EndedChild {
 /** What this process knows of a child's end. */
 export function endedChild(child: LiveChild): EndedChild | undefined {
   if (!isTerminalNodeStatus(child.status)) return undefined
-  // A nested manager can acknowledge a teardown while its own environment is still retained.
+  // A nested manager can acknowledge a teardown while its own agent or machine is still there.
   const nested = child.readNestedScope?.()
-  const released =
+  const closed =
     (child.retainedExecution ?? 'released') === 'released' &&
-    (child.cleanupConfirmed || child.teardownAcknowledged === true) &&
-    (nested === undefined || ownerMachineReleased(nested))
+    (child.cleanupConfirmed || child.teardownAcknowledged === true)
   return {
     status: child.status,
-    stopped: released || child.readStopped?.() === true,
-    released,
+    stopped:
+      (closed && (nested === undefined || ownerStopped(nested))) || child.readStopped?.() === true,
+    released: closed && (nested === undefined || ownerMachineReleased(nested)),
   }
 }
 
@@ -274,6 +275,9 @@ export const scopeNodeReaders = new WeakMap<
     readonly abort: (id: NodeId, reason?: string) => boolean
     /** What is known of a child that settled, here or in an earlier process. */
     readonly ended: (id: NodeId) => EndedChild | undefined
+    /** Resolves once the release that a settled manager's end started is over. At once for any
+     *  other child. */
+    readonly releaseEnded: (id: NodeId) => Promise<void>
     readonly childCount: number
     readonly counts: { readonly live: number; readonly queued: number }
     readonly freeSlots: number | null

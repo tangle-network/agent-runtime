@@ -348,6 +348,19 @@ export function releaseManagerEnvironment(scope: Scope<unknown>): Promise<void> 
 export const ownerMachineReleased = (scope: Scope<unknown>): boolean =>
   owners.get(scope)?.provider === undefined || ownerUnconfirmedByScope.get(scope)?.length === 0
 
+/** @internal Whether a finished manager's own agent is confirmed to have stopped. Its machine can
+ *  remain, for example under a retention hold of its provider. */
+export function ownerStopped(scope: Scope<unknown>): boolean {
+  if (ownerMachineReleased(scope)) return true
+  const { provider, stoppedIn } = owners.get(scope)!
+  const proven = (id: string) => unprovenCloseOf({ provider: provider!.name, id }) === undefined
+  return stoppedIn?.every(proven) === true
+}
+
+/** @internal The end of the release that a finished manager's settlement started. */
+export const managerEnvironmentReleased = async (scope: Scope<unknown>): Promise<void> =>
+  managerEnvironmentReleases.get(scope)?.catch(() => undefined)
+
 /** The finished managers below this scope that hold something another try could release, also
  *  those under a manager that broke off. */
 const finishedManagersHolding = (scope: Scope<unknown>): Scope<unknown>[] =>
@@ -373,7 +386,7 @@ export async function releaseFinishedManagersAgain(scope: Scope<unknown>): Promi
 export async function settleManagerWork(scope: Scope<unknown>): Promise<void> {
   await Promise.all(nestedManagerScopes(scope).map((nested) => settleManagerWork(nested)))
   await scopeRetainedOwnerSettled(scope)
-  await managerEnvironmentReleases.get(scope)?.catch(() => undefined)
+  await managerEnvironmentReleased(scope)
 }
 
 /**
