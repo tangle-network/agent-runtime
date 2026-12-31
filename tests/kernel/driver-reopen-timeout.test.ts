@@ -7,6 +7,12 @@ import {
 import { type DriverRetryRun, runDriverWithRetry } from '../../src/runtime/supervise/driver-retry'
 
 const REOPEN = 'RpcBridge request "thread/resume" timed out after 600000ms'
+/** The same failure under Sandbox's own code, with the status its error catalog gives it. */
+const CODED = {
+  error: 'the saved conversation did not open',
+  errorCode: 'session_rehydration_failed',
+  statusCode: 409,
+}
 /** The two spellings in which one failure reached a lead, one attempt after the other. */
 const twoSpellings = (text: string) => [`codex execution failed: ${text}`, text]
 
@@ -14,7 +20,7 @@ const twoSpellings = (text: string) => [`codex execution failed: ${text}`, text]
  *  check is unmet, so their spend is no progress toward it. With `contextTransition` the run has no
  *  check, so their spend is progress. */
 async function drive(
-  errors: readonly string[],
+  errors: readonly (string | typeof CODED)[],
   workers = 0,
   contextTransition?: DriverRetryRun['contextTransition'],
 ) {
@@ -26,8 +32,11 @@ async function drive(
       if (attempt > 6) return
       poolTokensSpent += 100 * workers
       settledCount += workers
-      const error = errors[(attempt - 1) % errors.length] as string
-      throw new HarnessTurnFailedError('tangle-sandbox', { error })
+      const failure = errors[(attempt - 1) % errors.length]!
+      throw new HarnessTurnFailedError(
+        'tangle-sandbox',
+        typeof failure === 'string' ? { error: failure } : failure,
+      )
     },
     progress: () => ({
       poolTokensSpent,
@@ -66,7 +75,7 @@ it.each([0, 3])(
 )
 
 it('replaces a conversation once when no new one opens either, whatever its workers spend', async () => {
-  const { attempts, error } = await drive([REOPEN], 3, async () => ({
+  const { attempts, error } = await drive([CODED], 3, async () => ({
     handoff: {
       environmentId: 'environment-1',
       from: { sessionId: 'session-1', executionId: 'execution-2', resultRef: 'result-2' },

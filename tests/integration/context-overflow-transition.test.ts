@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
+  AgentTurnFailure,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
@@ -47,8 +48,8 @@ const profile = testAgentProfile('root', {
 type Overflows = (session: number, served: number) => boolean
 
 interface RunOptions {
-  /** The refusal also carries the producer's code, beside the printed line. */
-  readonly typed?: boolean
+  /** The producer's typed failure, beside the printed line. */
+  readonly failure?: AgentTurnFailure
   /** What a refused turn reports. Default `OVERFLOW_TEXT`. */
   readonly error?: string
   /** Once a turn in it is refused, the provider answers that it no longer holds the environment. */
@@ -84,7 +85,7 @@ interface Control {
 function overflowingProvider(
   directory: string,
   overflows: Overflows,
-  { typed = false, error = OVERFLOW_TEXT, forget = false, answer }: RunOptions,
+  { failure, error = OVERFLOW_TEXT, forget = false, answer }: RunOptions,
 ) {
   const native = nativeSeatProvider(directory, { recordOutput: true })
   const sessions: string[] = []
@@ -122,7 +123,7 @@ function overflowingProvider(
             usage: { inputTokens: 0, outputTokens: 0 },
             success: false,
             error,
-            ...(typed ? { failure: TYPED_FAILURE } : {}),
+            ...(failure === undefined ? {} : { failure }),
           }
         },
       }
@@ -245,7 +246,7 @@ it.each([
     const { result, attempts, failed, dispatches, environments, dispatchInputs } = await run(
       'context-transition',
       (session, served) => session === 0 && served >= 1,
-      { typed, done: (servedIn) => servedIn(1) >= 1 },
+      { ...(typed ? { failure: TYPED_FAILURE } : {}), done: (servedIn) => servedIn(1) >= 1 },
     )
     expect(result.kind, JSON.stringify(result)).toBe('winner')
     // Three executions: a served turn, the refused one, and the new conversation's first turn.
@@ -296,42 +297,59 @@ it.each([
 /**
  * agent-runtime#3372: a lead's environment, files and finished workers were there, and its saved
  * conversation did not reopen within 60 s, on any retry, so the run lost its lead. The same
- * conversation is now tried once more, and then replaced as an overflowed one is.
+ * conversation is now tried once more, and then replaced as an overflowed one is. A typed failure
+ * gets that retry too when its producer calls it final: a slow host is enough to cause it.
  */
-it('a conversation that will not reopen is retried once, then continues in a new one', async () => {
-  const { result, failed, dispatches, environments, dispatchInputs } = await run(
-    'context-not-reopened',
-    (session, served) => session === 0 && served >= 1,
-    { error: REOPEN_TEXT, done: (servedIn) => servedIn(1) >= 1 },
-  )
-  // A served turn, the failed reopen, its one retry, and the new conversation's first turn.
-  expect(sessionOrder(dispatches), JSON.stringify(result)).toEqual([0, 0, 0, 1])
-  expect(result.kind, JSON.stringify(result)).toBe('winner')
-  expect(environments).toEqual([dispatches[0]!.environmentId])
-  expect(failed).toHaveLength(2)
-  expect(failed[0]?.contextTransition).toBeUndefined()
-  expect(failed[1]?.contextTransition).toMatchObject({
-    outcome: 'started',
-    transition: 1,
+it.each([
+  {
+    form: 'the recorded text',
+    refusal: { error: REOPEN_TEXT },
     overflow: {
-      kind: 'not-reopened',
-      code: 'session_rehydration_failed',
       reason: 'request "thread/resume" timed out after 60000ms',
       source: 'printed',
     },
-    handoff: { from: { executionId: dispatches[2]!.executionId } },
-  })
-  const opening = JSON.stringify(dispatchInputs.get(dispatches[3]!.executionId))
-  expect(opening).toContain(TASK)
-  expect(opening).toContain('Your previous conversation could not be reopened')
-  expect(opening).not.toContain('longer than the model accepts')
-  expect(opening).toContain('Your last committed turn ended at')
-  expect(result.continuation).toMatchObject({
-    contextTransitions: 1,
-    failureRetries: 1,
-    environmentReplacements: 0,
-  })
-}, 120_000)
+  },
+  {
+    form: 'a typed code its producer calls final',
+    refusal: {
+      error: 'the saved conversation did not open',
+      failure: { kind: 'caller', code: 'session_rehydration_failed' },
+    },
+    overflow: { source: 'typed' },
+  },
+] as const)(
+  'a conversation that will not reopen is retried once, then continues in a new one, from $form',
+  async ({ refusal, overflow }) => {
+    const { result, failed, dispatches, environments, dispatchInputs } = await run(
+      'context-not-reopened',
+      (session, served) => session === 0 && served >= 1,
+      { ...refusal, done: (servedIn) => servedIn(1) >= 1 },
+    )
+    // A served turn, the failed reopen, its one retry, and the new conversation's first turn.
+    expect(sessionOrder(dispatches), JSON.stringify(result)).toEqual([0, 0, 0, 1])
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
+    expect(environments).toEqual([dispatches[0]!.environmentId])
+    expect(failed).toHaveLength(2)
+    expect(failed[0]?.contextTransition).toBeUndefined()
+    expect(failed[1]?.contextTransition).toMatchObject({
+      outcome: 'started',
+      transition: 1,
+      overflow: { kind: 'not-reopened', code: 'session_rehydration_failed', ...overflow },
+      handoff: { from: { executionId: dispatches[2]!.executionId } },
+    })
+    const opening = JSON.stringify(dispatchInputs.get(dispatches[3]!.executionId))
+    expect(opening).toContain(TASK)
+    expect(opening).toContain('Your previous conversation could not be reopened')
+    expect(opening).not.toContain('longer than the model accepts')
+    expect(opening).toContain('Your last committed turn ended at')
+    expect(result.continuation).toMatchObject({
+      contextTransitions: 1,
+      failureRetries: 1,
+      environmentReplacements: 0,
+    })
+  },
+  120_000,
+)
 
 /**
  * The new conversation is refused as too long before it serves a turn: another would be refused
