@@ -166,20 +166,27 @@ async function retainedResultOrCancel(
   } catch (error) {
     if (!signal.aborted) throw error
   }
-  const unconfirmed = await cancelRetainedRun(control, clock, {
-    operationId: cancelOperationId,
-    signal: limitTimeoutSignal(runtimeLimitMs('native-stop-seconds')),
-  }).then(
-    ({ status, effect }) =>
-      status === 'conflict' || effect === 'unknown'
-        ? new Error(`the provider answered the cancellation ${status}, with its effect ${effect}`)
-        : undefined,
-    (cause: unknown) => cause ?? new Error('the provider refused the cancellation'),
-  )
+  let unconfirmed: unknown
+  try {
+    const limit = limitTimeoutSignal(runtimeLimitMs('native-stop-seconds'))
+    const run = copyControlRef(control.current)
+    const cancellation = await cancelRetainedRun(control, clock, {
+      operationId: cancelOperationId,
+      signal: limit,
+    })
+    const read = () => retainedStatus(control, clock, { signal: limit })
+    const effect = await confirmedStop(cancellation, run, read, limit)
+    if (effect !== 'cancelled' && effect !== 'not_live')
+      unconfirmed = new Error(
+        `the provider answered the cancellation ${cancellation.status}, with its effect ${effect}`,
+      )
+  } catch (cause) {
+    unconfirmed = cause
+  }
   if (unconfirmed === undefined) throw signal.reason
   throw new AggregateError(
     [signal.reason, unconfirmed],
-    'the wait for the retained result was aborted and the cancellation of its run was not confirmed',
+    'the wait for the retained result was aborted and the end of its run was not confirmed',
   )
 }
 
@@ -314,6 +321,32 @@ async function cancelRetainedRun(
     ...(options.reason === undefined ? {} : { reason: options.reason }),
     ...(options.signal?.aborted ? { signal: String(options.signal.reason ?? 'aborted') } : {}),
   })
+}
+
+/** How often a stop the provider accepted asynchronously reads the run's status. */
+const STOP_STATUS_POLL_MS = 1_000
+
+/** What a cancellation came to. An asynchronous provider acknowledges the request before the process
+ *  ends, and only a terminal status proves it stopped, so wait for one until `signal`. */
+export async function confirmedStop(
+  { status, effect }: Pick<RetainedRunCancellation, 'status' | 'effect'>,
+  run: AgentExactRunControlRef,
+  read: () => Promise<RetainedRunSnapshot>,
+  signal: AbortSignal,
+): Promise<RetainedRunEffect> {
+  if (status === 'conflict') return 'unknown'
+  if (effect !== 'cancel_requested') return effect
+  for (;;) {
+    await delay(STOP_STATUS_POLL_MS, signal)
+    const current = await read()
+    if (!sameControlCoordinates(run, current.controlRef)) return 'unknown'
+    // Any terminal status ends the run. After an accepted stop, `cancelled` or `stopped` is that
+    // stop; `completed`, `failed` and `expired` say the run ended on its own first.
+    if (isTerminalSessionStatus(current.status))
+      return current.status === 'cancelled' || current.status === 'stopped'
+        ? 'cancelled'
+        : 'not_live'
+  }
 }
 
 export function createRetainedRunHandle(

@@ -4,21 +4,15 @@ import {
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { NATIVE_STOP_UNCONFIRMED } from './environment-close-answer'
-import {
-  awaitAbortable,
-  isTerminalSessionStatus,
-  sameControlCoordinates,
-} from './retained-run-binding'
+import { awaitAbortable, sameControlCoordinates } from './retained-run-binding'
+import { confirmedStop } from './retained-run-handle'
 import { reconnectRetainedRun } from './retained-run-start'
 import type { RetainedRunEffect, RetainedRunHandle } from './retained-run-types'
 import { errorText } from './supervise/error-message'
-import { sleep } from './util'
 
 /** One request per run: every caller that stops the same execution replays one provider operation,
  *  so the operation id and its reason never disagree across a teardown and a release. */
 const NATIVE_STOP_REASON = 'Runtime stopped the native harness: its execution is no longer observed'
-/** How often a stop the provider accepted asynchronously reads the run's status. */
-const STOP_STATUS_POLL_MS = 1_000
 
 /** What one attempt to stop a retained execution's native harness process established. */
 export interface RetainedNativeStop {
@@ -74,20 +68,8 @@ export async function stopRetainedNativeExecution(options: {
       signal: options.signal,
     })
     effect = cancellation.status === 'conflict' ? 'unknown' : cancellation.effect
-    // An asynchronous provider acknowledges the request before the process ends. Only a terminal
-    // status proves it stopped, so the stop waits for one within its deadline.
-    while (effect === 'cancel_requested') {
-      await sleep(STOP_STATUS_POLL_MS, options.signal)
-      const current = await handle.status({ signal: options.signal })
-      // Any terminal status ends the run. After an accepted stop, `cancelled` or `stopped` is that
-      // stop; `completed`, `failed` and `expired` say the run ended on its own first.
-      if (!sameControlCoordinates(options.controlRef, current.controlRef)) return 'unknown'
-      if (isTerminalSessionStatus(current.status)) {
-        effect =
-          current.status === 'cancelled' || current.status === 'stopped' ? 'cancelled' : 'not_live'
-      }
-    }
-    return effect
+    const read = () => handle.status({ signal: options.signal })
+    return await confirmedStop(cancellation, options.controlRef, read, options.signal)
   }
   try {
     // The deadline covers the reconnect too: its capability and environment reads are provider

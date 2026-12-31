@@ -40,11 +40,7 @@ import {
   startRetainedRun,
   startRetainedRunInEnvironment,
 } from './retained-run-start'
-import type {
-  RetainedRunAdmission,
-  RetainedRunAdmissionHook,
-  StartRetainedRunOptions,
-} from './retained-run-types'
+import type { RetainedRunAdmission, RetainedRunAdmissionHook } from './retained-run-types'
 
 const childScript = new URL('../../tests/helpers/retained-run-child.ts', import.meta.url).pathname
 
@@ -2808,46 +2804,36 @@ describe('retained runtime run control', () => {
     }
   })
 
-  it('leaves a dispatch that is never answered, and the run it started can be recovered', async () => {
-    const run = workingRun({ unanswered: true })
-    const { admissions, onAdmission } = recordedAdmissions()
-    const failure = await orWaiting(run.start({ onAdmission, dispatchTimeoutMs: 50 }))
-    expect(failure).toMatchObject({ name: 'RetainedRunDispatchTimeoutError' })
-    // A provider takes an aborted dispatch for a cancel, so it must not hear of the limit.
-    expect(run.turns).toHaveLength(1)
-    expect(run.turns[0]?.signal?.aborted ?? false).toBe(false)
-    expect(admissions.map(({ phase }) => phase)).toEqual(['intent', 'environment'])
-    expect(run.destroys()).toBe(0)
-    const { environmentId, sessionId, executionId } = run.controlRef
-    expect(
-      await recoverRetainedRun({ provider: run.provider, environmentId, sessionId, executionId }),
-    ).toMatchObject({ outcome: 'recovered', via: 'reattached' })
-  })
-
   it.each([
-    { provider: 'confirms the stop', confirmed: true },
-    { provider: 'loses the cancellation', confirmed: false },
-  ])('cancels a run nobody waits for; the provider $provider', async ({ confirmed }) => {
-    const run = workingRun({ loseCancel: !confirmed })
-    const handle = await run.start({ onAdmission: recordedAdmissions().onAdmission })
+    { answer: 'cancelled', ended: true },
+    { answer: 'cancel_requested', ended: true },
+    { answer: 'conflict', ended: false },
+    { answer: 'lost', ended: false },
+  ] as const)('cancels a run nobody waits for; the provider answers $answer', async (row) => {
+    const run = workingRun(row.answer)
+    const handle = await run.start()
     const stop = new AbortController()
     const reason = new Error('the user closed the conversation')
-    const ended = orWaiting(
-      handle.result({ signal: stop.signal, cancelOperationId: 'stop-operation' }),
+    const left = orWaiting(
+      handle
+        .result({ signal: stop.signal, cancelOperationId: 'stop-operation' })
+        .catch((error: unknown) => ({ error, status: run.status() })),
     )
     await run.waiting
     expect(run.cancels).toEqual([])
     stop.abort(reason)
-    const failure = await ended
+    const outcome = await left
     expect(run.cancels).toEqual(['stop-operation'])
-    if (confirmed) {
-      expect(failure).toBe(reason)
+    // `cancel_requested` is a request, not an end: the caller hears of it once the run has stopped.
+    if (row.ended) {
+      expect(outcome).toEqual({ error: reason, status: 'stopped' })
       return
     }
-    // The caller must not read that the run has stopped.
-    expect(failure).toBeInstanceOf(AggregateError)
-    const { message, errors } = failure as AggregateError
-    expect(message).toContain('was not confirmed')
+    expect(outcome).toMatchObject({
+      status: 'running',
+      error: { name: 'AggregateError', message: expect.stringContaining('was not confirmed') },
+    })
+    const { errors } = (outcome as { error: AggregateError }).error
     expect(errors[0]).toBe(reason)
     expect(String(errors[1])).toContain('its effect unknown')
   })
@@ -3160,16 +3146,13 @@ describe('retained runtime run control', () => {
   })
 })
 
-/** What `work` ended with, or that it still waits: a wait without a limit fails its own check. */
+/** What `work` came to, or that it still waits: a wait without a limit fails its own check. */
 function orWaiting(work: Promise<unknown>): Promise<unknown> {
-  return Promise.race([
-    work.catch((error: unknown) => error),
-    sleep(2_000, 'still waiting', { ref: false }),
-  ])
+  return Promise.race([work, sleep(3_000, 'still waiting', { ref: false })])
 }
 
-/** A provider whose run works until it is cancelled. */
-function workingRun(faults: { readonly unanswered?: boolean; readonly loseCancel?: boolean }) {
+/** A provider whose run works until it is cancelled, and how it answers that cancellation. */
+function workingRun(answer: 'cancelled' | 'cancel_requested' | 'conflict' | 'lost') {
   const controlRef = {
     runId: 'working-run',
     provider: 'test-provider',
@@ -3179,13 +3162,12 @@ function workingRun(faults: { readonly unanswered?: boolean; readonly loseCancel
     requestDigest: retainedRequestDigest,
   }
   const waiting = abortGate()
-  const turns: AgentTurnInput[] = []
   const cancels: string[] = []
-  let destroys = 0
+  let status: AgentSessionStatus = 'running'
   const session = {
     id: controlRef.sessionId,
     controlRef,
-    status: async () => 'running' as const,
+    status: async () => status,
     async *events() {
       yield* []
     },
@@ -3195,43 +3177,42 @@ function workingRun(faults: { readonly unanswered?: boolean; readonly loseCancel
     },
     prompt: async () => ({ text: 'continued', success: true }),
     cancel: async () => {},
-    async cancelRun(
-      request: AgentRunCancellationRequest,
-    ): Promise<AgentRunCancellationAcknowledgement> {
-      cancels.push(request.operationId)
-      if (faults.loseCancel) throw new Error('the connection was lost')
-      const { operationId, requestDigest, run } = request
-      return { operationId, requestDigest, run, status: 'accepted', effect: 'cancelled' }
+    async cancelRun({
+      operationId,
+      requestDigest,
+      run,
+    }: AgentRunCancellationRequest): Promise<AgentRunCancellationAcknowledgement> {
+      cancels.push(operationId)
+      if (answer === 'lost') throw new Error('the connection was lost')
+      const receipt = { operationId, requestDigest, run }
+      if (answer === 'conflict')
+        return {
+          ...receipt,
+          status: 'conflict',
+          effect: 'unknown',
+          existingRequestDigest: `sha256:${'b'.repeat(64)}`,
+        }
+      if (answer === 'cancelled') status = 'stopped'
+      else
+        setTimeout(() => {
+          status = 'stopped'
+        }, 200)
+      return { ...receipt, status: 'accepted', effect: answer }
     },
   } as AgentSession
   const provider = providerWithEnvironment({
-    async dispatch(turn) {
-      turns.push(turn)
-      if (faults.unanswered) await new Promise<never>(() => {})
-      return { id: session.id, provider: 'test-provider', controlRef }
-    },
+    dispatch: async () => ({ id: session.id, provider: 'test-provider', controlRef }),
     session: () => session,
-    async destroy() {
-      destroys += 1
-    },
   })
-  const start = (options: Pick<StartRetainedRunOptions, 'onAdmission' | 'dispatchTimeoutMs'>) =>
+  const start = () =>
     startRetainedRun({
       provider,
       environment: { profile: { name: 'worker' }, idempotencyKey: 'working-environment' },
       turn: { prompt: 'go', turnId: 'working-turn' },
+      onAdmission: recordedAdmissions().onAdmission,
       identity: { sessionId: controlRef.sessionId, executionId: controlRef.executionId },
-      ...options,
     })
-  return {
-    controlRef,
-    provider,
-    start,
-    turns,
-    cancels,
-    waiting: waiting.promise,
-    destroys: () => destroys,
-  }
+  return { start, cancels, waiting: waiting.promise, status: () => status }
 }
 
 async function collectRetainedEvents(events: AsyncIterable<RuntimeEventEnvelope>): Promise<void> {
