@@ -26,6 +26,14 @@ export interface ReleaseClock {
   readonly windowMs: number
   /** Epoch ms of the tree's first destroy request; unset until one is issued. */
   startedAt?: number
+  /** Epoch ms at which every wait ends, in a run that only asks again: the first ask of each
+   *  release had its full wait already. */
+  readonly endsAt?: number
+}
+
+/** How long a release of this owner's scope may still wait; `Infinity` without a fixed end. */
+export function releaseTimeLeft(owner: OwnerState | undefined): number {
+  return Math.max(0, (owner?.releaseClock?.endsAt ?? Number.POSITIVE_INFINITY) - Date.now())
 }
 
 export interface OwnerState {

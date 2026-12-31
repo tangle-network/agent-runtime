@@ -93,8 +93,8 @@ export const nestedTeardownScopes = new WeakMap<object, () => Scope<unknown> | u
 export const nestedManagerScopeReaders = new WeakMap<object, () => Scope<unknown>[]>()
 /** A manager scope's release of its own environment, started once and joined by later callers. */
 const managerEnvironmentReleases = new WeakMap<object, Promise<void>>()
-/** Scopes whose settlement released retained environments: none of their retained children is
- *  kept for a resume any longer. */
+/** Scopes that no resume enters again, because their run released what it retained or their manager
+ *  finished: none of their retained children is kept for a resume any longer. */
 export const releasingScopes = new WeakSet<object>()
 export const admissionSeals = new WeakMap<object, () => void>()
 /** A nested owner's existing allocation and permit, suspended across a seat wait. */
@@ -287,16 +287,17 @@ export async function releaseRetainedEnvironments(
 }
 
 /** Release a scope's retained children and its own owner, and with `nested` its nested managers'
- *  trees, all at once. */
-async function releaseScope(scope: Scope<unknown>, nested: boolean): Promise<void> {
+ *  trees, all at once. `again` leaves out an owner that no other try can release. */
+async function releaseScope(scope: Scope<unknown>, nested: boolean, again = false): Promise<void> {
   await Promise.all([
     retainedReleasers.get(scope)?.(),
     // A nested manager whose own teardown confirmed is not among the children the sweep reaches,
     // and it still holds the environment it kept between its turns.
     nested && releaseNestedManagerEnvironments(scope),
-    releaseScopeRetainedOwnerEnvironment(scope).then((unconfirmed) => {
-      ownerUnconfirmedByScope.set(scope, unconfirmed)
-    }),
+    (!again || retainedOwnerReleaseRetriable(scope)) &&
+      releaseScopeRetainedOwnerEnvironment(scope).then((unconfirmed) => {
+        ownerUnconfirmedByScope.set(scope, unconfirmed)
+      }),
   ])
   await scopeSeatAccountingUpdates.get(scope)?.()
 }
@@ -336,9 +337,31 @@ export async function releaseFinishedManager(nested: Scope<unknown>): Promise<vo
  * last end-of-turn capture, so it runs beside the settlement; later calls join it.
  */
 export function releaseManagerEnvironment(scope: Scope<unknown>): Promise<void> {
+  releasingScopes.add(scope)
   const release = managerEnvironmentReleases.get(scope) ?? releaseScope(scope, false)
   managerEnvironmentReleases.set(scope, release)
   return release
+}
+
+/** @internal Whether a finished manager's own machine is gone. Its release goes on after the manager
+ *  has settled. A manager that never had a provider has no machine. */
+export const ownerMachineReleased = (scope: Scope<unknown>): boolean =>
+  owners.get(scope)?.provider === undefined || ownerUnconfirmedByScope.get(scope)?.length === 0
+
+/** The finished managers below this scope that hold something another try could release, also
+ *  those under a manager that broke off. */
+const finishedManagersHolding = (scope: Scope<unknown>): Scope<unknown>[] =>
+  nestedManagerScopes(scope).flatMap((nested) => {
+    if (!releasingScopes.has(nested)) return finishedManagersHolding(nested)
+    return hasRetriableTeardowns(nested, true) ? [nested] : []
+  })
+
+/** @internal At the end of a run that keeps the rest for a resume: ask again for what its finished
+ *  managers hold, because the resume does not go back into them. */
+export async function releaseFinishedManagersAgain(scope: Scope<unknown>): Promise<void> {
+  await Promise.all(
+    finishedManagersHolding(scope).map((nested) => releaseScope(nested, true, true)),
+  )
 }
 
 /**
@@ -435,7 +458,8 @@ export function registerNestedTeardownScope(
  * retry reaches every level of the tree.
  *
  * A retained-pending child is skipped: its executor answers `destroyed: false` by construction
- * while a resume may still reconcile it, and `releaseRetainedEnvironments` owns its release. An
+ * while a resume may still reconcile it, and `releaseRetainedEnvironments` owns its release. A
+ * manager that broke off is asked only while something can be asked again below it. An
  * attempt still in flight from an earlier pass is awaited, never duplicated. Never rejects.
  */
 export async function retryUnconfirmedTeardowns(scope: Scope<unknown>): Promise<void> {
@@ -447,12 +471,12 @@ export async function retryUnconfirmedTeardowns(scope: Scope<unknown>): Promise<
  * @internal Whether another retry can still change this scope's unconfirmed set. With `release`
  * the run releases retained environments at settlement, so a retained child or owner whose
  * release failed can still be released again; without it those are kept for a resume, and only
- * an ordinary unconfirmed teardown counts.
+ * an ordinary unconfirmed teardown counts, and what a finished manager still holds.
  */
 export function hasRetriableTeardowns(scope: Scope<unknown>, release: boolean): boolean {
   return (
     (teardownRetriable.get(scope)?.(release) ?? false) ||
-    (release && hasRetriableOwnerRelease(scope))
+    (release ? hasRetriableOwnerRelease(scope) : finishedManagersHolding(scope).length > 0)
   )
 }
 

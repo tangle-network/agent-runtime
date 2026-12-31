@@ -27,7 +27,7 @@ import {
   reconcileCheckpointRequests,
 } from './retained-owner-checkpoint-requests'
 import { ownerWorkspaceRetentionFailures, unusableEnvironmentIds } from './retained-owner-evidence'
-import { type OwnerState, owners } from './retained-owner-state'
+import { type OwnerState, owners, releaseTimeLeft } from './retained-owner-state'
 import { ownerDriveEnded, scopeRetainedOwnerTurnEnded } from './retained-owner-turn-lifecycle'
 import type { NodeId, Scope, SpawnEvent, UnconfirmedTeardown } from './types'
 
@@ -144,7 +144,9 @@ async function releaseOwnerEnvironment(
   // before releasing checkpoints or starting a destroy, including when the owner was reopened.
   const stopDetails = new Map<string, string>()
   const unconfirmedStops = new Set<string>()
-  const stopDeadline = limitTimeoutSignal(runtimeLimitMs('native-stop-seconds'))
+  const stopDeadline = limitTimeoutSignal(
+    Math.min(runtimeLimitMs('native-stop-seconds'), releaseTimeLeft(state)),
+  )
   await Promise.all(
     [...environments].map(async (id) => {
       if (released.has(id) || state.destroys?.has(id)) return
@@ -260,7 +262,7 @@ async function releaseOwnerEnvironment(
           clock.startedAt + clock.windowMs,
           (state.releaseDestroysAt ?? Date.now()) + destroyMs,
         ) - Date.now()
-  const waitMs = Math.max(0, Math.min(destroyMs, left))
+  const waitMs = Math.max(0, Math.min(destroyMs, left, releaseTimeLeft(state)))
   const destroyDeadline = limitTimeoutSignal(waitMs)
   const destroys = new Map(
     asking.map((id) => {

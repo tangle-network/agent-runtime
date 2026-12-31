@@ -228,6 +228,12 @@ async function confirmRetriableTeardowns(
       at: new Date(join.now()).toISOString(),
     })
   }
+  // Without a release of the whole run, this only asks again: no wait outlasts the window.
+  if (!releasing)
+    boundRetainedReleases(scope, {
+      windowMs: confirmWindowMs,
+      endsAt: opensAt + confirmWindowMs,
+    })
   join.teardownUnconfirmed = await confirmSettledTeardowns(
     scope,
     confirmWindowMs,
