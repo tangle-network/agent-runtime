@@ -517,6 +517,7 @@ With `environmentPlaces`, Runtime deletes a manager's failed or expired environm
 Files newer than that environment's last checkpoint are deleted with it, and all of its files when it has no checkpoint.
 The same rules keep it as at release: an unresolved checkpoint request, or a workspace receipt that is owed and not verified.
 A request that the provider does not know of counts as never made after ten times `workspace-checkpoint-seconds`; until then its place is waited for, and `waitsFor` of the allocator says so, as does `environmentWait` in `observe_agent` and in a manager's wake.
+Keep a provider's `name` while a run can still resume: the resume asks for what is left by that name, so after a rename the place stays held although the machine is deleted.
 On an allocator that runs share, a place follows the `runtimeLimits` of the run that holds it, and an agent learns of the other runs' places only how many do not come free.
 Here, unlike at release, a request refused at a snapshot limit does not count as unresolved once a lookup finds no checkpoint.
 Cleanup uses the source-scoped provider handle, even when that source is lost.
