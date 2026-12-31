@@ -75,10 +75,11 @@ export interface BridgeSeam {
    * Longest model silence a bridge turn may hold: no stream event while no tool call is open. A
    * turn that stays silent this long ends, its bridge run is cancelled, and the same session goes
    * on: a driver re-enters the run and a worker continues. A tool call the bridge reported and has
-   * not answered holds the clock, so a long tool is never cut: magnetar-rust-20261018b ran one for
-   * 32 minutes. The bridge must declare `toolCallSpans: true` on the model's route
-   * (`GET /v1/capabilities?model=`): its stream reports each tool call at start and end. Every turn
-   * on a route that does not is refused before dispatch, since a long tool would read as silence.
+   * not answered holds this clock: magnetar-rust-20261018b ran one for 32 minutes. The run's
+   * `open-tool-silence-seconds` bounds that turn instead. The bridge must declare
+   * `toolCallSpans: true` on the model's route (`GET /v1/capabilities?model=`): its stream reports
+   * each tool call at start and end. Every turn on a route that does not is refused before
+   * dispatch, since a long tool would read as silence.
    * Absent, such a route takes the run's `model-silence-seconds` limit and any other route has none.
    */
   modelSilenceMs?: number

@@ -3,6 +3,7 @@ import type { RetainedNativeStop } from '../retained-native-stop'
 import { runtimeLimitMs } from '../runtime-limits'
 import { armDeadlineTimer } from '../supervise/deadline'
 import type { ExecutorProgressEvent } from '../supervise/types'
+import { OpenWork } from '../turn-silence'
 
 /**
  * Ends a turn whose model stopped answering.
@@ -14,15 +15,17 @@ import type { ExecutorProgressEvent } from '../supervise/types'
  * the same session. An execution that had already ended by itself is not a silent turn: its result
  * decides, and nothing it did is asked for again.
  *
- * A quiet tool is not a silent model. The bound runs only once this worker's streams have shown
- * that they report a tool call when the call starts, and while no call, subagent or question is
- * open. A stream that reports a call only once it has ended, as OpenCode's does in a Sandbox, is
- * never cut.
+ * A quiet tool is not a silent model. Both bounds run only once this worker's streams have shown
+ * that they report a tool call when the call starts. A stream that reports a call only once it has
+ * ended, as OpenCode's does in an older Sandbox, is never cut. While a call is open,
+ * `open-tool-silence-seconds` bounds the turn instead, and only where the call ends by its own work
+ * ({@link OpenWork}): such a tool can hang inside a living harness, and nothing else ends the turn.
  */
 export class ProviderModelSilence {
-  private readonly silenceMs = runtimeLimitMs('model-silence-seconds')
+  private readonly modelMs = runtimeLimitMs('model-silence-seconds')
+  private readonly toolMs = runtimeLimitMs('open-tool-silence-seconds')
   /** Calls and subagents that have started and not ended. */
-  private readonly open = new Set<string>()
+  private readonly open = new OpenWork()
   /** Whether this turn's model said something or called a tool. */
   worked = false
   private asked = false
@@ -45,7 +48,8 @@ export class ProviderModelSilence {
       for await (const item of events) {
         this.clear()
         yield item
-        // The Sandbox says that the process runs, not that its model does. It says so in silence.
+        // The Sandbox says that the process runs, not that its model or tool does. It says so in
+        // silence.
         if (!('awaitingResultSince' in item) && !isLivenessPing(item)) this.heardAt = Date.now()
         this.listen()
       }
@@ -63,18 +67,21 @@ export class ProviderModelSilence {
       this.worked ||= event.kind === 'text_delta' || event.kind === 'tool_call'
       if (event.kind === 'interaction') this.asked = true
       else if (event.kind === 'text_delta' || event.kind === 'reasoning_delta') this.asked = false
-      else if (event.kind === 'tool_result') this.open.delete(callKey(event))
+      else if (event.kind === 'tool_result') this.open.end(event.toolName, event.toolCallId)
       else if (event.kind === 'child_task') {
         const { childId, status } = event.event
-        if (status === 'started' || status === 'running') this.open.add(`child:${childId}`)
-        else this.open.delete(`child:${childId}`)
+        if (status === 'started' || status === 'running')
+          this.open.start(undefined, `child:${childId}`)
+        else this.open.end(undefined, `child:${childId}`)
       } else if (event.kind === 'tool_call') {
         this.asked = false
         if (ends.has(callKey(event))) this.reports.endsOnly.add(event.toolName)
         else {
           this.reports.starts = true
           this.reports.endsOnly.delete(event.toolName)
-          this.open.add(callKey(event))
+          // A subagent's own call runs inside a call that may take days.
+          const tool = event.childId === undefined ? event.toolName : undefined
+          this.open.start(tool, event.toolCallId)
         }
       }
     }
@@ -88,34 +95,34 @@ export class ProviderModelSilence {
 
   private listen(): void {
     this.clear()
+    const { ms, cause } = this.open.silence(this.modelMs, this.toolMs)
     if (
       this.stop === undefined ||
       this.stopping !== undefined ||
       this.ended ||
-      !Number.isFinite(this.silenceMs) ||
+      !Number.isFinite(ms) ||
       !this.reports.starts ||
       this.asked ||
-      this.open.size > 0 ||
       this.reports.endsOnly.size > 0
     )
       return
-    this.clear = armDeadlineTimer(Math.max(0, this.heardAt + this.silenceMs - Date.now()), () => {
-      this.stopping = this.end()
+    this.clear = armDeadlineTimer(Math.max(0, this.heardAt + ms - Date.now()), () => {
+      this.stopping = this.end(ms, cause)
     })
   }
 
-  private async end(): Promise<void> {
+  private async end(ms: number, cause: string): Promise<void> {
     const { effect } = await this.stop!()
     // It had ended by itself. Its result is due, and the observation settles the turn with it.
     if (effect === 'not_live') return
     if (effect === 'cancelled') {
-      // The limit, not the measured time: the retry loop counts one cause by its text.
-      this.cut = `the model sent nothing for ${this.silenceMs} ms with no tool call open; its execution was stopped`
+      this.cut = `${cause}; its execution was stopped`
       return
     }
-    // It may still run. A second turn beside it would do its work twice, so wait and ask again.
+    // It may still run. A second turn beside it would do its work twice, so wait and ask again, not
+    // later than for a silent model.
     this.stopping = undefined
-    this.heardAt = Date.now()
+    this.heardAt = Date.now() - Math.max(0, ms - this.modelMs)
     this.listen()
   }
 }
@@ -132,7 +139,10 @@ function callKey(event: { readonly toolName: string; readonly toolCallId?: strin
   return event.toolCallId ?? event.toolName
 }
 
+/** The Sandbox sends these on a timer while nothing happens, whatever became of the tool. */
+const PINGS: ReadonlySet<string> = new Set(['model-processing', 'tool-heartbeat', 'tool-slow'])
+
 function isLivenessPing(item: object): boolean {
   const { type, normalized } = item as AgentEnvironmentEvent
-  return (normalized?.type ?? type) === 'model-processing'
+  return PINGS.has(normalized?.type ?? type)
 }

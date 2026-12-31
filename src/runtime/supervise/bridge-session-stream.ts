@@ -232,7 +232,7 @@ async function preflightBridgeTurn(
       preflightSignal,
       args.runtimeAttachments !== undefined,
     )
-    if (route.toolCallSpans) signals.boundSilence(runtimeLimitMs('model-silence-seconds'))
+    if (route.toolCallSpans) signals.boundSilence()
     if (preflightSignal.aborted) {
       throw new DOMException('bridgeExecutor: aborted before bridge dispatch', 'AbortError')
     }
@@ -439,7 +439,7 @@ async function* streamBridgeTurn(
       // twice. A worker's answer has no other copy, so it waits for a decision.
       if (args.stopSignal !== undefined) {
         throw new HarnessTurnFailedError('bridge', {
-          error: `the model went silent and bridge run ${activeRun.id} had ended as ${activeRun.endedAs}, but its result could not be read`,
+          error: `the turn went silent and bridge run ${activeRun.id} had ended as ${activeRun.endedAs}, but its result could not be read`,
           errorCode: 'timeout',
         })
       }
@@ -485,7 +485,7 @@ async function* streamBridgeTurn(
 type FailedBridgeTurn =
   /** A forceful steer cancelled the run. */
   | { readonly kind: 'interrupted' }
-  /** The run was cancelled for its silent model, and its worker goes on in the same session. */
+  /** The run was cancelled for its silence, and its worker goes on in the same session. */
   | { readonly kind: 'silent'; readonly silence: HarnessTurnFailedError }
   /** The run had ended by itself; what it still has to say settles the turn. */
   | { readonly kind: 'ended' }
@@ -514,7 +514,7 @@ async function settleFailedTurn(
     return { kind: 'interrupted' }
   }
   // A per-turn timeout is owned here, not by the socket: request cancellation before surfacing it.
-  if (signals.silent && !signals.timedOut && error !== activeRun.upstreamError) {
+  if (signals.silence !== undefined && !signals.timedOut && error !== activeRun.upstreamError) {
     // Silence is the same accident as a deadline, found sooner. The next turn uses this session, so
     // this one must have ended first: only the run's own end stops this wait.
     let ending: BridgeRunEnding
@@ -532,7 +532,7 @@ async function settleFailedTurn(
     }
     const terminal = ending === 'stopped'
     const silence = new HarnessTurnFailedError('bridge', {
-      error: `the model sent nothing for ${signals.silenceMs} ms with no tool call open; bridge run ${activeRun.id} ${terminal ? 'was cancelled' : 'did not confirm its cancellation'}`,
+      error: `${signals.silence}; bridge run ${activeRun.id} ${terminal ? 'was cancelled' : 'did not confirm its cancellation'}`,
       errorCode: 'timeout',
     })
     // A driver counts its own attempts. A worker has nobody to run it again.
@@ -576,7 +576,7 @@ function pendingBridgeRun(
   cause?: unknown,
 ): RetainedExecutionPendingError {
   const unread = new Error(
-    `bridgeExecutor: the model went silent and bridge run ${run.id} may have finished: ${why}`,
+    `bridgeExecutor: the turn went silent and bridge run ${run.id} may have finished: ${why}`,
     { cause },
   )
   return new RetainedExecutionPendingError(Object.assign(unread, { retryable: false }))
