@@ -1223,7 +1223,7 @@ export class DriverRetryLoop {
    * cannot continue before it served a turn stops it `repeated-failure`, each with the transition
    * on the record and without a root pause. Anything else, such a failure after an abort or a spent
    * budget included, is left to `afterFailure`, as is the one that reaches an authored
-   * `maxCauseFailures`, and the first time a conversation is not reopened when a retry may help.
+   * `maxCauseFailures`, and the first time a conversation is not reopened.
    */
   async afterContextOverflow(
     error: unknown,
@@ -1249,11 +1249,11 @@ export class DriverRetryLoop {
       budgetStop(run.budget(), limits.now()) !== undefined
     )
       return false
-    const classification = classifyDriverFailure(error, run.signal, run.stopSignal)
     if (unopened && this.unservedTransition === undefined) {
       this.unopened += 1
-      if (this.unopened === 1 && classification !== 'terminal') return false
+      if (this.unopened === 1) return false
     }
+    const classification = classifyDriverFailure(error, run.signal, run.stopSignal)
     // An authored `maxCauseFailures` counts an overflow under its cause as `afterFailure` reads
     // it, across transitions, progress and earlier processes. The overflow that reaches the bound
     // starts no new conversation: `afterFailure` counts it and stops the loop as the bound does.
@@ -1296,10 +1296,10 @@ export class DriverRetryLoop {
     try {
       verdict = await run.contextTransition(overflow)
     } catch (verification) {
-      // A cancel during verification ends the run as a cancel does.
-      if (run.signal.aborted) return false
       verdict = { refused: `the handoff could not be verified: ${errMessage(verification)}` }
     }
+    // A cancel or a stop during verification ends the run as such, and starts no conversation.
+    if (run.signal.aborted || run.stopSignal?.aborted === true) return false
     if ('refused' in verdict)
       return stop({ outcome: 'refused', transition, overflow, reason: verdict.refused })
     charge()

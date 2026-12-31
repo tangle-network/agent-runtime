@@ -29,7 +29,8 @@ const PRINTED_REFUSAL =
  *  one cannot resume"). */
 const NOT_REOPENED_CODE = 'session_rehydration_failed'
 
-/** The same failure from Codex, which Sandbox still reports as text alone. */
+/** The same failure from Codex where no code arrives with it: an older Sandbox, or a result read
+ *  back through a provider that keeps the text alone. */
 const PRINTED_NOT_REOPENED = /request "thread\/resume" timed out after \d+ms/u
 
 /** Why a conversation cannot continue, as its provider or harness confirmed it. */
@@ -159,7 +160,8 @@ export function contextOverflowOf(error: unknown): ContextOverflow | undefined {
       return { kind, code, ...(status === undefined ? {} : { status }), source: 'typed' }
     const reported = ownString(link, 'reported') ?? ''
     const [unopened] = PRINTED_NOT_REOPENED.exec(reported) ?? []
-    if (unopened !== undefined)
+    // A failure its producer typed as something else is that, whatever its text quotes.
+    if (typed === undefined && unopened !== undefined)
       return {
         kind: 'not-reopened',
         code: NOT_REOPENED_CODE,

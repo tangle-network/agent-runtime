@@ -3,7 +3,7 @@ import type { AgentTurnFailure } from '@tangle-network/agent-interface/environme
 import { AgentEvalError, BackendTransportError, RuntimeRunStateError } from '../../errors'
 import type { BlockedToolReport } from '../../mcp/tools/coordination-contracts'
 import { CheckUnavailableError } from './completion-gate'
-import type { ContextTransitionRecord } from './context-overflow'
+import { type ContextTransitionRecord, contextOverflowOf } from './context-overflow'
 import type { ContinuationEntry } from './continuation'
 import { CoordinationUnreachableError } from './coordination-preflight'
 import { credentialCommandExit, isCredentialRefusal } from './credential-refusal'
@@ -380,6 +380,12 @@ export function classifyDriverFailure(
   stopSignal?: AbortSignal,
 ): DriverFailureClass {
   if (signal?.aborted) return 'terminal'
+  // A stopped run sends nothing again to a conversation that cannot continue.
+  const overflow = contextOverflowOf(error)
+  if (overflow !== undefined && stopSignal?.aborted === true) return 'terminal'
+  // Its producer may call this final, and a slow host is enough to cause it: the retry loop tries
+  // the conversation once more, then replaces it.
+  if (overflow?.kind === 'not-reopened') return 'transient'
   if (materializationTimedOut(error)) return 'terminal'
   if (error instanceof CheckUnavailableError || error instanceof CoordinationUnreachableError)
     return 'unavailable'
