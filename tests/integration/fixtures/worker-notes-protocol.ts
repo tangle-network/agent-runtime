@@ -56,6 +56,8 @@ export interface CloudState {
     readonly box: string
     readonly fresh: boolean
   }>
+  /** The workers a create key asked for again after their box was deleted. */
+  readonly createdAfterDelete: string[]
   /** The lead's turn waits for `/fixture/release`. */
   waiting: boolean
   /** Calls to the model of a lead that runs in the coordinator, and the answer it ended with. */

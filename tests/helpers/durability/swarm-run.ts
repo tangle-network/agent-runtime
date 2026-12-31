@@ -131,9 +131,15 @@ export const WRITES = ['create', 'dispatch', 'steer', 'cancel', 'delete']
 export const isFrozen = (pid: number) =>
   execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).startsWith('T')
 
-/** A process namespace and a hostname of its own, on the same files: what a container gives a host. */
-export const container = (hostname: string) =>
-  `bwrap --dev-bind / / --unshare-user --unshare-uts --hostname ${hostname} --unshare-pid --proc /proc --die-with-parent --`.split(
-    ' ',
-  )
-export const canContain = spawnSync('bwrap', [...container('probe').slice(1), 'true']).status === 0
+/** A process namespace and a hostname of its own, on the same files: what a container gives a host.
+ *  Throws where none can start, so a case that needs one fails with the reason. */
+export function container(hostname: string): string[] {
+  const command =
+    `bwrap --dev-bind / / --unshare-user --unshare-uts --hostname ${hostname} --unshare-pid --proc /proc --die-with-parent --`.split(
+      ' ',
+    )
+  const probe = spawnSync(command[0]!, [...command.slice(1), 'true'], { encoding: 'utf8' })
+  if (probe.status !== 0)
+    throw new Error(`bwrap starts no container here: ${probe.error ?? probe.stderr}`)
+  return command
+}

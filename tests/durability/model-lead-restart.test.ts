@@ -7,16 +7,17 @@
  *
  * In every case no worker is made twice, none is lost, and finished work is still there.
  */
-import { rm } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { RUN_DIRECTORY_LOCK_FILE } from '../../src/durable/run-lock'
+import { SETTLE_RECORD_FILE } from '../../src/durable/settle-record'
 import {
   asked,
-  canContain,
   container,
   type HostResult,
   isFrozen,
+  RUN_ID,
   type Swarm,
   swarm,
   WRITES,
@@ -25,6 +26,19 @@ import { within } from '../helpers/observable-state'
 
 vi.setConfig({ testTimeout: 180_000 })
 
+const contentOf = (out: unknown) => (out as { content?: unknown } | undefined)?.content
+
+/** The answer of a settled worker, read from the run folder. */
+async function keptAnswer(run: Swarm, worker: string) {
+  let id: string | undefined
+  let outRef: string | undefined
+  for (const event of (await run.context.journal.loadTree(RUN_ID)) ?? []) {
+    if (event.kind === 'spawned' && event.label === worker) id = event.id
+    if (event.kind === 'settled' && event.id === id) outRef = event.outRef
+  }
+  return outRef === undefined ? undefined : contentOf(await run.context.blobs.get(outRef))
+}
+
 async function expectOnce(run: Swarm, result: HostResult) {
   const state = await run.state()
   const names = (kind: string) =>
@@ -32,16 +46,20 @@ async function expectOnce(run: Swarm, result: HostResult) {
       .filter((request) => request.kind === kind && request.fresh)
       .map((request) => request.name)
       .sort()
-  expect({
+  const seen = {
     created: names('create'),
     dispatched: names('dispatch'),
     deleted: names('delete'),
+    createdAfterDelete: state.createdAfterDelete,
     cancelled: state.cancels,
     failures: state.failures,
-  }).toEqual({
+  }
+  // Soft, so that a box left behind does not hide whether the work survived.
+  expect.soft(seen).toEqual({
     created: ['bracket', 'hull'],
     dispatched: ['bracket', 'hull'],
     deleted: ['bracket', 'hull'],
+    createdAfterDelete: [],
     cancelled: [],
     failures: [],
   })
@@ -51,6 +69,12 @@ async function expectOnce(run: Swarm, result: HostResult) {
   for (const worker of ['hull', 'bracket'])
     for (const kind of ['spawned', 'execution-result', 'settled'])
       expect(rows.filter((row) => row === `${worker}:${kind}`)).toHaveLength(1)
+  // The work itself, in the run folder: both workers' answers, and one of them as the run's result.
+  const kept = [await keptAnswer(run, 'hull'), await keptAnswer(run, 'bracket')]
+  expect(kept.join(', ')).toBe(state.modelAnswer)
+  expect(kept).toContain(contentOf(result.out))
+  const file = JSON.parse(await readFile(join(run.runDir, SETTLE_RECORD_FILE), 'utf8'))
+  expect({ kind: file.kind, out: file.out }).toEqual({ kind: result.kind, out: result.out })
 }
 
 /** Both workers run and are on record, and the lead waits for them. */
@@ -165,7 +189,7 @@ it('refuses a second host while the first is frozen, which then finishes', async
   await expectOnce(run, await first.result())
 })
 
-describe.skipIf(!canContain).each([
+describe.each([
   ['the same hostname', 'box'],
   ['another hostname', 'box-again'],
 ])('a host in a new container with %s', (_, hostname) => {

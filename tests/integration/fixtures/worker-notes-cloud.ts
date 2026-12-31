@@ -71,6 +71,7 @@ const state: CloudState = {
   runs: [],
   failures: [],
   requests: [],
+  createdAfterDelete: [],
   waiting: false,
   modelCalls: 0,
 }
@@ -853,6 +854,14 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       boxes.push(box)
     }
     note(request, 'create', box, fresh)
+    // Sandbox spends a create key with its box: it answers no second box and not the deleted one.
+    if (box.gone) {
+      state.createdAfterDelete.push(String(object(box.backend.profile).name))
+      const message = "The keyed create's recorded project is unavailable; use a new key"
+      return json(response, 409, {
+        error: { code: 'CREATION_RESULT_UNAVAILABLE', message, retryable: false },
+      })
+    }
     return json(response, 200, boxInfo(box))
   }
   const match = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)(?:\/runtime)?(\/.*)?$/)
