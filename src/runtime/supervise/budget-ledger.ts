@@ -11,6 +11,7 @@ import {
   budgetUsdKnown,
   chargedTokens,
   hasCompleteCacheBreakdown,
+  listedUsd,
   usdLimitHolds,
   zeroTokenUsage,
 } from '../util'
@@ -69,6 +70,10 @@ export interface BudgetLedger {
    *  already hold work nobody can price. Read by `ledgerDollarStop` only. */
   activeUsd: number
   activeUsdUnknown: number
+  /** The part of `committedUsd` and `activeUsd` that counts turns without an exact price at their
+   *  highest one (`budgetUsd`). A refusal names it; no report calls it a cost. */
+  highestUsd: number
+  activeHighestUsd: number
   // Set once work here had no known dollar cost, with or without a limit here: `ledgerDollarStop`
   // reads it for every limit above, and it closes this pool's own limit.
   usdTainted: boolean
@@ -95,9 +100,9 @@ export interface TrackedTicket {
   keep?: ReservationFloor
   child?: BudgetLedger
   stream?: TokenMeasurement
-  streamUsd?: number
+  streamUsd?: { readonly usd: number; readonly highest: number; readonly unknown: boolean }
   applied?: TokenMeasurement
-  appliedUsd?: { readonly usd: number; readonly unknown: boolean }
+  appliedUsd?: { readonly usd: number; readonly highest: number; readonly unknown: boolean }
   funded?: number
 }
 
@@ -144,12 +149,12 @@ export function ledgerProjectTicket(
   l: BudgetLedger,
   tracked: TrackedTicket,
   held: number,
-  settled: number,
-  settledUsd: number,
+  settled?: Spend,
 ): void {
   const previous = tracked.applied
   const usage = tracked.child ? ledgerTokenReadout(tracked.child) : tracked.stream
-  const charge = Math.max(0, (usage?.committedTokens ?? 0) - settled)
+  const settledTokens = settled ? chargedTokens(settled.tokens) : 0
+  const charge = Math.max(0, (usage?.committedTokens ?? 0) - settledTokens)
   const funded = Math.min(held, charge)
   l.activeCharge += charge - (previous?.committedTokens ?? 0)
   l.activeFunded += funded - (tracked.funded ?? 0)
@@ -158,17 +163,29 @@ export function ledgerProjectTicket(
     Number(usage?.cacheBreakdownKnown === false) - Number(previous?.cacheBreakdownKnown === false)
   tracked.applied = usage && { ...usage, committedTokens: charge }
   tracked.funded = funded
-  // A worker's stream may price its use only at the end, so just a mounted scope can say unknown.
   const { child } = tracked
-  const usd = child ? child.committedUsd + child.activeUsd : (tracked.streamUsd ?? 0)
+  const live = child
+    ? {
+        usd: child.committedUsd + child.activeUsd,
+        highest: child.highestUsd + child.activeHighestUsd,
+        unknown: child.usdTainted || child.activeUsdUnknown > 0,
+      }
+    : tracked.streamUsd
   const dollars = {
-    usd: Math.max(0, usd - settledUsd),
-    unknown: child !== undefined && (child.usdTainted || child.activeUsdUnknown > 0),
+    usd: Math.max(0, (live?.usd ?? 0) - (settled ? budgetUsd(settled) : 0)),
+    highest: Math.max(0, (live?.highest ?? 0) - (settled ? highestPricedUsd(settled) : 0)),
+    unknown: live?.unknown === true,
   }
   l.activeUsd += dollars.usd - (tracked.appliedUsd?.usd ?? 0)
+  l.activeHighestUsd += dollars.highest - (tracked.appliedUsd?.highest ?? 0)
   l.activeUsdUnknown += Number(dollars.unknown) - Number(tracked.appliedUsd?.unknown === true)
   tracked.appliedUsd = dollars
 }
+
+const inDollars = (usd: number): string => `$${Number(usd.toPrecision(6))}`
+
+/** What a limit counts for `spend` beyond its exact prices. */
+export const highestPricedUsd = (spend: Spend): number => budgetUsd(spend) - listedUsd(spend)
 
 /**
  * The one dollar rule: why nothing below a limit may start paid work any more. The limit is this
@@ -184,9 +201,11 @@ export function ledgerDollarStop(
     const unknown = pool.usdTainted || pool.activeUsdUnknown > 0
     if (!unknown && (used <= 0 || used < pool.maxUsd)) continue
     const whose = pool.parent === undefined ? "the run's" : pool === l ? 'its own' : "a lead's"
+    const highest = pool.highestUsd + pool.activeHighestUsd
+    const part = `, ${inDollars(highest)} of it the highest price of turns without an exact one`
     const why = unknown
       ? 'work under it has no known dollar cost'
-      : `$${Number(used.toPrecision(6))} is spent`
+      : `${inDollars(used)} is spent${highest > 0 ? part : ''}`
     return { reason: `${whose} dollar limit of $${pool.maxUsd} is closed: ${why}`, unknown }
   }
   return undefined
@@ -274,6 +293,8 @@ export function openBudgetLedger(root: Budget, runStartedAtMs: number): BudgetLe
     committedUsd: 0,
     activeUsd: 0,
     activeUsdUnknown: 0,
+    highestUsd: 0,
+    activeHighestUsd: 0,
     usdTainted: false,
     usdMeasured: true,
     freeIterations: root.maxIterations ?? 0,
@@ -295,6 +316,7 @@ function noteUnknowns(l: BudgetLedger, spend: Spend): void {
   if (spend.tokensKnown === false) l.tokensTainted = true
   if (!hasCompleteCacheBreakdown(spend.tokens)) l.cacheBreakdownTainted = true
   if (!budgetUsdKnown(spend)) l.usdMeasured = false
+  l.highestUsd += highestPricedUsd(spend)
   // A capped pool decides this where it also consumes its balance.
   if (!l.usdCapped && !usdLimitHolds(spend)) l.usdTainted = true
 }
@@ -451,7 +473,12 @@ export function ledgerClassifyOverspend(
   // USD is conserved ONLY when the root AND the child declared a ceiling (`maxUsd` is optional on
   // both); otherwise it is an OBSERVED quantity, and an unset ceiling must not act as a hard $0.
   if (!unknownUnderCap && l.usdCapped && usdBudgeted && budgetUsd(spent) > held.usd) {
-    overspent.push({ channel: 'usd', reserved: held.usd, spent: budgetUsd(spent) })
+    overspent.push({
+      channel: 'usd',
+      reserved: held.usd,
+      spent: budgetUsd(spent),
+      ...(highestPricedUsd(spent) > 0 ? { highestPrice: true } : {}),
+    })
   }
   for (const name of l.resources.keys()) {
     const value = spent.resources?.[name]

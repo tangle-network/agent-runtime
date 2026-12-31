@@ -3,7 +3,7 @@ import { closesCursorSlot } from '../../durable/spawn-journal/event-index'
 import { aggregateProviderModelEvidence } from '../../durable/spawn-journal/provider-model-evidence'
 import { loadSpawnForest, type SpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { RuntimeRunStateError } from '../../errors'
-import { addSpend, budgetUsd, unreportedSpend, usdReported, zeroSpend } from '../util'
+import { addSpend, listedUsd, unreportedSpend, usdReported, zeroSpend } from '../util'
 import { sumMeasuredSpendFromEvents } from './recover-executors'
 import { withBudgetResources } from './resources'
 import { type SettledUsage, settledUsage } from './settled-usage'
@@ -297,7 +297,7 @@ function lostSinceSealed(
 
 /** Whether `a` holds more of a channel than `b`, in dollars beyond rounding. */
 function exceeds(a: Spend, b: Spend, channel: 'tokens' | 'usd'): boolean {
-  if (channel === 'usd') return budgetUsd(a) - budgetUsd(b) > 1e-9
+  if (channel === 'usd') return listedUsd(a) - listedUsd(b) > 1e-9
   return a.tokens.input + a.tokens.output > b.tokens.input + b.tokens.output
 }
 

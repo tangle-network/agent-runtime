@@ -95,6 +95,7 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
       },
       // Kept alive for a later deliberate invocation; the scope releases it when the manager ends.
       preserveEnvironment: true,
+      dollarStop: () => scope.budget.usdStop,
       admissions,
       get restoreWorkspace() {
         return state.restore

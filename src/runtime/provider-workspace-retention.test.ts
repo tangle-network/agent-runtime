@@ -950,7 +950,9 @@ describe('retained provider observation', () => {
     ])
     expect(seat.spent?.subscriptionTurns?.[0]?.usd).toBeUndefined()
     const capped = await run(5)
-    expect(capped.error).toContain(`subscription model "${model}" has no Router catalog price`)
+    expect(capped.error).toContain(
+      `subscription model "${model}" has no Router catalog price; a dollar limit (maxUsd) covers this worker: use a priced model id or remove the limit`,
+    )
     expect(capped.dispatched).toBe(0)
   })
 })

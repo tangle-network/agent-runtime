@@ -1084,7 +1084,12 @@ function budgetViolationField(
     const reserved = numberField(entry, 'reserved')
     const spent = numberField(entry, 'spent')
     if (channel === undefined || reserved === undefined || spent === undefined) return undefined
-    entries.push({ channel: channel as BudgetOverspend['channel'], reserved, spent })
+    entries.push({
+      channel: channel as BudgetOverspend['channel'],
+      reserved,
+      spent,
+      ...(entry?.highestPrice === true ? { highestPrice: true } : {}),
+    })
   }
   return { overspent: entries }
 }

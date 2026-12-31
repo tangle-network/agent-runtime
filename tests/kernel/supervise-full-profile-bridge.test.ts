@@ -344,7 +344,7 @@ async function callCoordination(url: string, name: string, args: unknown): Promi
 function successStream(content: string, cost = 0.01): string {
   return [
     `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}`,
-    `data: ${JSON.stringify({ usage: { prompt_tokens: 11, completion_tokens: 7, cost: 0.01 } })}`,
+    `data: ${JSON.stringify({ usage: { prompt_tokens: 11, completion_tokens: 7, cost } })}`,
     'data: [DONE]',
     '',
   ].join('\n\n')

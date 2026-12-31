@@ -10,6 +10,7 @@ import {
   addSpend as addRetainedSpend,
   budgetUsd,
   chargedTokens,
+  listedUsd,
   subscriptionTurnsSince,
   usdLimitHolds,
   zeroSpend,
@@ -272,9 +273,10 @@ export class DriverExecutionAttempt {
       const unmetered = ownerSpendDelta(spendFromUsageTotals(this.ownerUsage), committed)
       const spent = budgetUsd(unmetered)
       if (!usdLimitHolds(unmetered) || spent >= budget.usdLeft) {
+        const highest = spent > listedUsd(unmetered) ? ', a turn counted at its highest price' : ''
         const reason = usdLimitHolds(unmetered)
-          ? `USD: ${Math.max(0, spent - budget.usdLeft)} over the cap`
-          : 'subscription request has an incomplete catalog valuation'
+          ? `USD: ${Math.max(0, spent - budget.usdLeft)} over the cap${highest}`
+          : 'a subscription turn reported no use, or its model has no catalog price'
         this.stops.budgetStop.abort(`supervise: budget exhausted (${reason})`)
         return
       }

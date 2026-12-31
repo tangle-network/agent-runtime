@@ -21,6 +21,7 @@ import { ValidationError } from '../../errors'
 import { budgetUsd, chargedTokens, unreportedSpend, usdLimitHolds, zeroSpend } from '../util'
 import {
   type BudgetLedger,
+  highestPricedUsd,
   ledgerClassifyOverspend,
   ledgerDollarStop,
   ledgerGuardDriver,
@@ -128,7 +129,8 @@ export type BudgetReadout = Readonly<{
   cacheBreakdownKnown: boolean
   usdLeft: number
   usdCapped: boolean
-  /** False means recorded dollars are a lower bound rather than a complete measurement. */
+  /** False means recorded dollars are a lower bound rather than a complete measurement. In
+   *  `usdLeft` a turn without an exact price then counts at its highest one. */
   usdKnown: boolean
   /** Present once a dollar limit is used up or can't be known, this pool's own or one above it, and
    *  names that limit. Nothing below it starts paid work any more; running work goes on. */
@@ -599,11 +601,17 @@ class ReservationLeases {
     this.refresh(ticket)
   }
 
-  stream(ticket: ReservationTicket, spend: Spend): void {
+  /** Count what a worker has used so far. Its stream may price that only at the end, so dollars are
+   *  unknown only once it `ended`; the reservation is reconciled after its cleanup. */
+  stream(ticket: ReservationTicket, spend: Spend, ended = false): void {
     const tracked = this.tickets.get(ticket.id)
     if (!tracked || tracked.child) return
     tracked.stream = measuredTokens(spend.tokens, spend.tokensKnown)
-    tracked.streamUsd = budgetUsd(spend)
+    tracked.streamUsd = {
+      usd: budgetUsd(spend),
+      highest: highestPricedUsd(spend),
+      unknown: ended && !usdLimitHolds(spend),
+    }
     this.refresh(ticket)
   }
 
@@ -612,9 +620,7 @@ class ReservationLeases {
     if (tracked) {
       const state = this.rebased.get(ticket.id)
       const held = state ? heldAmounts(state.held, this.ledger).tokens : ticket.reserved.tokens
-      const settled = state ? chargedTokens(state.spent.tokens) : 0
-      const settledUsd = state ? budgetUsd(state.spent) : 0
-      ledgerProjectTicket(this.ledger, tracked, held, settled, settledUsd)
+      ledgerProjectTicket(this.ledger, tracked, held, state?.spent)
     }
     ledgerUseChanged(this.ledger)
   }
@@ -823,7 +829,7 @@ class ReservationLeases {
       tracked.child = undefined
       tracked.stream = undefined
       tracked.streamUsd = undefined
-      ledgerProjectTicket(this.ledger, tracked, 0, 0, 0)
+      ledgerProjectTicket(this.ledger, tracked, 0)
       this.tickets.delete(ticket.id)
     }
     if (!state) return undefined

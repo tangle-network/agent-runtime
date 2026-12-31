@@ -10,10 +10,13 @@ import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
 import { createSupervisor } from '../../src/runtime'
 import { createBudgetPool } from '../../src/runtime/supervise/budget'
 import { priceSubscriptionTurn } from '../../src/runtime/supervise/cost-estimate'
+import { driverChild } from '../../src/runtime/supervise/driver-executor'
 import { sumSpendFromEvents } from '../../src/runtime/supervise/recover-executors'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { terminalAccounting } from '../../src/runtime/supervise/supervisor-accounting'
-import { zeroSpend } from '../../src/runtime/util'
+import type { Agent, AgentSpec, Scope, Spend } from '../../src/runtime/supervise/types'
+import { budgetUsd, unreportedSpend, zeroSpend } from '../../src/runtime/util'
+import { testAgentProfile } from '../kernel/test-agent-profile'
 
 // Preserved accounting records only: prompts, transcripts and outputs are excluded.
 const fixtures = join(import.meta.dirname, '../fixtures/durable/settlement-usage')
@@ -246,11 +249,11 @@ it('refuses a malformed receipt on the real journal-to-settlement path', async (
 })
 
 it.each([
-  ['partial-subscription.jsonl', 102, 0, 7],
-  ['unclassified-cache-subscription.jsonl', 430, 82, 21],
+  ['partial-subscription.jsonl', 102, 0, 7, 0.16651168],
+  ['unclassified-cache-subscription.jsonl', 430, 82, 21, 0.1557566],
 ] as const)(
   'restores unpriced subscription usage from %s',
-  async (fixture, reasoning, output, count) => {
+  async (fixture, reasoning, output, count, counted) => {
     const bytes = await readFile(join(fixtures, fixture))
     const { root } = JSON.parse(bytes.toString().split('\n', 1)[0])
     const dir = await mkdtemp(join(tmpdir(), 'subscription-restore-'))
@@ -269,7 +272,8 @@ it.each([
       expect(rows).toHaveLength(count)
       const limits = { maxUsd: 1, maxTokens: 1_000_000 }
       const restore = () => createBudgetPool(limits, 0, { committed }).readout()
-      expect(restore()).toMatchObject({ usdKnown: false, usdLeft: 0 })
+      // The limit counts the receipts without an exact price at their highest one, and says so.
+      expect(restore()).toMatchObject({ usdKnown: false, usdLeft: expect.closeTo(1 - counted, 8) })
       if (fixture === 'partial-subscription.jsonl') expect(restore().tokensKnown).toBe(false)
       const priced = priceSubscriptionTurn(
         partial.model,
@@ -297,3 +301,144 @@ it.each([
     }
   },
 )
+
+/** A subscription turn as its harness reports it. */
+const seatTurn = (model: string, tokens: Spend['tokens']): Spend => ({
+  ...zeroSpend(),
+  iterations: 1,
+  tokens,
+  ...(tokens.tokensKnown === false ? { tokensKnown: false } : {}),
+  subscriptionTurns: [priceSubscriptionTurn(model, 'requested', tokens)],
+})
+const longTurn = { input: 300_000, output: 1_000, freshInput: 300_000, cacheRead: 0, cacheWrite: 0 }
+
+async function recordedSpend(fixture: string): Promise<Spend> {
+  const journal = new FileSpawnJournal(join(fixtures, fixture))
+  const { root } = JSON.parse((await readFile(join(fixtures, fixture), 'utf8')).split('\n', 1)[0]!)
+  return sumSpendFromEvents((await journal.loadTree(root))!).driverInference
+}
+
+// The worker runs below a lead without a dollar limit; `counted` is what the run's limit charges.
+it.each([
+  {
+    turn: 'recorded with four of seven receipts unpriced',
+    spend: () => recordedSpend('partial-subscription.jsonl'),
+    maxUsd: 200,
+    counted: 0.16651168,
+  },
+  {
+    turn: 'recorded without a cache split',
+    spend: () => recordedSpend('unclassified-cache-subscription.jsonl'),
+    maxUsd: 200,
+    counted: 0.1557566,
+  },
+  {
+    turn: 'long and not divided into requests',
+    spend: async () => seatTurn('gpt-5.6-sol', longTurn),
+    maxUsd: 200,
+    counted: 2.43,
+  },
+  {
+    turn: 'long, above a small limit',
+    spend: async () => seatTurn('gpt-5.6-sol', longTurn),
+    maxUsd: 1,
+    counted: 2.43,
+    stop: '$2.43 is spent, $2.43 of it the highest price of turns without an exact one',
+  },
+  {
+    turn: 'finished without any use',
+    spend: async () => seatTurn('gpt-5.6-sol', { input: 0, output: 0, tokensKnown: false }),
+    maxUsd: 200,
+    counted: undefined,
+    stop: 'work under it has no known dollar cost',
+  },
+  {
+    turn: 'on a model without a price',
+    spend: async () => seatTurn('model-without-a-price', { input: 5, output: 1 }),
+    maxUsd: 200,
+    counted: undefined,
+    stop: 'work under it has no known dollar cost',
+  },
+])('keeps a dollar limit countable after a seat turn: $turn', async (row) => {
+  const dir = await mkdtemp(join(tmpdir(), 'seat-limit-'))
+  const context = createFileRunContext(dir, { withDriver: true })
+  const spent = await row.spend()
+  const worker = (name: string, spend: Spend): Agent<unknown, unknown> => {
+    const result = { outRef: name, out: name, spent: spend }
+    const spec: AgentSpec = {
+      profile: testAgentProfile(name),
+      harness: null,
+      executor: {
+        runtime: 'seat-turn-test',
+        execute: async () => result,
+        resultArtifact: () => result,
+        teardown: async () => ({ destroyed: true }),
+      },
+    }
+    return { name, act: async () => name, executorSpec: spec } as Agent<unknown, unknown>
+  }
+  const budget = { maxIterations: 9 }
+  let next: ReturnType<Scope<unknown>['spawn']> | undefined
+  let stop: string | undefined
+  let left: number | undefined
+  try {
+    const lead = driverChild(
+      testAgentProfile('lead'),
+      {
+        name: 'lead',
+        async act(_task, team) {
+          team.spawn(worker('seat', spent), null, { label: 'seat', budget })
+          expect(await team.next()).toMatchObject({ kind: 'done', out: 'seat' })
+          stop = team.budget.usdStop
+          next = team.spawn(worker('next', zeroSpend()), null, { label: 'next', budget })
+          if (next.ok) await team.next()
+          return 'the answer'
+        },
+      },
+      context.journal,
+    )
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          scope.spawn(lead, null, { label: 'lead', budget: { maxIterations: 40 } })
+          const settled = await scope.next()
+          left = scope.budget.usdLeft
+          expect(scope.budget.usdKnown).toBe(false)
+          return settled?.kind === 'done' ? settled.out : undefined
+        },
+      },
+      null,
+      {
+        ...context,
+        resume: false,
+        runId: 'seat-limit',
+        budget: { maxIterations: 100, maxUsd: row.maxUsd },
+        maxDepth: 4,
+      },
+    )
+    expect(next?.ok, 'the next hire of the lead').toBe(row.stop === undefined)
+    if (row.stop === undefined) expect(stop).toBeUndefined()
+    else expect(stop).toBe(`the run's dollar limit of $${row.maxUsd} is closed: ${row.stop}`)
+    expect(left).toBeCloseTo(row.counted === undefined ? 0 : row.maxUsd - row.counted, 8)
+    // The highest price is no cost: the report keeps the receipts as they arrived.
+    expect(result).toMatchObject({ kind: 'winner', out: 'the answer', spentTotal: { usd: 0 } })
+    expect(result.spentTotal.subscriptionTurns).toEqual(spent.subscriptionTurns)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// One unit check: no provider here answers a broken turn twice with a partial count first.
+it('charges a complete receipt only for what a broken reading of the same turn lacked', () => {
+  const model = 'gpt-5.6-sol'
+  const broken = seatTurn(model, { input: 40, output: 3, tokensKnown: false })
+  const tokens = { input: 100, output: 10, freshInput: 100, cacheRead: 0, cacheWrite: 0 }
+  const whole = seatTurn(model, tokens)
+  const later = unreportedSpend(whole, broken)
+  expect(later.subscriptionTurns).toMatchObject([{ model, tokens: { input: 60, output: 7 } }])
+  const charged = budgetUsd(broken) + budgetUsd(later)
+  expect(charged).toBeGreaterThanOrEqual(budgetUsd(whole))
+  // At most the dearest rates once over: twice the turn would be more.
+  expect(charged).toBeLessThan(2 * budgetUsd(whole))
+})

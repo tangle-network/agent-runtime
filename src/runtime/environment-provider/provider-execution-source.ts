@@ -9,6 +9,7 @@ import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import { exactSession, retainedSessionReplaced } from '../retained-run-binding'
 import {
   modelSendBudgetDigest,
+  rejectUnusedEnvironment,
   requireModelSendBudgetSupport,
   verifyModelSendBudget,
 } from '../retained-run-intent'
@@ -29,6 +30,7 @@ import {
   provesNothingCreated,
   RetainedExecutionPendingError,
   SeatCheckpointProofError,
+  TurnNotStartedError,
 } from '../supervise/retained-executor'
 import { verifyWorkspaceMarker } from '../supervise/workspace-checkpoint'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
@@ -201,6 +203,8 @@ async function retainedExecution(
   }
   // A reconnect after a planned host restart reattaches through what this attempt admitted.
   const admissions = [...retention.admissions]
+  // Every dispatch awaits its environment's admission, so without one no turn was ever sent.
+  const placing = () => admissions.every((admission) => admission.phase === 'intent')
   const { capacityRetryWindowMs } = args.options
   const restart = hostRestartReconnect(
     signal,
@@ -213,15 +217,20 @@ async function retainedExecution(
       args.options.firstPlacementWait === 'until-placed' &&
       retention.priorSession === undefined &&
       retention.restoreWorkspace === undefined &&
-      admissions.every((admission) => admission.phase === 'intent'),
+      placing(),
   )
   let reattach = false
   const onAdmission = async (admission: RetentionAdmission) => {
     if (admission.phase === 'dispatched') proof.executionAdmitted = true
+    const unsent = placing()
     await retention.onAdmission(admission)
     admissions.push(admission)
     proof.admitted = true
     args.scope.state.pending = true
+    // The create may have taken long: the last reading of the limit before the turn is sent.
+    const dollarStop =
+      unsent && admission.phase === 'environment' ? retention.dollarStop?.() : undefined
+    if (dollarStop !== undefined) throw new TurnNotStartedError(dollarStop, false)
     if (restore?.requireVerified && admission.phase === 'environment') {
       // Every fresh or replayed dispatch awaits its environment admission. Refuse here while
       // the old checkpoint is still the only authority to run the task on a new allocation.
@@ -267,6 +276,12 @@ async function retainedExecution(
   // Sandbox proves one create at a time, and a recovered request may have sent others before.
   let nothingCreated = !args.recovering
   for (;;) {
+    // A limit can close during each wait for a machine, so it is read before every create.
+    const dollarStop = placing() ? retention.dollarStop?.() : undefined
+    if (dollarStop !== undefined) {
+      if (nothingCreated) args.scope.state.pending = false
+      throw new TurnNotStartedError(dollarStop, nothingCreated)
+    }
     try {
       const recovering = args.recovering || (reattach && admissions.length > 0)
       const handle = await acquireRetainedHandle(
@@ -308,7 +323,10 @@ async function retainedExecution(
       )
       return { environment, events: retained.observe(session), retained }
     } catch (thrown) {
-      const refused = causeChain(thrown).find((cause) => cause instanceof SeatCheckpointProofError)
+      const refused = causeChain(thrown).find(
+        (cause) =>
+          cause instanceof SeatCheckpointProofError || cause instanceof TurnNotStartedError,
+      )
       if (refused) {
         signal.throwIfAborted()
         throw refused
@@ -319,8 +337,7 @@ async function retainedExecution(
       if (reattach) continue
       // A wait for room that the signal cut before any environment ends on the refusal it waited
       // for, not on the abort.
-      const placing = admissions.every((admission) => admission.phase === 'intent')
-      const error = signal.aborted && placing ? (restart.refused ?? thrown) : thrown
+      const error = signal.aborted && placing() ? (restart.refused ?? thrown) : thrown
       // A durable dispatch or exact reattachment proves execution admission before observation starts.
       if (error instanceof RetainedMaterializationTimeoutError) throw error
       if (proof.admitted && !retainedSessionReplaced(error))
@@ -402,6 +419,9 @@ export async function providerExecutionSource(
     signal,
   })
   await verifyModelSendBudget(expectedBudget, environment)
+  const dollarStop = args.retention?.dollarStop?.()
+  if (dollarStop !== undefined)
+    return rejectUnusedEnvironment(environment, new TurnNotStartedError(dollarStop, true))
   executorObservation(args.scope.ctx)?.machine({ state: 'ready' })
   return { environment, events: environment.stream(selectedTurn) }
 }

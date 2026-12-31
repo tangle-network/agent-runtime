@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentProfile, AgentProfileMcpServer } from '@tangle-network/agent-interface'
 import { BackendTransportError, ValidationError } from '../../errors'
-import { subscriptionPricingRefusal } from '../../pricing/router-prices'
+import { dollarLimitPricingRefusal } from '../../pricing/router-prices'
 import { defaultRedactor } from '../../redact'
 import { mergeObservedModelIdentity, reportedServedModel } from '../model-identity'
 import { linkAbort, runAbortable } from './abortable'
@@ -196,7 +196,7 @@ async function preflightBridgeTurn(
       (args.maxUsd !== undefined || args.underDollarLimit) &&
       args.profile.model?.metadata?.credentialSource === 'subscription'
     ) {
-      const refusal = subscriptionPricingRefusal(seam.providerModel)
+      const refusal = dollarLimitPricingRefusal(seam.providerModel)
       if (refusal) throw new ValidationError(refusal)
     }
     await assertBridgeExecutionCapabilities(
