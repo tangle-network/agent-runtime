@@ -1,20 +1,24 @@
+import { runtimeLimitMs } from '../runtime-limits'
+import { OpenWork } from '../turn-silence'
 import type { ResolvedBridgeSeam } from './bridge-config'
 import type { BridgeStreamChunk } from './bridge-protocol'
 import { armDeadlineTimer } from './deadline'
 
 /**
  * Why one cli-bridge turn's request is aborted: external teardown or abort, a forceful interrupt
- * steer, the turn's own deadline, or model silence. Each turn owns one, and `cleanup` detaches it.
+ * steer, the turn's own deadline, or silence. Each turn owns one, and `cleanup` detaches it.
  */
 export class BridgeTurnSignals {
   readonly controller = new AbortController()
   timedOut = false
-  silent = false
-  private openToolCalls = 0
+  /** Why the turn was cut for its silence, once it was. */
+  silence: string | undefined
+  private readonly open = new OpenWork()
   private silenceTimer: ReturnType<typeof setTimeout> | undefined
   private readonly clearTimer: (() => void) | undefined
-  /** The bound on model silence in this turn. */
-  silenceMs: number
+  private modelMs: number
+  /** Unbounded until the route has said that its stream reports a call when it starts. */
+  private toolMs = Number.POSITIVE_INFINITY
 
   constructor(
     private readonly external: AbortSignal,
@@ -36,39 +40,39 @@ export class BridgeTurnSignals {
             true,
           )
         : undefined
-    this.silenceMs = seam.modelSilenceMs ?? Number.POSITIVE_INFINITY
-    this.listenForModel()
+    this.modelMs = seam.modelSilenceMs ?? Number.POSITIVE_INFINITY
+    this.listen()
   }
 
-  /** The bound for a turn whose caller set none, once its route has said that it reports calls. */
-  boundSilence(silenceMs: number): void {
-    if (this.seam.modelSilenceMs !== undefined) return
-    this.silenceMs = silenceMs
-    this.listenForModel()
+  /** The run's bounds, once the route has said that it reports calls. The caller's own bound on a
+   *  silent model stands. */
+  boundSilence(): void {
+    this.modelMs = this.seam.modelSilenceMs ?? runtimeLimitMs('model-silence-seconds')
+    this.toolMs = runtimeLimitMs('open-tool-silence-seconds')
+    this.listen()
   }
 
   readonly abortTurn = (): void => this.controller.abort()
 
-  // Model silence: no stream event while no tool call is open. A call the bridge reported and
-  // has not answered holds the clock, so a long tool is never cut.
-  private listenForModel(): void {
+  // Silence is no stream event. A call the bridge reported and has not answered gives the turn the
+  // longer bound of its tool, or none.
+  private listen(): void {
     if (this.silenceTimer !== undefined) clearTimeout(this.silenceTimer)
     this.silenceTimer = undefined
-    if (!Number.isFinite(this.silenceMs) || this.openToolCalls > 0) return
+    const { ms, cause } = this.open.silence(this.modelMs, this.toolMs)
+    if (!Number.isFinite(ms)) return
     this.silenceTimer = setTimeout(() => {
-      this.silent = true
+      this.silence = cause
       this.abortTurn()
-    }, this.silenceMs)
+    }, ms)
     this.silenceTimer.unref?.()
   }
 
   /** A stream event arrived: track the tool calls it opened and closed, and restart the clock. */
   noteChunk(chunk: BridgeStreamChunk): void {
-    this.openToolCalls = Math.max(
-      0,
-      this.openToolCalls + (chunk.toolCalls?.length ?? 0) - (chunk.toolResults?.length ?? 0),
-    )
-    this.listenForModel()
+    for (const call of chunk.toolCalls ?? []) this.open.start(call.toolName, call.callId)
+    for (const result of chunk.toolResults ?? []) this.open.end(result.name, result.id)
+    this.listen()
   }
 
   cleanup(): void {

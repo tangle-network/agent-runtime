@@ -33,7 +33,8 @@ export interface SandboxSessionRun {
   readonly now: () => number
   readonly activity: ActivityLog
   readonly trace: ReturnType<typeof createPushTraceSource>
-  readonly toolParts: ReturnType<typeof createSandboxToolPartState>
+  /** The tool calls of the running turn. A cut turn leaves calls open, and Codex reuses its ids. */
+  toolParts: ReturnType<typeof createSandboxToolPartState>
   readonly seenToolCalls: Set<string>
   readonly toolCalls: ExecutorToolCall[]
   readonly tokens: ReturnType<typeof zeroTokenUsage>
@@ -98,6 +99,12 @@ export function sandboxSessionOutput(run: SandboxSessionRun): unknown {
       ? {}
       : { preservationFailure: run.preservationFailure }),
   }
+}
+
+/** Start the next turn with no tool call of the last one, ended or open. */
+export function beginBoxTurn(run: SandboxSessionRun): void {
+  run.toolParts = createSandboxToolPartState()
+  run.seenToolCalls.clear()
 }
 
 /** Record one box event for the trace and the activity window, and return the live output it
