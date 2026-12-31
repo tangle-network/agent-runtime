@@ -439,9 +439,7 @@ describe('a Bridge run with another ending', () => {
   it('needs no cancel after a completed turn', async () => {
     bridge = await startFakeBridge((body, res) => streamTurn(res, body, 'done'))
     const executor = executorFor(bridge.url)
-    await drain(
-      executor.execute('work', new AbortController().signal) as AsyncIterable<UsageEvent>,
-    )
+    await drain(executor.execute('work', new AbortController().signal) as AsyncIterable<UsageEvent>)
     expect(await executor.teardown('brutalKill')).toEqual({ destroyed: true })
     expect(bridge.cancelled).toEqual([])
   })

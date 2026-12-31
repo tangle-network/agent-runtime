@@ -8,8 +8,8 @@ import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../r
 import { addSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import {
-  DriverAttemptsExhaustedError,
   type DriverAttemptStop,
+  DriverAttemptsExhaustedError,
   spentCreateKey,
 } from './driver-attempt-evidence'
 import { driverWorkInDoubt } from './driver-in-doubt'

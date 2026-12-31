@@ -268,36 +268,40 @@ it('lets a later decision through while the hook hangs on an earlier one', async
 it.each([
   ['its row was written', false],
   ['only its answer file was', true],
-])('never gives a person’s answer to a question that lost its number: %s', async (_, unwritten) => {
-  const directory = await place(twoGates)
-  await hold(directory, 'b')
-  await hold(directory, 'row-budget')
-  if (unwritten) await hold(directory, 'row-legal')
-  const flow = startFlow(directory)
-  await until('the first gate is asked', () => asked(directory).length === 1)
-  // This decision leads to `legal` too, but its own row hangs, so nobody sees that question.
-  await decide(directory, 'budget', 'ask-legal')
-  await release(directory, 'b')
-  await until('the other branch asks', () => asked(directory).length === 2)
-  const seen = asked(directory).find(({ request }) => request.gate === 'legal')
-  expect(Object.keys(seen?.request.evidence ?? {})).toEqual(['b'])
-  await decide(directory, 'legal', 'ship', seen?.request.visit)
-  if (!unwritten)
-    await until('the answer is journaled', async () => (await gateRows(directory)).length === 1)
-  expect(await flow.kill()).toBe('SIGKILL')
+])(
+  'never gives a person’s answer to a question that lost its number: %s',
+  async (_, unwritten) => {
+    const directory = await place(twoGates)
+    await hold(directory, 'b')
+    await hold(directory, 'row-budget')
+    if (unwritten) await hold(directory, 'row-legal')
+    const flow = startFlow(directory)
+    await until('the first gate is asked', () => asked(directory).length === 1)
+    // This decision leads to `legal` too, but its own row hangs, so nobody sees that question.
+    await decide(directory, 'budget', 'ask-legal')
+    await release(directory, 'b')
+    await until('the other branch asks', () => asked(directory).length === 2)
+    const seen = asked(directory).find(({ request }) => request.gate === 'legal')
+    expect(Object.keys(seen?.request.evidence ?? {})).toEqual(['b'])
+    await decide(directory, 'legal', 'ship', seen?.request.visit)
+    if (!unwritten)
+      await until('the answer is journaled', async () => (await gateRows(directory)).length === 1)
+    expect(await flow.kill()).toBe('SIGKILL')
 
-  await release(directory, 'row-budget')
-  if (unwritten) await release(directory, 'row-legal')
-  // `b` is not asked about again, and the escalation is asked for the first time.
-  const { shown, result } = await resumeAsking(directory, 'hold')
-  expect(shown).toEqual([['budget']])
-  expect(result.stopped?.reason).toBe('held')
-  expect(answered(directory)).toEqual([
-    ['a', 'ask-legal'],
-    ['b', 'ship'],
-    ['budget', 'hold'],
-  ])
-}, 120_000)
+    await release(directory, 'row-budget')
+    if (unwritten) await release(directory, 'row-legal')
+    // `b` is not asked about again, and the escalation is asked for the first time.
+    const { shown, result } = await resumeAsking(directory, 'hold')
+    expect(shown).toEqual([['budget']])
+    expect(result.stopped?.reason).toBe('held')
+    expect(answered(directory)).toEqual([
+      ['a', 'ask-legal'],
+      ['b', 'ship'],
+      ['budget', 'hold'],
+    ])
+  },
+  120_000,
+)
 
 it('keeps two open questions of one gate apart when the later one is answered first', async () => {
   const directory = await place(oneGateTwice)
@@ -489,34 +493,46 @@ check: { node: ship, pointer: /task/from/node, equals: owner }
 // A checkout of a released Runtime 17, with this file's fixture and `node_modules` in place.
 const runtime17 = process.env.RUNTIME_17_SOURCE ?? ''
 
-it.skipIf(runtime17 === '')('resumes a gate journal that Runtime 17 wrote', async () => {
-  const directory = await place(besideGate(['docs']))
-  await hold(directory, 'docs')
-  await hold(directory, 'tell')
-  const flow = startFlow(directory, { source: runtime17, choice: 'ship' })
-  await until('the approved step settled', () => settled(directory, 'ship'))
-  await release(directory, 'docs')
-  await untilTellRuns(directory, 'docs')
-  await flow.kill()
-  await resumesWith(directory, [])
-}, 120_000)
+it.skipIf(runtime17 === '')(
+  'resumes a gate journal that Runtime 17 wrote',
+  async () => {
+    const directory = await place(besideGate(['docs']))
+    await hold(directory, 'docs')
+    await hold(directory, 'tell')
+    const flow = startFlow(directory, { source: runtime17, choice: 'ship' })
+    await until('the approved step settled', () => settled(directory, 'ship'))
+    await release(directory, 'docs')
+    await untilTellRuns(directory, 'docs')
+    await flow.kill()
+    await resumesWith(directory, [])
+  },
+  120_000,
+)
 
-it.skipIf(runtime17 === '')('resumes a run that Runtime 17 refused on its resume', async () => {
-  const directory = await place(twoBranches)
-  await hold(directory, 'left')
-  await hold(directory, 'tell')
-  const flow = startFlow(directory, { source: runtime17 })
-  await until('the second branch settled first', () => finished(directory, 'right'))
-  await release(directory, 'left')
-  await untilTellRuns(directory, 'right')
-  await flow.kill()
-  // Runtime 17 replays `left` first, finds other evidence than it journaled, and ends the run.
-  expect(await startFlow(directory, { source: runtime17 }).exited).toBe(0)
-  const refused = (await journaled(directory)).filter((e) => e.kind === 'edge' && e.reason)
-  expect(refused.map((e) => e.kind === 'edge' && e.reason)).toEqual([
-    expect.stringContaining('this key is already recorded for a different profile or task'),
-  ])
-  await resumesWith(directory, ['right'], {
-    reopen: { operator: 'test', reason: 'refused by a replay in graph order', operationId: 'one' },
-  })
-}, 120_000)
+it.skipIf(runtime17 === '')(
+  'resumes a run that Runtime 17 refused on its resume',
+  async () => {
+    const directory = await place(twoBranches)
+    await hold(directory, 'left')
+    await hold(directory, 'tell')
+    const flow = startFlow(directory, { source: runtime17 })
+    await until('the second branch settled first', () => finished(directory, 'right'))
+    await release(directory, 'left')
+    await untilTellRuns(directory, 'right')
+    await flow.kill()
+    // Runtime 17 replays `left` first, finds other evidence than it journaled, and ends the run.
+    expect(await startFlow(directory, { source: runtime17 }).exited).toBe(0)
+    const refused = (await journaled(directory)).filter((e) => e.kind === 'edge' && e.reason)
+    expect(refused.map((e) => e.kind === 'edge' && e.reason)).toEqual([
+      expect.stringContaining('this key is already recorded for a different profile or task'),
+    ])
+    await resumesWith(directory, ['right'], {
+      reopen: {
+        operator: 'test',
+        reason: 'refused by a replay in graph order',
+        operationId: 'one',
+      },
+    })
+  },
+  120_000,
+)

@@ -9,8 +9,8 @@ import { isTerminalNodeStatus } from './node-status'
 import {
   closeRetainedSlots,
   hasRetriableTeardowns,
-  nestedManagerScopeReaders,
   NestedScopeNeverMountedError,
+  nestedManagerScopeReaders,
   RETAINED_RELEASE_TIMEOUT_MS,
   retainedReleasers,
   retainedSlotClosers,
