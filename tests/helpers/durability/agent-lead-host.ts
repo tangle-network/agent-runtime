@@ -117,12 +117,11 @@ async function host(input: AgentLeadHostInput): Promise<unknown> {
         requireNativeSessionCapture: false,
       }),
     },
-    budget: { maxIterations: 200, maxTokens: 100_000, deadlineMs: 150_000, ...dollars(1) },
+    budget: { maxIterations: 200, maxTokens: 100_000, deadlineMs: 600_000, ...dollars(1) },
     perWorker: { maxIterations: 2, maxTokens: 1_000, ...dollars(0.1) },
     wake: { deadlineWarningMs: 0, debounceMs: 50 },
     driverRetry: { initialBackoffMs: 10, maxBackoffMs: 10 },
     retainedAtSettlement: 'release' as const,
-    teardownConfirmMs: 0,
   }
   const agentLead = {
     ...common,

@@ -276,6 +276,11 @@ async function hold(): Promise<void> {
 }
 const notes = (count: number) => until(() => state.steers.length >= count)
 
+/** A lead that runs in the coordinator has no turn here, only a model (`leadReply`). */
+async function noLeadInABox(): Promise<void> {
+  throw new Error('this lead has no box')
+}
+
 const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
   async ends(lead) {
     lead.says('I divide the work.')
@@ -444,10 +449,6 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
   'model-lead-keys': noLeadInABox,
   'model-lead-no-keys': noLeadInABox,
 }
-/** The model of a lead that runs in the coordinator, below. */
-const noLeadInABox = async () => {
-  throw new Error('this lead has no box')
-}
 /** The size of the one long turn and of the one large result. */
 const LONG_TURN_EVENTS = 20_000
 const LARGE_RESULT_CHARS = 8 * 1024 * 1024
@@ -555,7 +556,10 @@ async function model(input: Fields, response: ServerResponse): Promise<void> {
                   {
                     id: `model-call-${state.modelCalls}`,
                     type: 'function',
-                    function: { name: toolNamed(input.tools, call.name), arguments: JSON.stringify(call.args) },
+                    function: {
+                      name: toolNamed(input.tools, call.name),
+                      arguments: JSON.stringify(call.args),
+                    },
                   },
                 ],
               }),

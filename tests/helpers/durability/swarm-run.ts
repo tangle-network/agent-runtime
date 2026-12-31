@@ -3,6 +3,7 @@
  * Sandbox service that outlives it.
  */
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -51,10 +52,19 @@ export async function swarm(
     }),
   )
   onTestFinished(() => void cloud.child.kill('SIGKILL'))
+  await within(
+    Promise.race([once(cloud.child.stdout!, 'data'), cloud.closed]),
+    30_000,
+    'the Sandbox service',
+  )
+  expect(cloud.child.exitCode, cloud.errors()).toBeNull()
   await expect.poll(() => cloud.lines[0]).toBeDefined()
   const url = cloud.lines[0]!
   const runDir = join(directory, 'run')
   const context = createFileRunContext(runDir)
+  const state = async () => (await (await fetch(`${url}/fixture/state`)).json()) as CloudState
+  /** The rows on record. A host may be writing the last one. */
+  const rows = async () => rowNames((await context.journal.loadTree(RUN_ID).catch(() => [])) ?? [])
   const start = (name: string, stop?: HostStop, inside: string[] = []) => {
     const input: AgentLeadHostInput = {
       runId: RUN_ID,
@@ -81,9 +91,12 @@ export async function swarm(
       ...watched,
       peak: () => peak,
       async result() {
-        const exit = await within(watched.closed, 120_000, `host ${name}`)
+        const exit = await within(watched.closed, 120_000, `host ${name}`).catch(async (error) => {
+          const seen = { rows: await rows(), requests: (await state()).requests }
+          throw new Error(`${watched.errors()}\n${JSON.stringify(seen)}`, { cause: error })
+        })
         expect(exit, watched.errors()).toEqual({ code: 0, signal: null })
-        return JSON.parse(watched.lines.at(-1)!) as { kind: string; out: unknown }
+        return JSON.parse(watched.lines.at(-1)!) as HostResult
       },
     }
   }
@@ -91,15 +104,20 @@ export async function swarm(
     runDir,
     context,
     start,
-    state: async () => (await (await fetch(`${url}/fixture/state`)).json()) as CloudState,
+    state,
+    rows,
     /** Let the work end: all of it, or one worker's. */
     release: (worker?: string) =>
       fetch(`${url}/fixture/release${worker === undefined ? '' : `?worker=${worker}`}`),
     /** The lead's model does not answer this call, counted from one. */
     holdModelCall: (call: number) => fetch(`${url}/fixture/hold-model?call=${call}`),
-    /** The rows on record. A host may be writing the last one. */
-    rows: async () => rowNames((await context.journal.loadTree(RUN_ID).catch(() => [])) ?? []),
   }
+}
+export interface HostResult {
+  readonly kind: string
+  readonly out: unknown
+  readonly reason?: string
+  readonly error?: unknown
 }
 export type Swarm = Awaited<ReturnType<typeof swarm>>
 

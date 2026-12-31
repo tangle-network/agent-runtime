@@ -15,6 +15,7 @@ import {
   asked,
   canContain,
   container,
+  type HostResult,
   isFrozen,
   type Swarm,
   swarm,
@@ -24,7 +25,7 @@ import { within } from '../helpers/observable-state'
 
 vi.setConfig({ testTimeout: 180_000 })
 
-async function expectOnce(run: Swarm, result: { kind: string }) {
+async function expectOnce(run: Swarm, result: HostResult) {
   const state = await run.state()
   const names = (kind: string) =>
     state.requests
@@ -45,7 +46,7 @@ async function expectOnce(run: Swarm, result: { kind: string }) {
     failures: [],
   })
   expect(state.modelAnswer).toMatch(/^hull from box-\d, bracket from box-\d$/)
-  expect(result.kind).toBe('winner')
+  expect(result.kind, JSON.stringify([result.reason, result.error])).toBe('winner')
   const rows = await run.rows()
   for (const worker of ['hull', 'bracket'])
     for (const kind of ['spawned', 'execution-result', 'settled'])
