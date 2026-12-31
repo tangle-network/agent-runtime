@@ -46,7 +46,7 @@ import {
   type SupervisorRunIntake,
 } from './supervisor-run-intake'
 import { joinRunChildren, type RunJoin } from './supervisor-run-join'
-import { type OpenedRunTree, openRunTree, restoreEnvironmentPlaces } from './supervisor-run-tree'
+import { type OpenedRunTree, openRunTree, restoreEnvironments } from './supervisor-run-tree'
 import type {
   Agent,
   RootHandle,
@@ -89,8 +89,10 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
       intake.environmentPlaces?.close(!ended || intake.persistence.failed || keepsRetained(opts))
     try {
       const opened = await openRunTree(opts, now)
-      if (intake.environmentPlaces !== undefined && opened.resumeFrom !== undefined)
-        await restoreEnvironmentPlaces(intake.environmentPlaces, opts, now)
+      const unprovenStops =
+        opened.resumeFrom === undefined
+          ? []
+          : await restoreEnvironments(intake.environmentPlaces, opts, now)
       const cascade = rootCascade(intake.controller, opts)
       // The breaker counts `down` settlements via a journal decorator, so it sees every child
       // failure without intercepting `scope.next()`. Tripping aborts the same controller.
@@ -126,6 +128,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
           scope: openScope,
           intake,
           opened,
+          unprovenStops,
           cascade,
           deadline,
           now,
@@ -354,6 +357,7 @@ interface RootExecution {
   readonly scope: Scope<unknown>
   readonly intake: SupervisorRunIntake<unknown>
   readonly opened: OpenedRunTree
+  readonly unprovenStops: RunJoin['unprovenStops']
   readonly cascade: RootCascade
   readonly deadline: RootDeadline
   readonly now: () => number
@@ -388,6 +392,7 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
     persistence,
     retainedAtSettlement: keepsRetained(opts) ? 'keep' : 'release',
     resumeFrom: root.opened.resumeFrom,
+    unprovenStops: root.unprovenStops,
     teardownUnconfirmed: [],
     teardownSeq: 0,
   }

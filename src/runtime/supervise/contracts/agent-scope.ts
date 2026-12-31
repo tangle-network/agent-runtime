@@ -250,8 +250,8 @@ export interface UnconfirmedTeardown {
   readonly detail?: string
   /** The stop of the node's agent is without proof, and asking again cannot prove it. Any
    *  `environments` or `kept` named beside it come first. Its absence is no proof of a stop.
-   *  A resumed run names it again from the journal. It cannot when the earlier process died before
-   *  its run ended: that process recorded nothing about the stop. */
+   *  A resumed run names it again from the journal, which has it once the earlier run ended. If
+   *  that process died before, only an agent whose environment was closed is on record. */
   readonly stopUnproven?: boolean
 }
 

@@ -1,5 +1,5 @@
 import type { SpawnForest } from '../../durable/spawn-journal/spawn-forest'
-import type { HeldEnvironment, NodeId } from './types'
+import type { HeldEnvironment, NodeId, UnconfirmedTeardown } from './types'
 
 /** What a journal proves about the machines its nodes were admitted to. */
 export interface JournaledCustody {
@@ -100,4 +100,51 @@ export function journaledCustody(forest: SpawnForest): JournaledCustody {
     held,
     unknown,
   }
+}
+
+/** A stop that no record of the run proves. */
+export interface UnprovenStop {
+  /** What the result of a later process names. */
+  readonly row: UnconfirmedTeardown
+  /** The environment whose close left the agent unproven. A Bridge agent has none. */
+  readonly environment?: { readonly provider: string; readonly id: string }
+  /** When the first record said so. */
+  readonly since: number
+}
+
+/**
+ * The stops that earlier processes of a run could not prove. Their nodes have ended, so nothing in
+ * a later process would name them, and a lookup of their environments finds nothing.
+ */
+export function unprovenStops(forest: SpawnForest): UnprovenStop[] {
+  const nodes = new Map(forest.nodes.map((node) => [node.id, node]))
+  const stops = new Map<string, UnprovenStop>()
+  // A nested node's closes are in the tree of its manager, its confirmation in the root's.
+  const events = forest.events
+    .map(({ event }) => ({ event, at: Date.parse(event.at) }))
+    .sort((a, b) => a.at - b.at)
+  for (const { event, at } of events) {
+    if (event.kind === 'teardown-confirmed')
+      for (const [key, stop] of stops) if (stop.row.id === event.id) stops.delete(key)
+    if (event.kind === 'teardown-pending' || event.kind === 'teardown-unconfirmed') {
+      if (event.stopUnproven !== true) continue
+      const { id, label, runtime, status, detail } = event
+      const row = { id, label, runtime, status, stopUnproven: true }
+      stops.set(id, { row: detail === undefined ? row : { ...row, detail }, since: at })
+    }
+    if (event.kind !== 'environment-teardown') continue
+    const { id, provider, environmentId, detail } = event
+    const key = JSON.stringify([provider, environmentId])
+    if (event.destroyed) stops.delete(key)
+    const node = nodes.get(id)
+    if (event.stopUnproven !== true || node === undefined) continue
+    const { label, runtime, status } = node
+    const row = { id, label, runtime, status, environments: [{ provider, environmentId }] }
+    stops.set(key, {
+      row: detail === undefined ? row : { ...row, detail },
+      environment: { provider, id: environmentId },
+      since: stops.get(key)?.since ?? at,
+    })
+  }
+  return [...stops.values()]
 }

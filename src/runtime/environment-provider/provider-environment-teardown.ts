@@ -190,8 +190,12 @@ async function releaseReceipts(
       ]
     }
     // `null` is the provider saying it no longer holds the environment: nothing remains to
-    // destroy, which is the same answer `recoverRetainedRun` reads as `not_found`.
+    // destroy, which is the same answer `recoverRetainedRun` reads as `not_found`. It says nothing
+    // about an agent that the last close left unproven.
     if (target === null) {
+      const name = { provider: provider.name, id: environmentId }
+      const unproven = unprovenCloseOf(name)
+      if (unproven !== undefined) return [receipt(false, unproven, unprovenCloseIsFinal(name))]
       state.pending = false
       state.destroyed = true
       return [receipt(true)]

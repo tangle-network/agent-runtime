@@ -251,7 +251,9 @@ async function retireCheckpointed(
     event.environmentId === environmentId
   if (owned.some(unusable)) return undefined
   const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(30_000)])
-  const teardown = (row: Pick<EnvironmentTeardown, 'destroyed' | 'detail' | 'modelSelection'>) =>
+  const teardown = (
+    row: Pick<EnvironmentTeardown, 'destroyed' | 'detail' | 'modelSelection' | 'stopUnproven'>,
+  ) =>
     args.journal.appendEvent(args.rootId, {
       kind: 'environment-teardown',
       id: args.nodeId,
@@ -295,7 +297,13 @@ async function retireCheckpointed(
       signal,
       'seat change retirement timed out',
     )
-    assertProvenClose(name, answer)
+    try {
+      assertProvenClose(name, answer)
+    } catch (error) {
+      // The next process finds no environment here, and must not read that as gone.
+      await teardown({ destroyed: false, detail: errMessage(error), stopUnproven: true })
+      throw error
+    }
   }
   await teardown({
     destroyed: true,

@@ -7,6 +7,7 @@ import {
   NATIVE_STOP_UNCONFIRMED,
   UnprovenCloseError,
   unprovenCloseIsFinal,
+  unprovenCloseOf,
 } from '../environment-close-answer'
 import { describeRetainedNativeStops, stopRetainedNativeExecution } from '../retained-native-stop'
 import { limitTimeoutSignal, RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
@@ -276,6 +277,7 @@ async function releaseOwnerEnvironment(
     if (released.has(environmentId)) continue
     let destroyed = false
     let detail: string | undefined
+    let stopUnproven = false
     const asked = destroys.get(environmentId)
     // Refused under a retention hold before this release.
     const heldBefore = asked === undefined ? held.get(environmentId) : undefined
@@ -304,8 +306,13 @@ async function releaseOwnerEnvironment(
       } catch (error) {
         // The destroy itself remembers a hold refusal, so one answered after this wait still
         // keeps the box from every later release.
+        const unproven = held.has(environmentId)
+          ? undefined
+          : unprovenCloseOf({ provider: provider.name, id: environmentId })
+        stopUnproven = unproven !== undefined
         detail =
           held.get(environmentId) ??
+          unproven ??
           `retained owner environment cleanup was not confirmed: ${errMessage(error).slice(0, 500)}`
         lastDetail = detail
         if (held.has(environmentId)) preserved.push(environmentId)
@@ -329,6 +336,7 @@ async function releaseOwnerEnvironment(
       environmentId,
       destroyed,
       ...(detail === undefined ? {} : { detail }),
+      ...(stopUnproven ? { stopUnproven: true } : {}),
       seq: state.nextSequence(),
       at: new Date(args.now()).toISOString(),
     })
