@@ -316,6 +316,41 @@ it('a machine that the end of a run finds and cannot delete is deleted for the n
   expect([ended.next, places.open]).toEqual(['done', 0])
 })
 
+it('a late first answer does not give up the machine that a second create under its key uses', async () => {
+  const { provider, standing } = await service({})
+  let answer = () => {}
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve
+  })
+  let asks = 0
+  const places = createEnvironmentPlaces(1)
+  const run = new RunEnvironmentPlaces(places, new AbortController().signal, false)
+  const placed = run.of('worker', 1).provider({
+    ...provider,
+    create: async (input) => {
+      // The first request ignores its signal, and is answered after the second one.
+      if (asks++ === 0) await answered
+      return provider.create(input)
+    },
+  })
+  const input = {
+    profile: testAgentProfile('used'),
+    idempotencyKey: 'used',
+    metadata: { retainedIdempotencyKey: 'used' },
+  }
+  const limit = new AbortController()
+  const first = placed.create({ ...input, signal: limit.signal })
+  await vi.waitUntil(() => asks === 1, { timeout: 5_000 })
+  limit.abort(new Error('no answer in time'))
+  const second = await placed.create({ ...input, signal: new AbortController().signal })
+  answer()
+  expect((await first).id).toBe(second.id)
+  // Its worker left it standing, as one does whose machine is kept as evidence.
+  await run.close(false)
+  expect(await standing()).toEqual([second.id])
+  expect(places.open).toBe(1)
+})
+
 it('a provider whose list never answers does not hold the end of a run', async () => {
   const { provider } = await service({})
   // Runtime gives a lookup 30 s. Here that is a tenth of a second.

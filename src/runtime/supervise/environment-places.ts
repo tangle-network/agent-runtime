@@ -783,7 +783,10 @@ export class EnvironmentPlace {
           const parked = namesParked(error)
           if (!parked) entry.leftAt = Date.now()
           environment = await this.findMade(key, entry, asked)
-          if (environment === undefined && parked) throw error
+          if (environment === undefined && parked) {
+            waitsFor ??= 'its provider names a parked machine'
+            continue
+          }
         }
       } else environment = await this.findMade(key, entry, asked)
       if (environment !== undefined) {
@@ -890,8 +893,8 @@ async function sendCreate(
       state: 'open',
       environmentId: environment.id,
       provider: provider.name,
-      // An answer after the caller gave up is one that nobody takes.
-      unused: input.signal?.aborted === true,
+      // Nobody takes an answer after its caller gave up, unless a second create under the key did.
+      unused: input.signal?.aborted === true && (entry.unused ?? true),
     })
     return environment
   } catch (error) {
