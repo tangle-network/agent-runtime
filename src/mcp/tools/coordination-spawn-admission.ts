@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ResourceRequestSchema } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
@@ -21,10 +22,12 @@ import type {
 } from './coordination-contracts'
 import type { ContinuityMode } from './coordination-messages'
 import { modelSubstitutionReport } from './coordination-model-attribution'
+import type { WorkerActions } from './coordination-worker-actions'
 import { admissionWaitReport } from './coordination-worker-observation'
 
 type AdmissionDeps = {
   readonly opts: CoordinationToolsOptions
+  readonly actions: WorkerActions
   readonly ledger: ReadonlyArray<SettledWorker>
   readonly liveWorkerCount: () => number
   readonly freeWorkerSlots: () => number | null
@@ -43,9 +46,8 @@ type AdmissionState = AdmissionDeps & {
   readonly profileNameByWorker: Map<string, string>
   // Assignment id → the worker spawned under it, which a child manager's question names.
   readonly workerByAssignment: Map<string, string>
-  // Worker id → the live child Handle from its spawn. `Handle.abort` is the ONLY per-child abort
-  // (its controller cascades to that child's subtree and no sibling), and the scope does not
-  // re-expose it, so `abortWorker` must keep the handle from the spawn that minted it. Entries
+  // Worker id → the live child Handle from its spawn. `Handle.abort` cascades to that child's
+  // subtree and no sibling. A worker recovered after a restart has none: its scope aborts it. Entries
   // are never deleted (liveness is re-checked against the view at abort time); the map is
   // bounded by the run's spawn count, like `profileNameByWorker`.
   readonly liveHandles: Map<string, Handle<unknown>>
@@ -545,9 +547,10 @@ function refusedSpawnReport(state: AdmissionState, res: Extract<SpawnResult, { o
 // (profile name before label) with the exact workerId first; only LIVE workers resolve, so an
 // already-settled or unknown reference returns `undefined` instead of a false "aborted".
 function abortWorker(
-  { opts, profileNameByWorker, liveHandles }: AdmissionState,
+  { opts, actions, profileNameByWorker, liveHandles }: AdmissionState,
   ref: string,
   reason?: string,
+  operationId: string = randomUUID(),
 ): { readonly id: string; readonly label: string } | undefined {
   const live = opts.scope.view.nodes.filter((node) => isLiveNodeStatus(node.status))
   const target =
@@ -556,8 +559,9 @@ function abortWorker(
     live.find((node) => node.label === ref)
   if (target === undefined) return undefined
   const handle = liveHandles.get(target.id)
-  if (handle === undefined) return undefined
-  handle.abort(reason)
+  if (handle !== undefined) handle.abort(reason)
+  else if (scopeNodeReaders.get(opts.scope)?.abort(target.id, reason) !== true) return undefined
+  actions.record(target.id, operationId)
   return { id: target.id, label: target.label }
 }
 

@@ -140,6 +140,7 @@ function invocationArgs(
       invocation.retention?.continueInvocation !== undefined,
     onRetained: (handle) => {
       state.retained = handle
+      state.retainedSuperseded = false
       state.workspaceControlRef = freezeControlRef(handle.controlRef)
       state.providerSessionId = state.workspaceControlRef.sessionId
       nativeControl.cancelRetainedOnManagerStop(handle)
@@ -213,6 +214,12 @@ export async function* runProviderExecution(
       const continued = attempt > 1
       state.transcriptTask = invocation.task
       state.transcriptResult = undefined
+      if (continued) {
+        // What stopped the earlier turn says nothing about this one.
+        state.retainedSuperseded = true
+        state.dispatchedRun = undefined
+        state.harnessStopped = false
+      }
       if (continued && state.environment !== undefined) {
         state.harnessTranscript = harnessTranscriptUnavailable('capture-did-not-run')
         // A resumed turn can change this same workspace. Its predecessor's receipt cannot

@@ -17,6 +17,7 @@ import type {
   DownMessageEvent,
   SteerExpectation,
 } from './coordination-messages'
+import { messageActed, type WorkerActions } from './coordination-worker-actions'
 
 /** Whether this worker's executor EXPOSES an inbox at all (`Scope.progress().steerable`). Guarded
  *  because the coordination tools may be bound to an older or hand-rolled scope that implements no
@@ -37,6 +38,8 @@ interface DownMessageOrigin {
   readonly analyst?: string
   /** Called when a message that was held reaches its worker. */
   readonly onDelivered?: () => void
+  /** Read in the same step as the send: false declines it. Not asked again once held. */
+  readonly current?: () => boolean
 }
 
 /** One authorized message, kept while its worker has not started. */
@@ -49,10 +52,12 @@ interface HeldMessage {
 export function createDownMessages({
   opts,
   bus,
+  actions,
   lifetime,
 }: {
   readonly opts: CoordinationToolsOptions
   readonly bus: EventBus<CoordinationEvent>
+  readonly actions: WorkerActions
   readonly lifetime: AbortSignal | undefined
 }) {
   // The down-leg: record a parent→child message on the bus for the audit trail (history +
@@ -82,6 +87,7 @@ export function createDownMessages({
     interrupt: boolean,
     questionId?: string,
     expect?: SteerExpectation,
+    receiptId: string = randomUUID(),
   ): ContinuationInstruction => {
     const workerIdentity = opts.scope.view.nodes.find((node) => node.id === workerId)?.identity
     let authorizedInstruction = instruction
@@ -115,7 +121,7 @@ export function createDownMessages({
       authorizedInstruction = decision.instruction
     }
     return detachedFrozen({
-      receiptId: randomUUID(),
+      receiptId,
       kind,
       toWorker: workerId,
       instruction: authorizedInstruction,
@@ -215,7 +221,11 @@ export function createDownMessages({
     const sent = { instruction, message, origin }
     const down = await dispatch(sent, !startedNow(instruction.toWorker))
     if (down.held) {
-      held.set(instruction.toWorker, [...(held.get(instruction.toWorker) ?? []), sent])
+      const { current: _decided, ...kept } = origin
+      held.set(instruction.toWorker, [
+        ...(held.get(instruction.toWorker) ?? []),
+        { ...sent, origin: kept },
+      ])
       // It may have started while the refusal was recorded.
       if (startedNow(instruction.toWorker)) void deliverHeld(instruction.toWorker)
     }
@@ -234,6 +244,8 @@ export function createDownMessages({
     try {
       if (lifetime?.aborted) {
         outcome = 'scope-stopped'
+      } else if (origin.current?.() === false) {
+        outcome = 'revision-changed'
       } else {
         delivered = opts.scope.send(instruction.toWorker, {
           ...message,
@@ -246,12 +258,14 @@ export function createDownMessages({
       outcome = 'runtime-error'
       error = cause instanceof Error ? cause.message : String(cause)
     }
-    const down = await recordDown(instruction, origin, {
+    const result = {
       delivered,
       outcome,
       ...(canHold && hold && outcome === 'not-started' ? { held: true as const } : {}),
       ...(error !== undefined ? { error } : {}),
-    })
+    }
+    if (messageActed(result)) actions.record(instruction.toWorker, instruction.receiptId)
+    const down = await recordDown(instruction, origin, result)
     if (error !== undefined) throw new Error(`coordination tools: delivery failed: ${error}`)
     return down
   }
@@ -319,7 +333,12 @@ export function createDownMessages({
   const steerWorker = async (
     workerId: string,
     instruction: string,
-    options: { readonly interrupt?: boolean; readonly expect?: SteerExpectation } = {},
+    options: {
+      readonly interrupt?: boolean
+      readonly expect?: SteerExpectation
+      /** An operator's own id for this steer, used as its receipt id. */
+      readonly operation?: { readonly id: string; readonly current: () => boolean }
+    } = {},
   ): Promise<DownMessageEvent> => {
     const interrupt = options.interrupt === true
     const authorized = authorizeInstruction(
@@ -329,12 +348,14 @@ export function createDownMessages({
       interrupt,
       undefined,
       options.expect,
+      options.operation?.id,
     )
     await recordInstruction(authorized)
-    return await attemptDelivery(authorized, {
-      steer: authorized.instruction,
-      interrupt,
-    })
+    return await attemptDelivery(
+      authorized,
+      { steer: authorized.instruction, interrupt },
+      options.operation === undefined ? {} : { current: options.operation.current },
+    )
   }
 
   return {

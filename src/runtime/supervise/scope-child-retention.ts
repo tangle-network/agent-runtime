@@ -55,8 +55,8 @@ export function createChildRetention({
 }) {
   const retainedWrites = new Set<Promise<void>>()
   let retainedWritesClosed = false
-  const retainedWrite = (write: () => Promise<void>): Promise<void> => {
-    controller.signal.throwIfAborted()
+  const retainedWrite = (write: () => Promise<void>, evenAborted = false): Promise<void> => {
+    if (!evenAborted) controller.signal.throwIfAborted()
     if (retainedWritesClosed) throw new ValidationError('retained child writer is closed')
     const pending = write()
     retainedWrites.add(pending)
@@ -78,14 +78,14 @@ export function createChildRetention({
   let admissions = [...(recovery?.admissions ?? [])]
   let inputSeq = recovery?.continuation?.inputSeq ?? ordinal
   let pauseSeq = 0
-  const onAdmission: RetainedExecutorContext['onAdmission'] = (admission) =>
-    retainedWrite(async () => {
-      controller.signal.throwIfAborted()
+  const onAdmission: RetainedExecutorContext['onAdmission'] = (admission) => {
+    const write = async () => {
       const existing = admissions.find((record) => record.phase === admission.phase)
       if (existing) {
         if (contentAddress(existing) !== contentAddress(admission)) {
           throw new ValidationError('scope retained admission conflicts with its committed phase')
         }
+        controller.signal.throwIfAborted()
         return
       }
       if (identity?.taskDigest === undefined)
@@ -101,7 +101,11 @@ export function createChildRetention({
       notifyExecutionAdmitted(args.hooks, args.root, id, admission, now, attemptId)
       readLive().recoveryPending = true
       controller.signal.throwIfAborted()
-    })
+    }
+    // A run that the provider accepted exists, also when Runtime no longer wants it. Its reference
+    // is recorded before the refusal, so that a later process can stop it.
+    return retainedWrite(write, admission.phase === 'dispatched')
+  }
   const onResult: RetainedExecutorContext['onResult'] = (result) =>
     retainedWrite(async () => {
       controller.signal.throwIfAborted()

@@ -306,15 +306,20 @@ export async function teardownExecutor<Out>(
 /**
  * The optional teardown surfaces a wrapping executor forwards, so wrapping never changes how a
  * child is released: the acknowledgement window a remote teardown needs, the release of a
- * retained execution at root settlement, and the environments an unconfirmed teardown names for
- * a sweeper. A wrapper that dropped `releaseRetained` left every retained child it wrapped
- * running after settlement. Each surface is present only when the inner executor implements it.
+ * retained execution at root settlement, the environments an unconfirmed teardown names for a
+ * sweeper, and whether the work inside them has stopped. A wrapper that dropped `releaseRetained`
+ * left every retained child it wrapped running after settlement. Each surface is present only when
+ * the inner executor implements it.
  */
 export function teardownSurfaces(
   inner: Executor<unknown>,
 ): Pick<
   Executor<unknown>,
-  'teardownTimeoutMs' | 'releaseRetained' | 'heldEnvironments' | 'heldForContinuation'
+  | 'teardownTimeoutMs'
+  | 'releaseRetained'
+  | 'heldEnvironments'
+  | 'executionStopped'
+  | 'heldForContinuation'
 > {
   return {
     ...(inner.teardownTimeoutMs === undefined
@@ -326,6 +331,9 @@ export function teardownSurfaces(
     ...(inner.heldEnvironments === undefined
       ? {}
       : { heldEnvironments: () => inner.heldEnvironments!() }),
+    ...(inner.executionStopped === undefined
+      ? {}
+      : { executionStopped: () => inner.executionStopped!() }),
     ...(inner.heldForContinuation === undefined
       ? {}
       : { heldForContinuation: () => inner.heldForContinuation!() }),

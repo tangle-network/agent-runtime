@@ -623,6 +623,8 @@ export interface RetainedChildRecovery {
   readonly priorMaterialization?: ProfileMaterializationReceipt
   /** The invocation being recovered, when it is a leaf's continuation rather than its first. */
   readonly continuation?: RetainedLeafContinuation
+  /** The worker had been cancelled: it is recovered to be stopped and released, never to go on. */
+  readonly cancellation?: { readonly source: string }
 }
 
 /** @internal A leaf's later invocation: its own task, input and execution identity, and the

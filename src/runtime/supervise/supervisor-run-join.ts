@@ -1,5 +1,6 @@
 import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { RunCancellationReason } from './abortable'
+import { journaledCustody } from './journaled-custody'
 import type { ScopeResumeState } from './recover-executors'
 import {
   keepScopeRetainedOwnerRestorePoint,
@@ -143,101 +144,24 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
   if (resumeFrom === undefined || !(join.opts.signal?.reason instanceof RunCancellationReason))
     return [...unconfirmed.values()]
   const forest = await loadSpawnForest(join.opts.journal, join.opts.runId)
-  const nestedOwners = new Set(
-    forest.nodes.filter((node) => node.ownedTreeRoot !== undefined).map((node) => node.id),
-  )
-  type Position = { tree: string; index: number; at: number }
-  type Custody = { ref: HeldEnvironment; admissions: Map<string, Position> }
-  const destroyed = new Map<string, Position[]>()
-  const confirmed = new Map<string, Position[]>()
-  const refs = new Map<string, Map<string, Custody>>()
-  const pending = new Map<string, { id: string; position: Position }>()
-  const keyOf = (provider: string, environmentId: string) =>
-    JSON.stringify([provider, environmentId])
-  const later = (proof: Position, admission: Position) =>
-    proof.tree === admission.tree
-      ? proof.index > admission.index
-      : Number.isFinite(proof.at) && Number.isFinite(admission.at) && proof.at > admission.at
-  for (const [index, { treeRoot, event }] of forest.events.entries()) {
-    const position = { tree: treeRoot, index, at: Date.parse(event.at) }
-    const invocation = JSON.stringify([treeRoot, event.id])
-    if (event.kind === 'environment-teardown' && event.destroyed) {
-      const key = keyOf(event.provider, event.environmentId)
-      destroyed.set(key, [...(destroyed.get(key) ?? []), position])
-    }
-    if (event.kind === 'teardown-confirmed')
-      confirmed.set(event.id, [...(confirmed.get(event.id) ?? []), position])
-    if (
-      event.kind === 'execution-input' ||
-      event.kind === 'execution-result' ||
-      event.kind === 'execution-abandoned'
-    )
-      pending.delete(invocation)
-    if (event.kind !== 'execution-admitted') continue
-    const admission = event.admission
-    const environment =
-      admission.phase === 'environment'
-        ? admission
-        : admission.phase === 'dispatched'
-          ? admission.controlRef
-          : undefined
-    if (environment === undefined) {
-      pending.set(invocation, { id: event.id, position })
-      continue
-    }
-    pending.delete(invocation)
-    const held = refs.get(event.id) ?? new Map<string, Custody>()
-    const key = keyOf(environment.provider, environment.environmentId)
-    const custody = held.get(key) ?? {
-      ref: {
-        provider: environment.provider,
-        environmentId: environment.environmentId,
-        keptFor: 'evidence' as const,
-      },
-      admissions: new Map<string, Position>(),
-    }
-    custody.admissions.set(treeRoot, position)
-    held.set(key, custody)
-    refs.set(event.id, held)
-  }
-  const discharged = (id: string, key: string, custody: Custody) =>
-    [...custody.admissions.values()].every((admission) =>
-      [
-        ...(destroyed.get(key) ?? []),
-        ...(nestedOwners.has(id) ? [] : (confirmed.get(id) ?? [])),
-      ].some((proof) => later(proof, admission)),
-    )
-  const unknown = new Set(
-    [...pending.values()]
-      .filter(
-        ({ id, position }) => !(confirmed.get(id) ?? []).some((proof) => later(proof, position)),
-      )
-      .map(({ id }) => id),
-  )
+  const custody = journaledCustody(forest)
   for (const [id, node] of unconfirmed) {
-    if (node.attempts !== 0 || node.environments?.length || !node.kept?.length || unknown.has(id))
-      continue
     if (
-      node.kept.every((ref) => {
-        const key = keyOf(ref.provider, ref.environmentId)
-        const custody = refs.get(id)?.get(key)
-        return custody !== undefined && discharged(id, key, custody)
-      })
+      node.attempts !== 0 ||
+      node.environments?.length ||
+      !node.kept?.length ||
+      custody.unknown.has(id)
     )
-      unconfirmed.delete(id)
+      continue
+    if (node.kept.every((ref) => custody.discharged(id, ref))) unconfirmed.delete(id)
   }
+  const keyOf = (ref: HeldEnvironment) => JSON.stringify([ref.provider, ref.environmentId])
   for (const node of forest.nodes) {
-    const kept = [...(refs.get(node.id) ?? [])]
-      .filter(([key, custody]) => !discharged(node.id, key, custody))
-      .map(([, custody]) => custody.ref)
-    if (kept.length === 0 && !unknown.has(node.id)) continue
+    const kept = custody.held.get(node.id) ?? []
+    if (kept.length === 0 && !custody.unknown.has(node.id)) continue
     const prior = unconfirmed.get(node.id)
-    const covered = new Set(
-      [...(prior?.kept ?? []), ...(prior?.environments ?? [])].map((ref) =>
-        keyOf(ref.provider, ref.environmentId),
-      ),
-    )
-    const missing = kept.filter((ref) => !covered.has(keyOf(ref.provider, ref.environmentId)))
+    const covered = new Set([...(prior?.kept ?? []), ...(prior?.environments ?? [])].map(keyOf))
+    const missing = kept.filter((ref) => !covered.has(keyOf(ref)))
     if (prior !== undefined && missing.length === 0) continue
     unconfirmed.set(node.id, {
       ...(prior ?? {

@@ -40,7 +40,7 @@ import {
   startScopeRecoveries,
   unconfirmedTeardowns,
 } from './scope'
-import { nestedTeardownScopes } from './scope-capabilities'
+import { NestedScopeNeverMountedError, nestedTeardownScopes } from './scope-capabilities'
 import type { TraceSource } from './trace-source'
 import { attestNestedDriverTreeOwner, driverRuntime, nestedDriverTreeRoot } from './tree-key'
 import type {
@@ -500,7 +500,7 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
     async releaseRetained(): Promise<ReadonlyArray<EnvironmentTeardownReceipt>> {
       // The nested scope releases its retained owner and children and journals their receipts.
       // The executor's next teardown reports any release that remains unconfirmed.
-      if (nestedScopeHeld === undefined) return []
+      if (nestedScopeHeld === undefined) throw new NestedScopeNeverMountedError()
       await releaseRetainedEnvironments(nestedScopeHeld)
       return []
     },

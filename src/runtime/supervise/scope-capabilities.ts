@@ -134,7 +134,8 @@ export function unconfirmedTeardownOf(child: LiveChild, releasing: boolean): Unc
   const environments: HeldEnvironment[] = []
   const kept: HeldEnvironment[] = []
   try {
-    for (const environment of child.readHeldEnvironments?.() ?? []) {
+    const held = [...(child.readHeldEnvironments?.() ?? []), ...(child.unaskedEnvironments ?? [])]
+    for (const environment of held) {
       const keptFor = environment.keptFor ?? (keptForResume ? 'resume' : undefined)
       const named = Object.freeze({
         provider: environment.provider,
@@ -307,6 +308,15 @@ export function unconfirmedTeardowns(scope: Scope<unknown>): ReadonlyArray<Uncon
       .flatMap(unconfirmedTeardowns)
       .filter((node) => !reported.has(node.id)),
   ]
+}
+
+/** A manager's executor was asked to release what it holds before it had mounted its scope: it
+ *  knows of no worker and no machine, which is not the same as holding none. */
+export class NestedScopeNeverMountedError extends Error {
+  constructor() {
+    super('the manager ended before it took its workers back, so no machine was asked to stop')
+    this.name = 'NestedScopeNeverMountedError'
+  }
 }
 
 /** @internal Let the settlement retry reach the scope a recursive executor owns. */

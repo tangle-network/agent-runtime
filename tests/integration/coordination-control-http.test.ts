@@ -1,8 +1,14 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { appendFileSync, existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import {
   InMemoryResultBlobStore,
@@ -16,6 +22,8 @@ import {
   type CoordinationMcpHandle,
   serveCoordinationMcpForManager,
 } from '../../src/runtime/supervise/coordination-mcp'
+import { driverChild, withDriverExecutor } from '../../src/runtime/supervise/driver-executor'
+import { executorObservation } from '../../src/runtime/supervise/executor-observation'
 import { connectRemoteSupervisorControl } from '../../src/runtime/supervise/remote-supervisor'
 import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
@@ -23,9 +31,11 @@ import type {
   Agent,
   AgentSpec,
   Executor,
+  ExecutorFactory,
   ExecutorResult,
   Scope,
 } from '../../src/runtime/supervise/types'
+import { testAgentProfile } from '../kernel/test-agent-profile'
 
 async function rpc(
   url: string,
@@ -42,9 +52,18 @@ async function rpc(
   return { status: response.status, body: await response.json() }
 }
 
+/** Keeps a worker without a machine until `placed`, and its teardown open until `ended`. */
+interface WorkerHold {
+  readonly placed: Promise<void>
+  readonly ended: Promise<void>
+  /** The worker's process exits by itself, instead of running until it is stopped. A `failed`
+   *  worker is lost with its machine, and nothing confirms that it stopped. */
+  readonly ends?: 'done' | 'failed'
+}
+
 /** An actual OS process admitted through the public custom worker seam. No model or native
- * profile-materialization claim is made; this worker honestly has no steering inbox. */
-function processWorker(directory: string): MakeWorkerAgent {
+ * profile-materialization claim is made. Without `inbox` it honestly has no steering inbox. */
+function processWorker(directory: string, inbox = false, hold?: WorkerHold): MakeWorkerAgent {
   return (profile) => {
     const stop = new AbortController()
     let pending: Promise<ExecutorResult<unknown>> | undefined
@@ -53,6 +72,14 @@ function processWorker(directory: string): MakeWorkerAgent {
     let started: number | undefined
     const executor: Executor<unknown> = {
       runtime: 'control-http-process',
+      ...(inbox
+        ? {
+            deliver(message: unknown) {
+              appendFileSync(join(directory, 'inbox.ndjson'), `${JSON.stringify(message)}\n`)
+              return true
+            },
+          }
+        : {}),
       execute(_task, signal) {
         started = performance.now()
         executionSignal = AbortSignal.any([signal, stop.signal])
@@ -60,7 +87,7 @@ function processWorker(directory: string): MakeWorkerAgent {
           command: process.execPath,
           args: [
             '-e',
-            "require('node:fs').writeFileSync('worker.pid',String(process.pid));setInterval(()=>{},100)",
+            `require('node:fs').writeFileSync('worker.pid',String(process.pid));${hold?.ends ? '' : 'setInterval(()=>{},100)'}`,
           ],
           cwd: directory,
           timeoutMs: 10000,
@@ -116,7 +143,35 @@ function processWorker(directory: string): MakeWorkerAgent {
         return artifact
       },
     }
-    const executorSpec: AgentSpec = { profile, harness: null, executor }
+    const heldWorker: ExecutorFactory<unknown> = (_spec, context) => ({
+      ...executor,
+      async execute(task, signal) {
+        const observation = executorObservation(context)
+        observation?.machine({
+          state: 'refused',
+          refusal: new Error('No host has room for this worker now.'),
+          nextAttemptAt: Date.now() + 60_000,
+        })
+        await hold?.placed
+        signal.throwIfAborted()
+        observation?.machine({ state: 'ready' })
+        const result = (await executor.execute(task, signal)) as ExecutorResult<unknown>
+        if (hold?.ends === 'failed') throw new Error('the machine was lost')
+        return result
+      },
+      ...(hold?.ends === 'failed' ? { teardownTimeoutMs: 10_000 } : {}),
+      async teardown(grace) {
+        await hold?.ended
+        if (hold?.ends === 'failed')
+          return { destroyed: false, detail: 'the machine did not answer', permanent: true }
+        return await executor.teardown(grace)
+      },
+    })
+    const executorSpec: AgentSpec = {
+      profile,
+      harness: null,
+      ...(hold === undefined ? { executor } : { executorFactory: heldWorker }),
+    }
     return {
       name: profile.name,
       act: async () => {
@@ -150,7 +205,13 @@ async function withControl(
     journal: InMemorySpawnJournal
     audits: CoordinationHttpAudit[]
   }) => Promise<void>,
-  options: { signed?: boolean; ttlMs?: number; lifetime?: AbortSignal } = {},
+  options: {
+    signed?: boolean
+    ttlMs?: number
+    lifetime?: AbortSignal
+    inbox?: boolean
+    hold?: WorkerHold
+  } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'coordination-control-http-'))
   const blobs = new InMemoryResultBlobStore()
@@ -167,7 +228,7 @@ async function withControl(
         {
           scope,
           blobs,
-          makeWorkerAgent: processWorker(directory),
+          makeWorkerAgent: processWorker(directory, options.inbox, options.hold),
           perWorker: { maxIterations: 2, maxTokens: 1000 },
           toolNames: ['spawn_worker', 'read_journal'],
           authentication: {
@@ -222,7 +283,7 @@ async function withControl(
         runId: 'control-http',
         journal,
         blobs,
-        executors: createExecutorRegistry(),
+        executors: withDriverExecutor(createExecutorRegistry()),
         signal: scopeStop.signal,
       },
     )
@@ -433,4 +494,560 @@ it('expires the separate operator capability at its actual TTL and revokes on sc
     },
     { ttlMs: 1000 },
   )
+})
+
+/** The messages the worker's inbox accepted, one JSON line each. */
+async function inboxOf(directory: string): Promise<string[]> {
+  const text = await readFile(join(directory, 'inbox.ndjson'), 'utf8').catch(() => '')
+  return text.split('\n').filter(Boolean)
+}
+
+async function spawnProcess(mcp: CoordinationMcpHandle): Promise<string> {
+  const spawned = await rpc(mcp.url, mcp.headers, 'tools/call', {
+    name: 'spawn_worker',
+    arguments: {
+      profile: {
+        name: 'real-process',
+        harness: 'cli-base',
+        model: { provider: 'offline', default: 'offline/local-process' },
+      },
+      task: 'Remain live until the operator cancels this process.',
+    },
+  })
+  return String(toolOutput(spawned).workerId)
+}
+
+async function connectOperator(access: CoordinationControlAccess, workerId: string) {
+  const operator = await connectRemoteSupervisorControl(access)
+  if (operator.operations === undefined) throw new Error('operations were not offered')
+  const { operations } = operator
+  const revision = async () => {
+    const node = (await operator.tree()).nodes.find(({ id }) => id === workerId)
+    expect((await operator.observe(workerId)).agent.revision).toBe(node?.revision)
+    if (node?.revision === undefined) throw new Error('the worker has no revision')
+    return node.revision
+  }
+  return { operator, operations, revision, close: () => operator.close() }
+}
+
+/** A Runtime process that reopens the run holds only what the journal recorded. */
+async function reopenRuntime(
+  {
+    mcp,
+    scope,
+    directory,
+  }: { mcp: CoordinationMcpHandle; scope: Scope<unknown>; directory: string },
+  workerId: string,
+) {
+  const { handle } = await serveCoordinationMcpForManager({
+    scope,
+    blobs: new InMemoryResultBlobStore(),
+    makeWorkerAgent: processWorker(directory, true),
+    perWorker: { maxIterations: 2, maxTokens: 1000 },
+    toolNames: ['read_journal'],
+    authentication: true,
+    identity: { runId: 'control-http', actorId: scope.view.root },
+    priorJournal: JSON.parse(JSON.stringify(mcp.history())),
+  })
+  const client = await connectOperator(handle.control, workerId)
+  return {
+    ...client,
+    async close() {
+      await client.close()
+      await handle.close()
+    },
+  }
+}
+
+it('applies an operator operation once across lost answers, clients and Runtime restarts', async () => {
+  await withControl(
+    async ({ mcp, access, scope, directory }) => {
+      const inbox = () => inboxOf(directory)
+      const workerId = await spawnProcess(mcp)
+      const pid = await workerPid(directory)
+      const connect = () => connectOperator(access, workerId)
+
+      const first = await connect()
+      const observed = await first.revision()
+      expect(observed).toMatch(/^[0-9a-f]{16}$/)
+      const instruction = 'Prefer the smaller of the two fixes.'
+      const steer = {
+        kind: 'steer',
+        operationId: 'console-1',
+        workerId,
+        ifRevision: observed,
+        instruction,
+      } as const
+      // Two copies of one request in flight at once, then a console that never read its answer.
+      const [applied, copy] = await Promise.all([
+        first.operations.apply(steer),
+        first.operations.apply(steer),
+      ])
+      expect(applied).toMatchObject({ state: 'applied', outcome: 'delivered', workerId })
+      expect(copy).toEqual(applied)
+      await first.close()
+
+      const second = await connect()
+      try {
+        expect(await second.operations.receipt('console-1')).toEqual(applied)
+        expect(await second.operations.receipt('never-sent')).toBeUndefined()
+        expect(await second.operations.apply(steer)).toEqual(applied)
+        await expect(
+          second.operations.apply({ ...steer, instruction: 'Do something else.' }),
+        ).rejects.toThrow('already names a different request')
+        expect(await inbox()).toHaveLength(1)
+        expect(JSON.stringify(await second.operations.receipt('console-1'))).not.toContain(
+          instruction,
+        )
+
+        // The first instruction changed what a second operator would decide on.
+        expect(await second.operations.apply({ ...steer, operationId: 'console-2' })).toMatchObject(
+          { state: 'refused', outcome: 'revision-changed' },
+        )
+        const now = await second.revision()
+        expect(now).not.toBe(observed)
+        // A refusal changes nothing, so the observation it was refused against still holds.
+        expect(await second.revision()).toBe(now)
+        const rivals = await Promise.all(
+          ['rival-a', 'rival-b'].map((operationId) =>
+            second.operations.apply({ ...steer, operationId, ifRevision: now }),
+          ),
+        )
+        expect(rivals.map(({ outcome }) => outcome).sort()).toEqual([
+          'delivered',
+          'revision-changed',
+        ])
+        expect(await inbox()).toHaveLength(2)
+
+        const reopen = () => reopenRuntime({ mcp, scope, directory }, workerId)
+        const latest = await second.revision()
+        const third = await reopen()
+        try {
+          expect(await third.operations.receipt('console-1')).toEqual(applied)
+          expect(await third.operations.apply(steer)).toEqual(applied)
+          await expect(
+            third.operations.apply({ ...steer, instruction: 'Do something else.' }),
+          ).rejects.toThrow('already names a different request')
+          // The restart moves no revision, so an observation from before it is judged as before it.
+          expect(await third.revision()).toBe(latest)
+          for (const ifRevision of [observed, now])
+            expect(
+              await third.operations.apply({
+                ...steer,
+                operationId: `late-${ifRevision}`,
+                ifRevision,
+              }),
+            ).toMatchObject({ state: 'refused', outcome: 'revision-changed' })
+          expect(await inbox()).toHaveLength(2)
+        } finally {
+          await third.close()
+        }
+
+        const cancel = { kind: 'cancel', workerId, reason: 'operator is done' } as const
+        expect(
+          await second.operations.apply({ ...cancel, operationId: 'stop-1', ifRevision: observed }),
+        ).toMatchObject({ state: 'refused', outcome: 'revision-changed' })
+        process.kill(pid, 0)
+        const stop = { ...cancel, operationId: 'stop-2', ifRevision: latest }
+        const asked = await second.operations.apply(stop)
+        expect(asked).toMatchObject({ state: 'requested', outcome: 'cancel-requested' })
+        await expect
+          .poll(() => second.operations.receipt('stop-2'), { timeout: 5000 })
+          .toMatchObject({ state: 'applied', outcome: 'cancelled' })
+        expect(() => process.kill(pid, 0)).toThrow()
+        const stopped = await second.operations.apply(stop)
+        const fourth = await reopen()
+        try {
+          expect(await fourth.operations.receipt('stop-2')).toEqual(stopped)
+          expect(await fourth.operations.apply(stop)).toEqual(stopped)
+        } finally {
+          await fourth.close()
+        }
+        const recorded = mcp.history().filter(({ event }) => event.type === 'operation')
+        expect(JSON.stringify([stopped, recorded])).not.toMatch(
+          /operator is done|smaller of the two/,
+        )
+      } finally {
+        await second.close()
+      }
+    },
+    { inbox: true },
+  )
+})
+
+it.each([
+  ['a steer with no operation id', 'steer'],
+  ['a steer from the process that hosts the run', 'host'],
+  ['a steer held until the worker has a machine', 'held'],
+  ['a cancel with no operation id', 'cancel'],
+] as const)('declines an operation decided before %s', async (_name, action) => {
+  const placed = Promise.withResolvers<void>()
+  const ended = Promise.withResolvers<void>()
+  if (action !== 'held') placed.resolve()
+  // The cancelled worker is still listed as running while it ends: only the cancel has changed.
+  if (action !== 'cancel') ended.resolve()
+  await withControl(
+    async ({ mcp, controls, access, scope, directory }) => {
+      const workerId = await spawnProcess(mcp)
+      const worker = () => scope.view.nodes.find(({ id }) => id === workerId)
+      if (action === 'held') await expect.poll(() => worker()?.machineWait?.refusals).toBe(1)
+      else await workerPid(directory)
+      const client = await connectOperator(access, workerId)
+      try {
+        const observed = await client.revision()
+        const status = worker()?.status
+        const instruction = 'Stop after the second table.'
+        if (action === 'steer')
+          expect(await client.operator.steer(workerId, instruction)).toMatchObject({
+            delivered: true,
+          })
+        if (action === 'host')
+          expect(await controls.steerWorker(workerId, instruction)).toMatchObject({
+            delivered: true,
+          })
+        if (action === 'held')
+          expect(await client.operator.steer(workerId, instruction)).toMatchObject({
+            delivered: false,
+            outcome: 'not-started',
+          })
+        if (action === 'cancel')
+          expect(await client.operator.cancel(workerId)).toMatchObject({ cancelled: true })
+        expect(worker()?.status).toBe(status)
+
+        const stale = {
+          kind: 'steer',
+          workerId,
+          ifRevision: observed,
+          instruction: 'Finish all four tables.',
+        } as const
+        const declined = { state: 'refused', outcome: 'revision-changed' }
+        expect(
+          await client.operations.apply({ ...stale, operationId: 'stale-steer' }),
+        ).toMatchObject(declined)
+        expect(
+          await client.operations.apply({
+            kind: 'cancel',
+            operationId: 'stale-cancel',
+            workerId,
+            ifRevision: observed,
+          }),
+        ).toMatchObject(declined)
+        expect((await inboxOf(directory)).join()).not.toContain(stale.instruction)
+        const now = await client.revision()
+        expect(now).not.toBe(observed)
+        if (action === 'cancel') return
+
+        // The journal carries the message, so a restart neither forgets it nor counts it twice.
+        const reopened = await reopenRuntime({ mcp, scope, directory }, workerId)
+        try {
+          expect(await reopened.revision()).toBe(now)
+          expect(
+            await reopened.operations.apply({ ...stale, operationId: 'late-steer' }),
+          ).toMatchObject(declined)
+        } finally {
+          await reopened.close()
+        }
+        // An operator who has seen it is not declined.
+        expect(
+          await client.operations.apply({
+            kind: 'cancel',
+            operationId: 'informed-cancel',
+            workerId,
+            ifRevision: now,
+          }),
+        ).toMatchObject({ state: 'requested', outcome: 'cancel-requested' })
+      } finally {
+        placed.resolve()
+        ended.resolve()
+        await client.close()
+      }
+    },
+    { inbox: true, hold: { placed: placed.promise, ended: ended.promise } },
+  )
+})
+
+it.each([
+  ['done', { state: 'refused', outcome: 'not-live' }],
+  // It may still run on the lost machine, so nobody may read that it had ended.
+  ['failed', { state: 'requested', outcome: 'cancel-requested' }],
+] as const)('answers a cancel that came after the worker was %s', async (ends, after) => {
+  const ended = Promise.withResolvers<void>()
+  await withControl(
+    async ({ mcp, access, scope, directory }) => {
+      const workerId = await spawnProcess(mcp)
+      await workerPid(directory)
+      // Its work is over, and its machine is still being released.
+      await expect.poll(() => scope.progress(workerId)?.steerable, { timeout: 5000 }).toBe(false)
+      const client = await connectOperator(access, workerId)
+      try {
+        const cancel = { kind: 'cancel', operationId: 'too-late', workerId } as const
+        const asked = await client.operations.apply(cancel)
+        ended.resolve()
+        await expect
+          .poll(() => scope.view.nodes.find(({ id }) => id === workerId)?.status, { timeout: 5000 })
+          .toBe(ends)
+        expect({ asked, after: await client.operations.apply(cancel) }).toMatchObject({
+          asked: { state: 'requested', outcome: 'cancel-requested' },
+          after,
+        })
+      } finally {
+        ended.resolve()
+        await client.close()
+      }
+    },
+    { inbox: true, hold: { placed: Promise.resolve(), ended: ended.promise, ends } },
+  )
+})
+
+it('shows a revision only for the workers an operator can act on', async () => {
+  await withControl(async ({ mcp, access, scope, directory, journal }) => {
+    const budget = { maxIterations: 2, maxTokens: 100 }
+    const led = Promise.withResolvers<string>()
+    const lead = scope.spawn(
+      driverChild(
+        testAgentProfile('lead'),
+        {
+          name: 'lead',
+          async act(_task, own) {
+            const worker = processWorker(directory)(testAgentProfile('nested'))
+            const spawned = own.spawn(worker, 'Stay live.', { budget, label: 'nested' })
+            led.resolve(spawned.ok ? spawned.handle.id : spawned.reason)
+            await once(own.signal, 'abort')
+          },
+        },
+        journal,
+      ),
+      'Lead one worker.',
+      { budget: { maxIterations: 6, maxTokens: 1000 }, label: 'lead' },
+    )
+    if (!lead.ok) throw new Error(lead.reason)
+    const nested = await led.promise
+    const workerId = await spawnProcess(mcp)
+    const operator = await connectRemoteSupervisorControl(access)
+    try {
+      const { nodes } = await operator.tree()
+      expect(
+        Object.fromEntries(nodes.map(({ id, revision }) => [id, revision !== undefined])),
+      ).toMatchObject({ [workerId]: true, [lead.handle.id]: true, [nested]: false })
+      // It is not refused in silence: the operator reads that this endpoint does not reach it.
+      expect(
+        await operator.operations?.apply({
+          kind: 'cancel',
+          operationId: 'not-mine',
+          workerId: nested,
+        }),
+      ).toMatchObject({ state: 'refused', outcome: 'not-live' })
+      await operator.cancel(workerId)
+      await operator.cancel(lead.handle.id)
+    } finally {
+      await operator.close()
+    }
+  })
+})
+
+/** One Runtime process over the run's directory. It lives until it is killed. */
+async function runtimeProcess(
+  directory: string,
+  phase: 'first' | 'restarted',
+  ...kind: ('unconfirmed' | 'second-turn')[]
+) {
+  const script = new URL('../helpers/operator-restart-child.ts', import.meta.url).pathname
+  const runtime = spawn(process.execPath, ['--import', 'tsx', script, directory, phase, ...kind], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  const kill = async () => {
+    if (runtime.exitCode !== null || runtime.signalCode !== null) return
+    runtime.kill('SIGKILL')
+    await once(runtime, 'exit')
+  }
+  onTestFinished(kill)
+  const [line] = await once(createInterface({ input: runtime.stdout }), 'line', {
+    signal: AbortSignal.timeout(30_000),
+  })
+  const { access, workerId } = JSON.parse(line) as {
+    access: CoordinationControlAccess
+    workerId: string
+  }
+  const client = await connectOperator(access, workerId)
+  const status = async () =>
+    (await client.operator.tree()).nodes.find(({ id }) => id === workerId)?.status
+  return { ...client, workerId, status, kill }
+}
+
+/** What `read` answers once it is `wanted`, or whatever it still answers after 10 seconds. */
+async function eventually<T>(read: () => T | Promise<T>, wanted: T): Promise<T | undefined> {
+  let value: T | undefined
+  for (const until = Date.now() + 10_000; Date.now() < until; await sleep(50)) {
+    try {
+      value = await read()
+    } catch {
+      value = undefined
+    }
+    if (value === wanted) break
+  }
+  return value
+}
+
+/** The directory of a run whose worker outlives its Runtime processes. */
+async function restartDirectory(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), 'operator-restart-'))
+  onTestFinished(async () => {
+    const pid = Number(await readFile(join(directory, 'worker.pid'), 'utf8').catch(() => ''))
+    try {
+      if (pid > 0 && !existsSync(join(directory, 'worker.ended'))) process.kill(pid, 'SIGKILL')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+  return directory
+}
+
+it.each(['cancelled before', 'cancelled after'] as const)(
+  'stops a worker %s its Runtime was killed',
+  async (when) => {
+    const directory = await restartDirectory()
+    const workerEnded = () => existsSync(join(directory, 'worker.ended'))
+    const first = await runtimeProcess(directory, 'first')
+    const { workerId } = first
+    const steer = {
+      kind: 'steer',
+      operationId: 'steer-1',
+      workerId,
+      instruction: 'Use the smaller mesh.',
+    } as const
+    const steered = await first.operations.apply(steer)
+    expect(steered).toMatchObject({ state: 'applied', outcome: 'delivered' })
+    const revision = await first.revision()
+    const cancel = { kind: 'cancel', operationId: 'stop-1', workerId } as const
+
+    if (when === 'cancelled before') {
+      const asked = await first.operations.apply(cancel)
+      // The worker has been told to stop and still runs when its Runtime dies.
+      await first.kill()
+      expect(workerEnded()).toBe(false)
+      const second = await runtimeProcess(directory, 'restarted')
+      const ended = await eventually(workerEnded, true)
+      const receipt = () => second.operations.receipt('stop-1')
+      await eventually(async () => (await receipt())?.state, 'applied')
+      const after = await receipt()
+      // The provider confirmed the stop while the run goes on and keeps the machine.
+      expect({ asked, ended, after }).toMatchObject({
+        asked: { state: 'requested', outcome: 'cancel-requested' },
+        ended: true,
+        after: { state: 'applied', outcome: 'cancelled', machineMayRemain: true },
+      })
+      await second.kill()
+      const third = await runtimeProcess(directory, 'restarted')
+      expect(await third.operations.receipt('stop-1')).toMatchObject({
+        state: 'applied',
+        outcome: 'cancelled',
+        at: after?.at,
+      })
+      // The machine is still there, and the worker is taken back only to be stopped: a worker that
+      // went on would hear the same refusal, wait, and be sent another paid turn.
+      const status = await eventually(third.status, 'cancelled')
+      const turns = (await readFile(join(directory, 'turns'), 'utf8')).trim().split('\n').length
+      expect({ status, turns }).toEqual({ status: 'cancelled', turns: 1 })
+      return
+    }
+
+    await first.kill()
+    const second = await runtimeProcess(directory, 'restarted')
+    const receipt = await second.operations.apply(steer)
+    // Neither the restart nor the question deferred before it makes this another worker.
+    const seen = await eventually(second.revision, revision)
+    const asked = await second.operations.apply(cancel)
+    const ended = await eventually(workerEnded, true)
+    expect({ receipt, seen, asked, ended }).toMatchObject({
+      receipt: steered,
+      seen: revision,
+      asked: { state: 'requested', outcome: 'cancel-requested' },
+      ended: true,
+    })
+    expect(await inboxOf(directory)).toHaveLength(1)
+    // The deferral came back with the restart, and was never logged as another question: whoever
+    // prompts a person on `question` would have asked twice.
+    const log = await readFile(join(directory, 'run', 'coordination-log.jsonl'), 'utf8')
+    const kinds = log
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => String(JSON.parse(line).event?.type))
+    expect(kinds.filter((kind) => kind.startsWith('question'))).toEqual([
+      'question',
+      'question-decision',
+    ])
+  },
+  90_000,
+)
+
+it('stops the turn that was being sent when the cancel came', async () => {
+  const directory = await restartDirectory()
+  // Its first turn has ended. The second one is at work, and Runtime has no answer about it yet.
+  const { workerId, operations } = await runtimeProcess(directory, 'first', 'second-turn')
+  const cancel = { kind: 'cancel', operationId: 'stop-1', workerId } as const
+  const asked = await operations.apply(cancel)
+  await writeFile(join(directory, 'dispatch.answered'), '')
+  const state = await eventually(async () => (await operations.receipt('stop-1'))?.state, 'applied')
+  const ended = existsSync(join(directory, 'worker.ended'))
+  // Both runs are on record, although the cancel refused the second: a later process can stop it.
+  const journal = await readFile(join(directory, 'run', 'spawn-journal.jsonl'), 'utf8')
+  const runs = journal.split('"phase":"dispatched"').length - 1
+  expect({ asked: asked.state, state, ended, runs }).toEqual({
+    asked: 'requested',
+    state: 'applied',
+    ended: true,
+    runs: 2,
+  })
+}, 90_000)
+
+it('needs proof of the stop after a restart as before it', async () => {
+  const directory = await restartDirectory()
+  const first = await runtimeProcess(directory, 'first', 'unconfirmed')
+  const { workerId } = first
+  const cancel = { kind: 'cancel', operationId: 'stop-1', workerId } as const
+  await first.operations.apply(cancel)
+  expect(await eventually(first.status, 'cancelled')).toBe('cancelled')
+  const before = await first.operations.receipt('stop-1')
+  await first.kill()
+  const second = await runtimeProcess(directory, 'restarted', 'unconfirmed')
+  // The worker still runs: no Runtime process may say that it was cancelled.
+  expect({
+    before,
+    after: await second.operations.receipt('stop-1'),
+    ended: existsSync(join(directory, 'worker.ended')),
+  }).toMatchObject({
+    before: { state: 'requested', outcome: 'cancel-requested' },
+    after: { state: 'unknown', outcome: 'not-recorded' },
+    ended: false,
+  })
+}, 90_000)
+
+it('offers no operations to a client of a Runtime that ignores operation ids', async () => {
+  await withControl(async ({ access }) => {
+    // The same server with the tool schemas an earlier release publishes.
+    const older = createServer(async (request, response) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(chunk as Buffer)
+      const answer = await fetch(access.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...access.headers },
+        body: Buffer.concat(chunks),
+      })
+      const text = (await answer.text()).replaceAll('"operationId"', '"laterArgument"')
+      response.writeHead(answer.status, { 'content-type': 'application/json' }).end(text)
+    })
+    await new Promise<void>((resolve) => older.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = older.address() as AddressInfo
+      const operator = await connectRemoteSupervisorControl({
+        ...access,
+        url: `http://127.0.0.1:${port}/`,
+      })
+      expect(operator.operations).toBeUndefined()
+      expect(await operator.cancel('not-owned')).toMatchObject({ error: 'not-live' })
+      await operator.close()
+    } finally {
+      await new Promise((resolve) => older.close(resolve))
+    }
+  })
 })

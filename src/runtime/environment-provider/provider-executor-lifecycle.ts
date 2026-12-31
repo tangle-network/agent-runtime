@@ -10,6 +10,7 @@ import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/e
 import type { HarnessTranscriptCapture } from '../harness-transcript'
 import { sameControlCoordinates } from '../retained-run-binding'
 import type { RetainedRunHandle } from '../retained-run-types'
+import { RunCancellationReason } from '../supervise/abortable'
 import { bridgeStopSignalKey } from '../supervise/bridge-config'
 import type { TeardownAnswer } from '../supervise/deadline'
 import { readOptionalAbortSignal } from '../supervise/executor-seams'
@@ -153,6 +154,7 @@ export function createProviderExecutor(
   state.fileOutputRequired = options.outputFile !== undefined
   state.pending = admittedEnvironmentId(retention) !== undefined
   state.workspaceControlRef = admittedControlRef(retention)
+  state.dispatchedRun = state.workspaceControlRef
   state.providerSessionId = state.workspaceControlRef?.sessionId ?? null
   let executor!: Executor<unknown>
   const scope: ProviderExecutorScope = {
@@ -259,6 +261,7 @@ export function createProviderExecutor(
     cancel: (request) => cancelExecution(scope, request),
     teardown: (_grace) => teardownExecution(scope),
     heldEnvironments: () => heldEnvironments(scope),
+    executionStopped: () => state.harnessStopped && state.currentRun !== undefined,
     heldForContinuation: () => heldForContinuation(scope),
     releaseRetained: scope.nativeControl.withoutRunningHarness((signal) =>
       releaseRetainedExecution(scope, signal),
@@ -302,7 +305,8 @@ async function cancelExecution(
   request: ExecutorCancellationRequest,
 ): Promise<ExecutorCancellation> {
   const { state, provider } = scope
-  const retained = state.retained
+  // The handle of an earlier turn cannot stop the turn that is starting now.
+  const retained = state.retainedSuperseded ? undefined : state.retained
   if (retained) {
     // A concurrent teardown must preserve the source while the exact stop is unresolved.
     if (!state.harnessStopped) state.workspacePreservationRequired = true
@@ -310,6 +314,7 @@ async function cancelExecution(
     const acknowledgement = await retained.cancel(request)
     if (
       state.retained === retained &&
+      !state.retainedSuperseded &&
       sameControlCoordinates(retained.controlRef, target) &&
       acknowledgement.status !== 'conflict' &&
       (acknowledgement.effect === 'cancelled' || acknowledgement.effect === 'not_live')
@@ -328,6 +333,22 @@ async function cancelExecution(
       observedAt: acknowledgement.snapshot.observedAt,
       evidence: { operationId: request.operationId, controlRef: target },
       ...(acknowledgement.reason ? { detail: acknowledgement.reason } : {}),
+    }
+  }
+  if (state.pending || state.retainedSuperseded) {
+    // The reason marks an explicit cancel: with it, the run is stopped once it is named.
+    scope.controller.abort(
+      new RunCancellationReason('scope', request.reason ?? 'cancelled', request.operationId),
+    )
+    return {
+      status: 'unknown',
+      effect: 'cancel_requested',
+      observedAt: new Date().toISOString(),
+      detail: `providerAsExecutor(${provider.name}): the provider has not named this turn's run yet, so nothing was asked of it; Runtime stops the run as soon as it is named`,
+      evidence: {
+        operationId: request.operationId,
+        ...(state.environment ? { environmentId: state.environment.id } : {}),
+      },
     }
   }
   // The provider streams a turn rather than dispatching a durable run, so this executor holds

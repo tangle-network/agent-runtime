@@ -221,7 +221,14 @@ async function retainedExecution(
   )
   let reattach = false
   const onAdmission = async (admission: RetentionAdmission) => {
-    if (admission.phase === 'dispatched') proof.executionAdmitted = true
+    if (admission.phase === 'dispatched') {
+      proof.executionAdmitted = true
+      // The provider runs this turn from here on, also when Runtime no longer admits it.
+      const { state, nativeControl } = args.scope
+      state.dispatchedRun = admission.controlRef
+      state.harnessStopped = false
+      if (signal.aborted) void nativeControl.stopEndedHarness(signal)
+    }
     const unsent = placing()
     await retention.onAdmission(admission)
     admissions.push(admission)

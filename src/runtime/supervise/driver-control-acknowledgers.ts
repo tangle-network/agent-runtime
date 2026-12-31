@@ -31,6 +31,7 @@ import {
   writeWorkerCancellation,
   writeWorkerSteerAcknowledgement,
 } from './run-layout'
+import { cancelOutcome, scopeNodeReaders } from './scope-observation'
 import type { Scope } from './types'
 
 const SPAWN_JOURNAL_FILE = 'spawn-journal.jsonl'
@@ -540,6 +541,8 @@ function steerAcknowledgementDetail(outcome: Pick<DownMessageEvent, 'outcome'>):
       return 'the exact worker is live but its inbox is not open at this moment; try again shortly, and read the worker first'
     case 'scope-stopped':
       return 'the owning manager stopped before delivery'
+    case 'revision-changed':
+      return 'the exact worker changed after it was observed, so the steer was not sent'
     case 'runtime-error':
       return 'delivery outcome is unknown after a runtime error'
   }
@@ -623,6 +626,17 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
         (n.id === request.worker || n.label === request.worker) && isTerminalNodeStatus(n.status),
     )
     const goneId = settledNode?.id ?? deps.coord.settled().find((w) => w.id === request.worker)?.id
+    const gone = goneId === undefined ? undefined : scopeNodeReaders.get(deps.scope)?.ended(goneId)
+    if (goneId !== undefined && gone?.status === 'cancelled' && !gone.stopped) {
+      write({
+        ...base,
+        effect: 'cancel_requested',
+        workerId: goneId,
+        detail: `worker '${goneId}' was told to stop before; termination not yet proven`,
+        terminated: [],
+      })
+      return
+    }
     if (goneId !== undefined) {
       write({
         ...base,
@@ -650,7 +664,10 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
     if (workerId === undefined) return
     const terminal = deliveredTerminal(workerId)
     if (terminal === undefined) return
-    if (terminal === 'down') {
+    const outcome = cancelOutcome(scopeNodeReaders.get(deps.scope)?.ended(workerId))
+    // Runtime stopped waiting for the worker, but nothing has confirmed yet that it stopped.
+    if (outcome === 'stopping') return
+    if (terminal === 'down' && outcome !== 'not-live') {
       write({
         ...record,
         effect: 'cancelled',
@@ -666,7 +683,7 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
       effect: 'not_live',
       observedAt: iso(),
       terminated: [],
-      detail: `worker '${workerId}' settled done despite the abort request; nothing was terminated`,
+      detail: `worker '${workerId}' ended by itself (${terminal}) despite the abort request; nothing was terminated`,
     })
   }
 
@@ -701,6 +718,9 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
       else {
         tracked.set(record.operationId, record)
         watch(record)
+        // An earlier process told this worker to stop. If it was recovered, it is told again.
+        if (record.effect === 'cancel_requested' && record.workerId !== undefined)
+          scopeNodeReaders.get(deps.scope)?.abort(record.workerId, record.reason)
       }
     }
   }

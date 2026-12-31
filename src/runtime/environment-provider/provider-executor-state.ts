@@ -32,6 +32,16 @@ export class ProviderExecutorState {
   lastEventAt: number | undefined
   artifact: ExecutorResult<unknown> | undefined
   retained: RetainedRunHandle | undefined
+  /** `retained` belongs to an earlier turn: a later one has started, or may have. */
+  retainedSuperseded = false
+  /** The run the provider accepted for the current turn, known before the turn has a handle. */
+  dispatchedRun: AgentExactRunControlRef | undefined
+  /** The run of the current turn. Undefined while its dispatch has not been answered. */
+  get currentRun(): AgentExactRunControlRef | undefined {
+    return this.retained === undefined || this.retainedSuperseded
+      ? this.dispatchedRun
+      : this.retained.controlRef
+  }
   pending = false
   /**
    * The child's harness transcript, read out of the live environment. It is held HERE, not only in
@@ -76,7 +86,8 @@ export class ProviderExecutorState {
   workspaceRunActive = false
   providerSessionId: string | null = null
   workspaceControlRef: AgentExactRunControlRef | undefined
-  /** Whether the provider confirmed this execution's harness stopped. */
+  /** Whether the provider confirmed this execution's harness stopped. Without a `currentRun` it
+   *  is only known of an earlier turn, which allows a release and proves nothing about this one. */
   harnessStopped = false
   /** Settles when `harnessTranscript` is final for the running invocation
    *  (`Executor.harnessTranscriptSettled`); settled between invocations. */

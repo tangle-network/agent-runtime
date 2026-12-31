@@ -1,6 +1,7 @@
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
+import { RunCancellationReason } from './abortable'
 import { checkInIdleMs } from './deadline'
 import { freeSlots } from './dispatch'
 import { driverRetryHistory } from './driver-retry-history'
@@ -29,9 +30,11 @@ import {
 import type { LiveChild, ScopeArgs } from './scope-contract'
 import { assertRecursiveReservationPolicy } from './scope-identity'
 import {
+  endedChild,
   makeTreeView,
   nodeSnapshot,
   readLiveTeam,
+  recordedEnd,
   reenteredWorkers,
   scopeNodeReaders,
   summarizeTeam,
@@ -159,6 +162,16 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     read(id) {
       const child = children.get(id)
       return child === undefined ? undefined : nodeSnapshot(args.parentId, child)
+    },
+    abort(id, reason) {
+      const child = children.get(id)
+      if (child === undefined || isTerminalNodeStatus(child.status)) return false
+      child.abortChild(new RunCancellationReason('worker-handle', reason ?? 'worker cancelled'))
+      return true
+    },
+    ended(id) {
+      const child = children.get(id)
+      return child === undefined ? recordedEnd(args.resumeFrom, id) : endedChild(child)
     },
   })
   childDrains.set(scope, async () => {
@@ -339,7 +352,16 @@ async function recoverRetainedChildren<Out>(
       )
       if (!result.ok)
         throw new ValidationError(`scope recovery admission refused '${node.id}': ${result.reason}`)
-      adopted.push(children.get(node.id)!)
+      const child = children.get(node.id)!
+      adopted.push(child)
+      if (recovery.cancellation !== undefined) {
+        const { source } = recovery.cancellation
+        const cancel = () =>
+          child.abortChild(new RunCancellationReason(source, 'cancelled before Runtime restarted'))
+        // A manager takes its own workers back first, so that they are stopped with it.
+        if (child.recoveryReady === undefined) cancel()
+        else void child.recoveryReady.then(cancel)
+      }
     }
     // A recovered child can reach its deadline before mounting its descendants; its outcome
     // belongs to next(), not to this barrier, which rejected settlement or storage still fails.

@@ -1,12 +1,16 @@
 import { closesCursorSlot } from '../../durable/spawn-journal/event-index'
+import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
+import { NATIVE_STOP_UNCONFIRMED } from '../environment-close-answer'
 import { errMessage } from './error-message'
+import { journaledCustody } from './journaled-custody'
 import { isTerminalNodeStatus } from './node-status'
 import {
   closeRetainedSlots,
   hasRetriableTeardowns,
   nestedManagerScopeReaders,
+  NestedScopeNeverMountedError,
   RETAINED_RELEASE_TIMEOUT_MS,
   retainedReleasers,
   retainedSlotClosers,
@@ -25,7 +29,28 @@ import type {
   RetainedExecutionState,
   Scope,
   SpawnEvent,
+  SpawnJournal,
 } from './types'
+
+/** Close a manager that never mounted its scope as unconfirmed, and name what its journal knows. */
+async function nameUnreachedMachines(
+  child: LiveChild,
+  journal: SpawnJournal,
+  cause: NestedScopeNeverMountedError,
+): Promise<void> {
+  // Nothing in this process can reach those machines, now or on another sweep.
+  child.teardownPermanent = true
+  let gap = ''
+  try {
+    const custody = journaledCustody(await loadSpawnForest(journal, child.ownedTreeRoot!))
+    child.unaskedEnvironments = [...custody.held.values()].flat()
+    if (custody.unknown.size > 0)
+      gap = `; the journal cannot name the machine of ${[...custody.unknown].join(', ')}`
+  } catch (error) {
+    gap = `; its machines cannot be named, because its journal could not be read: ${errMessage(error)}`
+  }
+  child.teardownDetail = `${cause.message}; ${NATIVE_STOP_UNCONFIRMED}${gap}`
+}
 
 /** Release settled child environments and close their retained journal slots. */
 export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
@@ -204,7 +229,9 @@ export function bindChildTeardown<Out>(
               }
             }
             return { child, receipts }
-          } catch {
+          } catch (error) {
+            if (error instanceof NestedScopeNeverMountedError)
+              await nameUnreachedMachines(child, args.journal, error)
             // The executor answered with no receipt at all. Nothing can be named, so the node
             // stays unconfirmed rather than being receipted as released.
             return { child, receipts: [] }

@@ -283,9 +283,15 @@ export interface LiveChild {
    *  still running, another ask awaits it instead of sending a second (see
    *  `singleFlightTeardown`). Unbounded itself; each caller bounds its wait. */
   readonly askTeardown?: (grace: number | 'brutalKill' | 'infinity') => Promise<TeardownAnswer>
+  /** A teardown was acknowledged, perhaps after the settlement had stopped waiting for it. */
+  teardownAcknowledged?: boolean
+  /** The executor's optional answer to whether its execution ended, captured at spawn. */
+  readonly readStopped?: () => boolean
   /** The executor's `heldEnvironments` read, captured at spawn: what a sweeper must delete when
    *  this child's teardown stays unconfirmed. */
   readonly readHeldEnvironments?: () => ReadonlyArray<HeldEnvironment>
+  /** Machines this child's own tree names, when it ended before it could ask them to stop. */
+  unaskedEnvironments?: ReadonlyArray<HeldEnvironment>
   /** The scope this child's recursive executor owns, once it has mounted one. */
   readonly readNestedScope?: () => Scope<unknown> | undefined
   /** Persist the executor's harness transcript as it stands now. A retained release may read a

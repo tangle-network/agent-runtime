@@ -32,16 +32,18 @@ import {
 } from './coordination-manager-state'
 import { createManagerWaiting } from './coordination-manager-waiting'
 import { createMapRouting } from './coordination-map-routing'
+import { createOperatorOperations } from './coordination-operations'
 import { createQuestionLedger } from './coordination-question-ledger'
 import { createQuestionTools } from './coordination-question-tools'
 import { createResultTools } from './coordination-result-tools'
 import { createRouteRouting } from './coordination-route-routing'
 import { createSettlementDrain } from './coordination-settlement-drain'
 import { createSpawnAdmission } from './coordination-spawn-admission'
+import { createWorkerActions, type WorkerActions } from './coordination-worker-actions'
 import { createWorkerObservation } from './coordination-worker-observation'
 import { tellWorkerReach } from './coordination-worker-reach'
 import { createWorkerSettlement } from './coordination-worker-settlement'
-import { createWorkerTools } from './coordination-worker-tools'
+import { cancelWorker, createWorkerTools } from './coordination-worker-tools'
 import { createWorkerOutputReader } from './worker-output'
 
 /** Build the driver's MCP tools over a live scope. */
@@ -76,8 +78,10 @@ export function createCoordinationToolsForManager(
   const state = createManagerState(opts)
   const ledger: SettledWorker[] = []
 
+  const actions = createWorkerActions(opts.priorJournal)
   const spawnAdmission = createSpawnAdmission({
     opts,
+    actions,
     ledger,
     liveWorkerCount: () => liveWorkerCount(),
     freeWorkerSlots: () => freeWorkerSlots(),
@@ -155,7 +159,7 @@ export function createCoordinationToolsForManager(
     workerRouteNames,
     projectSettled,
   })
-  const messages = createDownMessages({ opts, bus, lifetime })
+  const messages = createDownMessages({ opts, bus, actions, lifetime })
   const peerMail = createPeerMail(opts, bus)
   registerChildQuestionInbox(opts, questionLedger, workerByAssignment, nodeForWorker)
   const workers = createWorkerObservation({
@@ -196,6 +200,7 @@ export function createCoordinationToolsForManager(
   const parts: ManagerParts = {
     opts,
     bus,
+    actions,
     state,
     ledger,
     questionLedger,
@@ -216,6 +221,16 @@ export function createCoordinationToolsForManager(
   }
   const tools = assembleTools(parts)
   const inspectJournal = async (raw: unknown) => journal.readJournal(raw, false)
+  const { operatorTool } = createOperatorOperations({
+    opts,
+    bus,
+    actions,
+    questions: questionLedger.questions,
+    steerWorker: messages.steerWorker,
+    cancelWorker: (workerId, reason, operation) =>
+      cancelWorker({ opts, spawn: spawnAdmission, actions }, workerId, reason, operation),
+    timed: (tool) => timeCoordinationTool(bus, tool),
+  })
   const externalTools = tools.map((tool) =>
     tool.name === 'read_journal'
       ? timeCoordinationTool(bus, {
@@ -224,7 +239,7 @@ export function createCoordinationToolsForManager(
             ? withPeerRead(opts.peerAudit, 'read_journal', inspectJournal)
             : inspectJournal,
         })
-      : tool,
+      : operatorTool(tool),
   )
   return {
     ...managerSurface(parts, tools),
@@ -243,6 +258,7 @@ export function createCoordinationToolsForManager(
 type ManagerParts = {
   readonly opts: CoordinationToolsOptions
   readonly bus: EventBus<CoordinationEvent>
+  readonly actions: WorkerActions
   readonly state: ManagerState
   readonly ledger: SettledWorker[]
   readonly questionLedger: ReturnType<typeof createQuestionLedger>
@@ -267,6 +283,7 @@ function assembleTools(parts: ManagerParts): McpToolDescriptor[] {
   const {
     opts,
     bus,
+    actions,
     state,
     ledger,
     questionLedger,
@@ -286,6 +303,7 @@ function assembleTools(parts: ManagerParts): McpToolDescriptor[] {
       opts,
       profileTable,
       spawn: spawnAdmission,
+      actions,
       workers,
       descendantOutRefs,
       readWorkerOutput,
