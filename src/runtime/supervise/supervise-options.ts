@@ -319,7 +319,8 @@ export interface SuperviseOptions {
    * each released child's cursor slot with a terminal record marked `retainedExecution:
    * 'released'`, or `'keep'` them for a later call that resumes this run. Default: `'keep'` with
    * `runDir` (re-running the same `runDir` and `runId` resumes), `'release'` without it (nothing
-   * can resume an in-memory run). See `SupervisorOpts.retainedAtSettlement`.
+   * can resume an in-memory run). A manager that is cancelled in the process that started it lets
+   * its machines go even under `'keep'`. See `SupervisorOpts.retainedAtSettlement`.
    */
   readonly retainedAtSettlement?: 'release' | 'keep'
   /**

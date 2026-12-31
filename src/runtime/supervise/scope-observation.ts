@@ -4,7 +4,12 @@ import { cloneTokenUsage } from '../util'
 import { machineWaitOf } from './machine-wait'
 import { isLiveNodeStatus, isTerminalNodeStatus } from './node-status'
 import type { TeamProgress } from './progress'
-import { type LiveTeam, liveTeamReaders, SUBTREE_RESULT_LIMIT } from './scope-capabilities'
+import {
+  type LiveTeam,
+  liveTeamReaders,
+  ownerMachineReleased,
+  SUBTREE_RESULT_LIMIT,
+} from './scope-capabilities'
 import type { LiveChild, ScopeArgs } from './scope-contract'
 import type {
   Handle,
@@ -215,9 +220,11 @@ export interface EndedChild {
 export function endedChild(child: LiveChild): EndedChild | undefined {
   if (!isTerminalNodeStatus(child.status)) return undefined
   // A nested manager can acknowledge a teardown while its own environment is still retained.
+  const nested = child.readNestedScope?.()
   const released =
     (child.retainedExecution ?? 'released') === 'released' &&
-    (child.cleanupConfirmed || child.teardownAcknowledged === true)
+    (child.cleanupConfirmed || child.teardownAcknowledged === true) &&
+    (nested === undefined || ownerMachineReleased(nested))
   return {
     status: child.status,
     stopped: released || child.readStopped?.() === true,

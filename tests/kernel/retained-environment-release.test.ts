@@ -2235,6 +2235,96 @@ describe('retained environments at root settlement', () => {
     },
   )
 
+  // The provider takes its time over the first delete, and then refuses it.
+  it("keeps the cancel of a manager open until the manager's own machine is released", async () => {
+    const fleet = retainedProvider(directory)
+    let answer!: () => void
+    const firstAnswer = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    fleet.state.beforeDestroy = async () => {
+      if (fleet.state.destroys > 1) return
+      await firstAnswer
+      throw new Error('409 Conflict: environment is still stopping')
+    }
+    const context = createInMemoryRunContext({ withDriver: true })
+    const profile = testAgentProfile('manager')
+    let started!: () => void
+    const atWork = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const manager = driverChild(
+      profile,
+      {
+        name: 'manager',
+        async act(task, scope) {
+          const provider = fleet.provider()
+          bindScopeRetainedOwnerProvider(scope, provider)
+          await prepareScopeRetainedOwnerTask(scope, task)
+          const owner = scopeRetainedOwnerContext(scope)!
+          await startRetainedRun({
+            provider,
+            environment: { profile, idempotencyKey: owner.executionId },
+            turn: { prompt: 'manage until stopped', turnId: 'manager-turn' },
+            identity: { executionId: owner.executionId, sessionId: 'manager-session' },
+            journalRoot: directory,
+            onAdmission: owner.onAdmission,
+          })
+          started()
+          return await new Promise<never>(() => {})
+        },
+      },
+      context.journal,
+    )
+    const receipts = async () =>
+      releaseReceipts((await context.journal.loadTree('root/root:s0')) ?? []).map(
+        ({ destroyed }) => destroyed,
+      )
+    let read: () => unknown = () => undefined
+    const seen: unknown[] = []
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          read = () => {
+            const ended = scopeNodeReaders.get(scope)?.ended('root:s0')
+            return { cancel: cancelOutcome(ended), released: ended?.released }
+          }
+          const budget = { maxIterations: 2, maxTokens: 20 }
+          const spawned = scope.spawn(manager, 'manage', { budget })
+          if (!spawned.ok) throw new Error(spawned.reason)
+          await atWork
+          spawned.handle.abort('cancelled by an operator')
+          expect((await scope.next())?.kind).toBe('down')
+          await expect.poll(() => fleet.state.destroys, { interval: 20 }).toBe(1)
+          seen.push(read())
+          answer()
+          await expect.poll(receipts, { interval: 20 }).toEqual([false])
+          seen.push(read())
+          return 'finished'
+        },
+      },
+      'task',
+      {
+        ...context,
+        runId: 'root',
+        budget: { maxIterations: 4, maxTokens: 100 },
+        retainedAtSettlement: 'keep',
+        teardownConfirmMs: 3_000,
+      },
+    )
+    seen.push(read())
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
+    expect({ seen, machines: fleet.environments() }).toEqual({
+      seen: [
+        { cancel: 'stopping', released: false },
+        { cancel: 'stopping', released: false },
+        { cancel: 'cancelled', released: true },
+      ],
+      machines: [],
+    })
+  })
+
   // agent-runtime 9.0.1 on tangle-sandbox: every nested worker's box was destroyed, yet each kept
   // its restore-point checkpoints "uncaptured" (no capture writer exists) and a destroy that failed
   // once was never asked again, so 9 of 9 research managers with workers ended teardown-unconfirmed.

@@ -343,6 +343,11 @@ export function releaseManagerEnvironment(scope: Scope<unknown>): Promise<void> 
   return release
 }
 
+/** @internal Whether a finished manager's own machine is gone. Its release goes on after the manager
+ *  has settled. A manager that never had a provider has no machine. */
+export const ownerMachineReleased = (scope: Scope<unknown>): boolean =>
+  owners.get(scope)?.provider === undefined || ownerUnconfirmedByScope.get(scope)?.length === 0
+
 /** The finished managers below this scope that hold something another try could release, also
  *  those under a manager that broke off. */
 const finishedManagersHolding = (scope: Scope<unknown>): Scope<unknown>[] =>
