@@ -189,7 +189,8 @@ export function bindSupervisorNodeObserver(
   observeNodeEvent: ObserveSupervisorNodeEvent | undefined,
   onEvent: SupervisorAgentDeps['onEvent'],
 ): Pick<CoordinationToolsOptions, 'onEvent' | 'observeQuestion'> {
-  if (!observeNodeEvent) return onEvent ? { onEvent } : {}
+  // `onEvent` is the log here, so it still comes before the list.
+  if (!observeNodeEvent) return onEvent ? { onEvent, observeQuestion: () => undefined } : {}
   const observe: NonNullable<CoordinationToolsOptions['onEvent']> = async (event, record) => {
     if (!context) {
       throw new ValidationError('supervisorAgent: observeNodeEvent has no trusted node context')

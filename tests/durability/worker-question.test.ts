@@ -7,7 +7,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, expect, it } from 'vitest'
-import type { QuestionRecord } from '../../src/mcp/tools/coordination-questions'
+import type {
+  QuestionEscalationRecord,
+  QuestionRecord,
+} from '../../src/mcp/tools/coordination-questions'
 import { compileFixture } from '../helpers/compile-fixture'
 import { runFixtureProcess } from '../helpers/fixture-process'
 
@@ -27,13 +30,13 @@ const start = (phase: string) =>
     signal: AbortSignal.timeout(60_000),
   })
 
-async function killed(phase: 'shown' | 'unshown') {
+async function killed(phase: 'shown' | 'unshown' | 'refused') {
   const { exitCode, stdout, stderr } = await start(phase)
   // A killed process has no exit code, and it never printed its report.
   expect({ exitCode, stdout }, stderr).toEqual({ exitCode: null, stdout: '' })
 }
 
-async function resumed(phase: 'next' | 'old') {
+async function resumed(phase: 'next' | 'old' | 'refused-again' | 'held') {
   const { exitCode, stdout, stderr } = await start(phase)
   expect(exitCode, stderr).toBe(0)
   return JSON.parse(stdout.trim().split('\n').at(-1) ?? '') as {
@@ -53,9 +56,14 @@ const rows = async <Row>(name: string): Promise<Row[]> => {
 const shown = () => rows<{ id: string; question: string; eventId: string }>('shown.jsonl')
 const logged = async () =>
   (
-    await rows<{ event: { type: string; question: QuestionRecord; call: { refused?: string } } }>(
-      'coordination-log.jsonl',
-    )
+    await rows<{
+      event: {
+        type: string
+        question: QuestionRecord
+        call: { refused?: string }
+        escalation: QuestionEscalationRecord
+      }
+    }>('coordination-log.jsonl')
   ).map(({ event }) => event)
 
 it('gives an answer to the question that was shown, after a kill between hook and log', async () => {
@@ -108,4 +116,30 @@ it('answers an open question of an older log, and refuses the answer to another'
   const calls = (await logged()).filter(({ type }) => type === 'tool-timing')
   const refusals = calls.flatMap(({ call }) => call.refused ?? [])
   expect(refusals).toEqual(['question-mismatch'])
+}, 150_000)
+
+it('runs to its end while the hook throws on a question, live and on the resume', async () => {
+  await killed('refused')
+  const { questions } = await resumed('refused-again')
+
+  // Nobody was shown it, so it stays undecided, the manager sees it, and the log says why.
+  expect(questions.map(({ question, status }) => [question, status])).toEqual([
+    ['Drop the staging database?', 'escalated'],
+  ])
+  const untold = (await logged()).filter(({ type }) => type === 'escalation')
+  expect(untold.map(({ escalation }) => escalation)).toMatchObject([
+    {
+      questionId: questions[0]?.id,
+      delivered: false,
+      reason: expect.stringContaining('the phone is unreachable'),
+    },
+  ])
+}, 150_000)
+
+it('starts a resumed run while its hook waits for the answer', async () => {
+  await killed('shown')
+  const { questions } = await resumed('held')
+  expect(questions.map(({ question, status }) => [question, status])).toEqual([
+    ['Drop the staging database?', 'deferred'],
+  ])
 }, 150_000)

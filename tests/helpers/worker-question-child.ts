@@ -6,7 +6,9 @@
  *
  * `shown` dies inside the hook, after it showed the question. `unshown` dies there before it did.
  * `next` asks another question, and then gives the answer to the first one shown. `old` gives an
- * answer to `worker-7:q0`, first for another question and then for the one it names.
+ * answer to `worker-7:q0`, first for another question and then for the one it names. In `refused`
+ * and `refused-again` the hook throws, and the first of them dies on the turn after. In `held` the
+ * hook does not return before the question is answered.
  */
 import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -47,20 +49,36 @@ const plans: Record<string, Array<() => ReturnType<typeof call>>> = {
   unshown: [ask('Drop the staging database?')],
   next: [ask('Publish the package?'), decide(() => firstShown().id)],
   old: [decide(oldId, 'Publish the package?'), decide(oldId, 'Drop the staging database?')],
+  refused: [
+    ask('Drop the staging database?'),
+    () => {
+      process.kill(process.pid, 'SIGKILL')
+      return call('list_questions', {})
+    },
+  ],
+  'refused-again': [],
+  held: [decide(() => firstShown().id)],
 }
 const steps = plans[phase]
 if (steps === undefined) throw new Error(`unknown phase ${phase}`)
 
 const replies: unknown[] = []
 let questions: QuestionRecord[] = []
+let answered = (): void => {}
+const answer = new Promise<void>((resolve) => {
+  answered = resolve
+})
 let turn = 0
 const brain: ToolLoopChat = async (messages) => {
   const last = messages.at(-1)
-  if (last?.role === 'tool' && turn > 0) replies.push(JSON.parse(String(last.content)))
+  const said = last?.role === 'tool' && turn > 0 ? String(last.content) : undefined
+  // A tool whose handler threw answers in words.
+  if (said !== undefined) replies.push(said.startsWith('error:') ? said : JSON.parse(said))
   const step = steps[turn++]
   if (step !== undefined) return step()
   if (turn === steps.length + 1) return call('list_questions', {})
   questions = (replies.at(-1) as { questions: QuestionRecord[] }).questions
+  answered()
   return { toolCalls: [], content: 'done', usage: { input: 10, output: 5 } }
 }
 
@@ -78,12 +96,14 @@ await superviseForTest(
     brain,
     runDir: dir,
     runId: 'worker-question',
-    onCoordinationEvent: (_context, eventId, { event }) => {
+    onCoordinationEvent: async (_context, eventId, { event }) => {
       if (event.type !== 'question') return
       if (phase === 'unshown') process.kill(process.pid, 'SIGKILL')
+      if (phase.startsWith('refused')) throw new Error('the phone is unreachable')
       const { id, question } = event.question
       appendFileSync(shownFile, `${JSON.stringify({ id, question, eventId })}\n`)
       if (phase === 'shown') process.kill(process.pid, 'SIGKILL')
+      if (phase === 'held') await answer
     },
   },
 )

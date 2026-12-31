@@ -43,7 +43,8 @@ export function createQuestionTools({
         const a = obj(raw)
         const questionId = str(a.questionId, 'questionId')
         const named = questionLedger.questions.find((question) => question.id === questionId)
-        if (named && typeof a.question === 'string' && a.question.trim() !== named.question.trim())
+        const meant = typeof a.question === 'string' ? a.question.trim() : ''
+        if (named && meant.length > 0 && meant !== named.question.trim())
           return {
             error: 'question-mismatch' as const,
             reason: `${JSON.stringify(questionId)} is the id of another question: ${JSON.stringify(named.question)}. Nothing was decided or sent; call list_questions for the id of yours`,

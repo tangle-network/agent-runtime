@@ -279,9 +279,10 @@ export interface CoordinationToolsOptions {
     event: CoordinationEvent,
     record: BusRecord<CoordinationEvent>,
   ) => void | Promise<void>
-  /** The product's side of a question, called once `onEvent` has it, so that a log kept there holds
-   *  every question before anybody is shown it. A resumed run calls it again, with the same record,
-   *  for each question still undecided. */
+  /** The product's side of a question, called once `onEvent` has it and it is listed, so that a log
+   *  kept there holds every question before anybody is shown it. A resumed run calls it again, with
+   *  the same record, for each question still undecided, and waits for none of those calls. Omit it
+   *  and a question is listed before `onEvent`. */
   readonly observeQuestion?: (
     event: CoordinationEvent,
     record: BusRecord<CoordinationEvent>,

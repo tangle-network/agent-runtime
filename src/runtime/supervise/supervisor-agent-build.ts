@@ -282,7 +282,8 @@ function routerSupervisorAgent(arm: RouterSupervisorBuild): Agent<unknown, unkno
       inbox,
     })
   if (!deps.loadPriorCoordination && !resolveTools && !observeNodeEvent) {
-    return build(deps.priorCoordination, undefined, deps.onEvent ? { onEvent: deps.onEvent } : {})
+    const observers = bindSupervisorNodeObserver(undefined, undefined, deps.onEvent)
+    return build(deps.priorCoordination, undefined, observers)
   }
   return {
     name,
