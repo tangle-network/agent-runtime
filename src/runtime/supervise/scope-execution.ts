@@ -253,11 +253,14 @@ async function settleExecuted<C>(
       artifact.outRef,
     )
   }
-  // A turn that ended over its budget keeps its environment for a same-key continuation; the
-  // scope releases it at its hold ceiling, on cancel_worker, or at the join barrier. Any other is
-  // closed here. The completed work stands: the attempt has recorded a close without proof.
+  // A turn that ended over its budget keeps its environment for a same-key continuation, and a
+  // finished one for its return; the scope releases it at its hold ceiling, on cancel_worker, or at
+  // the join barrier. Any other is closed here. The completed work stands: the attempt has recorded
+  // a close without proof.
   const held = executor.heldForContinuation?.()
-  if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
+  const returnable = held?.sleep !== undefined && live.mayReturn?.() === true
+  if (held !== undefined && (returnable || live.budgetViolation !== undefined))
+    live.held = { continuation: held, ...(returnable ? { returnable } : {}) }
   else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch(() => undefined)
   // A recovered manager started pending. It has finished, so nothing of it waits for a resume.
   live.recoveryPending = false

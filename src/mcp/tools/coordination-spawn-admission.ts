@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ResourceRequestSchema } from '@tangle-network/agent-interface'
+import { contentAddress } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
 import type { Budget, Handle, Scope, Settled } from '../../runtime'
 import { type GoodWhen, goodWhenOf } from '../../runtime/supervise/judgement'
@@ -51,6 +52,10 @@ type AdmissionState = AdmissionDeps & {
   // are never deleted (liveness is re-checked against the view at abort time); the map is
   // bounded by the run's spawn count, like `profileNameByWorker`.
   readonly liveHandles: Map<string, Handle<unknown>>
+  // Worker id → what it was started with, so that a return of its work starts the same way.
+  readonly startedAs: Map<string, StartedAs>
+  // Finished worker id → the worker that goes on in its computer.
+  readonly returnedAs: Map<string, string>
   // `Scope` advances its node/cursor ordinals on resume, but assignment identity belongs to this
   // manager. Seed it independently from durable evidence so a restarted manager never calls new
   // work `ordinal:0` when a prior process already used that assignment. Use the maximum rather
@@ -65,6 +70,8 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
     profileNameByWorker: new Map(),
     workerByAssignment: new Map(),
     liveHandles: new Map(),
+    startedAs: new Map(),
+    returnedAs: new Map(),
     unkeyedAssignment: { next: nextUnkeyedAssignmentOrdinal(deps.opts.scope) },
     preflightCounts: emptyPreflightCounts(),
   }
@@ -77,6 +84,8 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
     liveWorkerIdNamed: liveWorkerIdNamed.bind(null, state),
     resolveContinuity: resolveContinuity.bind(null, state),
     admitSpawn: admitSpawn.bind(null, state),
+    returnWork: returnWork.bind(null, state),
+    whyFinished: whyFinished.bind(null, state),
     abortWorker: abortWorker.bind(null, state),
   }
 }
@@ -259,8 +268,57 @@ async function preflightRefusal(
 
 type SpawnResult = ReturnType<Scope<unknown>['spawn']>
 
-async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise<unknown> {
+interface StartedAs {
+  readonly input: SpawnAdmission
+  /** The profile that ran. */
+  readonly profile: AgentProfile
+}
+
+const keepsComputer = ({ opts }: AdmissionState, workerId: string): boolean =>
+  scopeNodeReaders.get(opts.scope)?.returnable(workerId) === true
+
+/**
+ * Give a finished worker back its work with what to change. A new worker, with its own budget and
+ * result, goes on in the same computer, files and conversation. Undefined for a worker that keeps no
+ * computer.
+ */
+async function returnWork(
+  state: AdmissionState,
+  workerId: string,
+  instruction: string,
+): Promise<unknown> {
+  const started = state.startedAs.get(workerId)
+  if (started === undefined || !keepsComputer(state, workerId)) return undefined
+  return admitSpawn(state, {
+    ...started.input,
+    task: instruction,
+    key: undefined,
+    continuity: { continuity: 'fresh' },
+    successorOf: workerId,
+    returnTo: workerId,
+  })
+}
+
+/** Why a message cannot reach a finished worker, and what to do instead. */
+function whyFinished({ returnedAs }: AdmissionState, workerId: string) {
+  const later = returnedAs.get(workerId)
+  if (later !== undefined)
+    return {
+      continuedBy: later,
+      reason:
+        `that worker has finished, and worker '${later}' goes on in its computer: ` +
+        `send this to '${later}'`,
+    }
+  return {
+    reason:
+      'that worker already settled, and it cannot be called back: spawn a fresh worker for more ' +
+      'work, and put what it needs from the saved result into its task (observe_agent reads it)',
+  }
+}
+
+async function admitSpawn(state: AdmissionState, asSent: SpawnAdmission): Promise<unknown> {
   const { opts, peerMail } = state
+  let input = asSent
   const { profile, key } = input
   const a = input.args
   const goodWhen = goodWhenOf(a.goodWhen)
@@ -274,6 +332,23 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   const resources = spawnResources(a.resources)
   const refused = await preflightRefusal(state, effective, { label, task, key, resources })
   if (refused !== undefined) return refused
+  // It can have ended during that check: its time ran out, or another call took it.
+  if (input.returnTo !== undefined && !keepsComputer(state, input.returnTo))
+    return { delivered: false, outcome: 'already-settled', ...whyFinished(state, input.returnTo) }
+  // A resumed node goes on in the computer of its last worker while there is one.
+  const prior = input.continuity.continuity === 'resume' ? input.continuity.resume.ofWorker : ''
+  const started = resources === undefined ? state.startedAs.get(prior) : undefined
+  if (
+    started !== undefined &&
+    keepsComputer(state, prior) &&
+    contentAddress(started.profile) === contentAddress(effective)
+  )
+    input = {
+      ...input,
+      returnTo: prior,
+      successorOf: input.successorOf ?? prior,
+      continuity: { continuity: 'fresh' },
+    }
   const asked = Object.freeze(
     a.budget === undefined ? opts.perWorker : mergeBudget(opts.perWorker, a.budget),
   )
@@ -309,9 +384,11 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   }
   if (res.ok) {
     recordSpawnedWorker(state, res.handle, profile.name, assignmentId)
+    if (input.returnTo !== undefined) state.returnedAs.set(input.returnTo, res.handle.id)
     // Runtime routes and maps consume only the handle of a started spawn. Constructing a
     // manager-facing capacity report here traverses every previous sibling for every item.
     if (input.map || input.route) return { workerId: res.handle.id }
+    state.startedAs.set(res.handle.id, { input: asSent, profile: effective })
   }
   return Promise.resolve(
     res.ok
@@ -336,7 +413,7 @@ function spawnWith(
   goodWhen: GoodWhen | undefined,
 ): SpawnResult {
   const { opts } = state
-  const { key, continuity, successorOf } = input
+  const { key, continuity, successorOf, returnTo } = input
   const context: WorkerSpawnContext = Object.freeze({
     assignmentId,
     parentNodeId: scopeNodeReaders.get(opts.scope)?.root ?? opts.scope.view.root,
@@ -348,6 +425,7 @@ function spawnWith(
     continuity: continuity.continuity,
     ...(continuity.continuity === 'resume' ? { resume: continuity.resume } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
+    ...(returnTo !== undefined ? { returnTo } : {}),
     ...(goodWhen !== undefined ? { goodWhen } : {}),
     ...(peerMailUrl !== undefined ? { peerMailUrl } : {}),
     ...(input.map !== undefined ? { map: input.map } : {}),
@@ -364,6 +442,9 @@ function spawnWith(
     // A re-spawned key that names a budget asks for more: a result that ended over its budget,
     // with its environment still held, continues in the same session.
     ...(key !== undefined && input.args.budget !== undefined ? { continueHeld: true } : {}),
+    // Runtime starts a map's items and a route's nodes itself, and nobody calls those back.
+    ...(input.map === undefined && input.route === undefined ? { returnable: true } : {}),
+    ...(returnTo !== undefined ? { returnTo } : {}),
   })
 }
 

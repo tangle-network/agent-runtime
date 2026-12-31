@@ -115,7 +115,9 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
           description:
             'How this spawn continues the node\'s prior work. "fresh" (the default) starts a ' +
             'brand-new session. "resume" spawns a NEW live worker that opens the session of the ' +
-            "node's most recent SETTLED worker again. A worker on a provider's own computer gets " +
+            "node's most recent SETTLED worker again. If that worker's computer is still kept, the " +
+            'new one goes on in it, with its files and conversation (`resumed: "continued"`). ' +
+            "Otherwise a worker on a provider's own computer gets " +
             'a new computer: the earlier one and its files are gone, and the earlier ' +
             'conversation comes back only if the provider kept it outside that computer. So ' +
             'write what the worker needs into its task. ' +
@@ -557,7 +559,7 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
   }
 }
 
-function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescriptor {
+function steerAgentTool({ workers, spawn, steerWorker }: WorkerToolsCtx): McpToolDescriptor {
   return {
     name: 'steer_agent',
     description:
@@ -565,8 +567,13 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
       'correction, or a continuation. The worker reads it at its next step boundary — and before ' +
       'it may settle, so it cannot finish while a message it never read is pending. A worker that ' +
       'has not started yet returns delivered:false and `held: true`: the message is kept and ' +
-      'reaches it when it starts. A worker that ' +
-      'already settled is gone (returns delivered:false) — spawn a fresh one instead.',
+      'reaches it when it starts. ' +
+      'Send it to a worker that already FINISHED to give its work back with what to change: a new ' +
+      'worker goes on in the same computer, files and conversation, with its own budget and result ' +
+      '(`resumed: "continued"`, and `workerId` names the new worker, which is the one to wait for). ' +
+      'Its computer is kept for that where its provider can stop one and start it again, until you ' +
+      'end or cancel_worker it. When it is gone, the reply is delivered:false and says so: read the ' +
+      'saved result with observe_agent, and spawn a fresh worker for more work.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -602,6 +609,8 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
       const workerId = str(a.workerId, 'workerId')
       const instruction = str(a.instruction, 'instruction')
       const expect = steerExpectationOf(a.expect)
+      const returned = await spawn.returnWork(workerId, instruction)
+      if (returned !== undefined) return returned
       const delivery = await steerWorker(workerId, instruction, {
         interrupt: a.interrupt === true,
         ...(expect === undefined ? {} : { expect }),
@@ -614,6 +623,7 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
         outcome: delivery.outcome,
         ...(delivery.held ? { held: true } : {}),
         reason: delivery.held ? HELD_MESSAGE_REASON : downMessageRefusalReasons[delivery.outcome],
+        ...(delivery.outcome === 'already-settled' ? spawn.whyFinished(workerId) : {}),
         progress: workers.readProgress(workerId) ?? null,
       }
     },
@@ -629,8 +639,8 @@ function cancelWorkerTool({ opts, spawn, actions, workers }: WorkerToolsCtx): Mc
       'take back what a stalled or no-longer-needed worker holds (for example when spawn_worker ' +
       'is refused budget-exhausted while workers you no longer need hold the budget). The ' +
       'cancelled worker still settles `down`, delivered in your next wake with what it spent. ' +
-      'For a worker that settled with a `budgetStop` and still holds its session, this releases ' +
-      'that session instead (`released: true`). ' +
+      'For a worker that finished and still keeps its computer, so that you can send it more work, ' +
+      'this deletes that computer (`released: true`); its result stays. ' +
       'Refused (`error: "not-live"`) for a worker that already settled or is not yours.',
     inputSchema: {
       type: 'object',

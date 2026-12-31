@@ -7,7 +7,7 @@ import { type HarnessTranscriptCapture, harnessTranscriptUnavailable } from '../
 import type { RetainedRunHandle } from '../retained-run-types'
 import { RunCancellationReason } from '../supervise/abortable'
 import type { TeardownAnswer } from '../supervise/deadline'
-import type { RetainedExecutorContext } from '../supervise/retained-executor'
+import type { AcceptedModelChange, RetainedExecutorContext } from '../supervise/retained-executor'
 import type { createPushTraceSource } from '../supervise/trace-source'
 import type {
   EnvironmentTeardownReceipt,
@@ -70,9 +70,11 @@ export class ProviderExecutorState {
   /** Set once the stream destroyed the environment: a later `teardown` would issue a SECOND
    *  delete, which the provider answered 409 to. */
   destroyed = false
-  /** Set when the settled turn kept its environment for a keyed continuation; cleared when the
-   *  environment is released or handed to the successor node. */
+  /** Set when the settled turn kept its environment for the node that continues it; cleared when the
+   *  environment is released or handed to that node. */
   holdingForContinuation = false
+  /** The model that turn ended on, when one was chosen in its session. */
+  heldModel: AcceptedModelChange | undefined
   workspaceEnvironmentId: string | undefined
   workspaceCleanupPromise: Promise<TeardownAnswer> | undefined
   retainedReleasePromise: Promise<ReadonlyArray<EnvironmentTeardownReceipt>> | undefined

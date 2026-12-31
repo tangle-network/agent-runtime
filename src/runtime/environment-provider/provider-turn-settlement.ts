@@ -9,6 +9,7 @@ import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
 import { unaffordableSignal, unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
 import { budgetUsd, usdLimitHolds } from '../util'
+import { KeptComputer } from './kept-computer'
 import { destroyExecutorEnvironment } from './provider-environment-teardown'
 import {
   failedTurnOutcome,
@@ -326,7 +327,8 @@ export class ProviderTurnSettlement {
     }
   }
 
-  /** A keyed turn that ended over budget keeps its environment for a re-spawn with more budget. */
+  /** A keyed turn that ended over budget keeps its environment for a re-spawn with more budget, and
+   *  a finished one for its return. */
   private held(): boolean {
     const { retention } = this.args
     return (
@@ -336,8 +338,22 @@ export class ProviderTurnSettlement {
       this.unavailable === undefined &&
       this.formatError === undefined &&
       retention?.preserveEnvironment !== true &&
-      retention?.holdOnSettle?.(this.settled.spent) === true
+      (retention?.holdOnSettle?.(this.settled.spent) === true || this.returnable())
     )
+  }
+
+  private returnable(): boolean {
+    const { retention, scope } = this.args
+    const { state, provider } = scope
+    if (
+      retention?.holdForReturn?.() !== true ||
+      this.settled?.outcome !== undefined ||
+      state.sourcePreservationRequired
+    )
+      return false
+    if (state.kept?.at.environmentId !== this.environment.id)
+      state.kept = KeptComputer.of(provider.name, this.environment)
+    return state.kept?.state === 'awake'
   }
 
   private destroys(held: boolean): boolean {
@@ -364,7 +380,11 @@ export class ProviderTurnSettlement {
     await args.scope.state.fileOutput?.settled()
     await this.stopEndedHarness()
     const held = this.held()
-    if (held) args.scope.state.holdingForContinuation = true
+    if (held) {
+      const { retention, scope } = args
+      scope.state.holdingForContinuation = true
+      scope.state.heldModel = retention?.modelChanges?.at(-1) ?? retention?.modelSelection
+    }
     if (this.destroys(held)) {
       const cleanup = await destroyExecutorEnvironment(this.args.scope)
       if (cleanup.destroyed) return

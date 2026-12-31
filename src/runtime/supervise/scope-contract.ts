@@ -250,9 +250,16 @@ export interface LiveChild {
    *  writes the terminal record, so that record agrees with what the pool committed. */
   retainedViolation?: BudgetViolation
   recoveryReady?: Promise<void>
-  /** The environment a settled budget-stopped turn kept for a same-key continuation, until it is
-   *  released or handed to the successor node. */
-  held?: { readonly continuation: HeldForContinuation; clearCeiling?: () => void }
+  /** The environment a settled turn kept for the node that continues it, until it is released or
+   *  handed to that node. `returnable`: it finished, and its computer is asked to sleep. */
+  held?: {
+    readonly continuation: HeldForContinuation
+    readonly returnable?: true
+    clearCeiling?: () => void
+  }
+  /** Whether its scope could call it back (`SpawnOpts.returnable`). Read once its cost is settled:
+   *  before that its own reservation can be all that is left. */
+  mayReturn?: () => boolean
   /** The environment admission of this child's current invocation: what a continuation reuses. */
   readEnvironmentAdmission?: () => RetainedRunEnvironmentAdmission | undefined
   acceptedResult?: ExecutorResult<unknown>

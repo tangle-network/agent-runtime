@@ -65,6 +65,19 @@ export interface SpawnOpts {
    * result. The coordination tool sets it when the manager re-spawns the key with a `budget`.
    */
   readonly continueHeld?: boolean
+  /**
+   * Keep this child's computer once it finished with a result, stopped and with its files, so that
+   * a later spawn can call the child back (`returnTo`). It stays until this scope ends, for at most
+   * `returned-worker-seconds`. A child that failed, was cancelled, or has no budget left in its
+   * scope keeps none, and neither does one whose provider cannot stop a computer and start it again.
+   */
+  readonly returnable?: boolean
+  /**
+   * Go on in the environment and session of this finished child, with this spawn's task as its next
+   * instruction. A NEW node with its own budget and result (`prior.state: 'continued'`). It needs
+   * the same profile. Throws when that child keeps no computer (any more).
+   */
+  readonly returnTo?: NodeId
 }
 
 /** Fail-closed spawn rejections: an exhausted pool, a dollar request against a root that budgets
@@ -98,7 +111,8 @@ export type SpawnRejection =
  */
 export type SpawnPrior<Out = unknown> =
   | { readonly state: 'completed'; readonly settled: Settled<Out> & { kind: 'done' } }
-  /** A NEW node continues the prior node's held environment and session (`SpawnOpts.continueHeld`). */
+  /** A NEW node continues the prior node's held environment and session (`SpawnOpts.continueHeld`,
+   *  `SpawnOpts.returnTo`). */
   | { readonly state: 'continued'; readonly priorId: NodeId; readonly environmentId: string }
   | { readonly state: 'retried'; readonly priorId: NodeId; readonly reason: string }
   /** Nothing new ran: the handle is the live child this scope's resume recovered (`priorId`). */

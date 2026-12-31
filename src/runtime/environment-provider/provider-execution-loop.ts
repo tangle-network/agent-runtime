@@ -3,19 +3,27 @@ import { harnessTranscriptUnavailable } from '../harness-transcript'
 import { freezeControlRef } from '../retained-run-binding'
 import { runtimeLimitCount } from '../runtime-limits'
 import { linkAbort } from '../supervise/abortable'
+import { executorObservation } from '../supervise/executor-observation'
+import { hostRestartReconnect } from '../supervise/host-restart'
 import {
   finalizeRuntimeOwnedPendingExecutor,
   runtimeOwnedExecutorMaterialization,
 } from '../supervise/materialization'
-import type { CarriedModelSelection, RetainedExecutorContext } from '../supervise/retained-executor'
+import {
+  type CarriedModelSelection,
+  type RetainedExecutorContext,
+  TurnNotStartedError,
+} from '../supervise/retained-executor'
 import { nextModelSelection } from '../supervise/retained-owner-model-selection'
 import type { MaterializedResources, Spend, UsageEvent } from '../supervise/types'
 import {
   reportedResetAt,
+  unaffordableSignal,
   unavailablePauseMs,
   unavailableResumeAt,
 } from '../supervise/upstream-unavailable'
 import { budgetUsd, errorMessage, sleep, usdLimitHolds } from '../util'
+import { computerHolder, SWITCH_MS } from './kept-computer'
 import type { ProviderExecutorScope } from './provider-executor-state'
 import { formatCorrection, isFormatCorrection } from './provider-format-correction'
 import {
@@ -199,6 +207,57 @@ function beginWorkspaceExecution(scope: ProviderExecutorScope): void {
 }
 
 /**
+ * Start the computer that this worker goes on in, before its first turn. No room for it, and no
+ * money, are waited for as they are for a new worker. A computer that does not start ends this
+ * worker: its environment is then deleted, and the earlier worker's result stays readable.
+ */
+async function wakeContinued(
+  { state, options, ctx }: ProviderExecutorScope,
+  retention: RetainedExecutorContext,
+  money: MoneyWait,
+  signal: AbortSignal,
+): Promise<void> {
+  const { kept } = state
+  if (kept === undefined || kept.state === 'awake') return
+  const { deadlineMs = 0 } = retention
+  const restart = hostRestartReconnect(
+    signal,
+    deadlineMs,
+    options.capacityRetryWindowMs,
+    (refusal, nextAttemptAt) =>
+      executorObservation(ctx)?.machine({ state: 'refused', refusal, nextAttemptAt }),
+    () => options.firstPlacementWait === 'until-placed',
+  )
+  try {
+    for (;;) {
+      const dollarStop = retention.dollarStop?.()
+      if (dollarStop !== undefined) throw new Error(`budget-exhausted: ${dollarStop}`)
+      state.waitingNote = 'its computer starts again with its files'
+      try {
+        const left = deadlineMs > 0 ? deadlineMs - Date.now() : Number.POSITIVE_INFINITY
+        return await kept.wake(computerHolder(ctx), signal, Math.max(SWITCH_MS, left))
+      } catch (error) {
+        signal.throwIfAborted()
+        if (unaffordableSignal(error) !== undefined && retention.refusedForMoney)
+          return await money.untilAwake(error, retention, retention.refusedForMoney(false))
+        if (!(await restart.retry(error, 'admission', true))) throw error
+      }
+    }
+  } catch (error) {
+    signal.throwIfAborted()
+    // Its own turn was not sent, so nothing of it is left to reconcile.
+    if (retention.admissions.length > 0) throw error
+    state.pending = false
+    throw new TurnNotStartedError(
+      `the computer it was to go on in did not start again: ${errorMessage(error)}`,
+      true,
+    )
+  } finally {
+    state.waitingNote = undefined
+  }
+}
+
+/**
  * One execution is one or more invocations: the first runs `task`; a later one continues it in the
  * same environment after the upstream refused a turn for capacity.
  */
@@ -232,6 +291,8 @@ export async function* runProviderExecution(
           startInvocation(await nextInvocationModel(scope, retention, linked.signal)),
         )
     }
+    if (retention?.continued !== undefined)
+      await wakeContinued(scope, retention, money, linked.signal)
     for (let attempt = 1; ; attempt += 1) {
       const continued = attempt > 1
       state.transcriptTask = invocation.task

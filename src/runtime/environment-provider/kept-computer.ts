@@ -12,9 +12,14 @@ import type {
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
 import { runAbortable } from '../supervise/abortable'
-import type { EnvironmentPlace, EnvironmentRef } from '../supervise/environment-places'
+import {
+  type EnvironmentPlace,
+  type EnvironmentRef,
+  environmentPlaceOf,
+} from '../supervise/environment-places'
+import type { ExecutorContext } from '../supervise/types'
 import { refusedForRoom, unaffordableSignal } from '../supervise/upstream-unavailable'
-import type { WorkerSlotYield } from '../supervise/worker-slots'
+import { type WorkerSlotYield, workerSlotSeamKey } from '../supervise/worker-slots'
 
 /** How long the provider may take to stop a computer or to start it. */
 export const SWITCH_MS = 5 * 60_000
@@ -30,6 +35,12 @@ export interface ComputerHolder {
   readonly place?: EnvironmentPlace | undefined
   readonly slot?: WorkerSlotYield | undefined
 }
+
+/** What the node of this executor holds. */
+export const computerHolder = (ctx: ExecutorContext): ComputerHolder => ({
+  place: environmentPlaceOf(ctx),
+  slot: ctx.seams?.[workerSlotSeamKey] as WorkerSlotYield | undefined,
+})
 
 interface Switches {
   sleep(signal: AbortSignal): Promise<unknown>

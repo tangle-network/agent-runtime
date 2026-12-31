@@ -233,6 +233,15 @@ export const RUNTIME_LIMITS = Object.freeze([
       'computer costs money meanwhile. Its computer and its files are then deleted.',
   ),
   spec(
+    'returned-worker-seconds',
+    'seconds',
+    'total',
+    86_400,
+    'How long the computer of a finished worker sleeps with its files while its manager can call ' +
+      'the worker back. Reached, or once the manager ends: the computer and its files are deleted. ' +
+      'The result stays.',
+  ),
+  spec(
     'same-cause-attempts',
     'attempts',
     'count',

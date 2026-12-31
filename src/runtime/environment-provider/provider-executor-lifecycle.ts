@@ -26,7 +26,7 @@ import {
 import { LEAF_CONTINUATION_TASK } from '../supervise/leaf-continuation'
 import { attestRuntimeOwnedPendingExecutor } from '../supervise/materialization'
 import { providerEnvironmentCreateProfile } from '../supervise/provider-visible-profile'
-import { retainedExecutorContext } from '../supervise/retained-executor'
+import { type ContinuedEnvironment, retainedExecutorContext } from '../supervise/retained-executor'
 import { detachedSnapshot } from '../supervise/snapshot'
 import { createPushTraceSource, type TraceSource } from '../supervise/trace-source'
 import { harnessTakesNotes } from '../supervise/turn-notes'
@@ -163,15 +163,25 @@ export function createProviderExecutor(
   state.fileOutputRequired = options.outputFile !== undefined
   state.pending = admittedEnvironmentId(retention) !== undefined
   const kept = retention?.moneyWait?.keptEnvironment
-  if (kept)
-    state.kept = KeptComputer.named(
-      provider,
-      kept,
-      kept.state === 'stopped' ? 'stopped' : 'unsure',
-      (environment) => {
-        state.environment = environment
-      },
-    )
+  const { continued, priorSession } = retention ?? {}
+  if (continued?.environment !== undefined) {
+    const { environment, computer } = continued
+    state.environment = place?.environment(environment, provider.name) ?? environment
+    state.kept = computer
+  } else {
+    const known = kept ?? (continued && priorSession)
+    if (known !== undefined)
+      state.kept = KeptComputer.named(
+        provider,
+        known,
+        kept?.state === 'stopped' ? 'stopped' : 'unsure',
+        (environment) => {
+          state.environment = environment
+        },
+      )
+  }
+  // The node before it settled its own file.
+  if (continued !== undefined) state.fileOutputRequired = false
   state.workspaceControlRef = admittedControlRef(retention)
   state.dispatchedRun = state.workspaceControlRef
   state.providerSessionId = state.workspaceControlRef?.sessionId ?? null
@@ -442,7 +452,7 @@ async function teardownExecution(scope: ProviderExecutorScope): Promise<Teardown
   if (state.holdingForContinuation) {
     return {
       destroyed: false,
-      detail: 'environment held for a keyed continuation after a budget stop',
+      detail: 'environment held for the worker that continues in it',
     }
   }
   // A cancelled execution is not kept for a resume to reconcile, so its harness stops now
@@ -470,7 +480,8 @@ function heldEnvironments(scope: ProviderExecutorScope): ReadonlyArray<HeldEnvir
   const environmentId =
     state.environment?.id ??
     state.retained?.controlRef.environmentId ??
-    admittedEnvironmentId(scope.retention)
+    admittedEnvironmentId(scope.retention) ??
+    state.kept?.at.environmentId
   if (environmentId === undefined) return []
   // A source that workspace retention preserved is evidence, kept on purpose.
   const preserved = state.sourcePreservationRequired
@@ -491,12 +502,30 @@ function heldForContinuation(scope: ProviderExecutorScope): HeldForContinuation 
   const { state } = scope
   const held = state.environment
   if (!state.holdingForContinuation || held === undefined || state.destroyed) return undefined
+  const { kept: computer, currentRun, heldModel } = state
+  const released = new AbortController()
+  // Only a provider that checks the turn before a new one accepts its name.
+  const fenced = held.capabilities?.retainedControl?.previousRun === true
   return {
     provider: scope.provider.name,
     environmentId: held.id,
+    continued: {
+      environment: held,
+      ...(computer === undefined ? {} : { computer }),
+    } satisfies ContinuedEnvironment,
+    ...(computer === undefined
+      ? {}
+      : {
+          sleep: () => computer.sleep({ place: environmentPlaceOf(scope.ctx) }, released.signal),
+          input: {
+            ...(heldModel && { modelSelection: heldModel }),
+            ...(fenced && currentRun && { previousRun: currentRun }),
+          },
+        }),
     release: async (signal) => {
       if (!state.holdingForContinuation) return { destroyed: true }
       state.holdingForContinuation = false
+      released.abort()
       return await destroyExecutorEnvironment(scope, signal)
     },
     handOver: () => {

@@ -58,7 +58,7 @@ async function nameUnreachedMachines(
 export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
   // In flight, so the join barrier waits for a ceiling or cancel release that already started.
   const heldReleases = new Set<Promise<boolean>>()
-  /** Release the environment a settled child holds after a budget stop, once, and journal why. */
+  /** Release the environment a settled child holds, once, and journal why. */
   function releaseHeld(child: LiveChild, reason: HeldRelease): Promise<boolean> {
     const held = child.held
     if (held === undefined) return Promise.resolve(false)
@@ -118,6 +118,7 @@ export function bindChildTeardown<Out>(
       if (
         !isTerminalNodeStatus(child.status) ||
         child.cleanupConfirmed ||
+        child.held?.returnable ||
         child.teardownPermanent === true ||
         child.askTeardown === undefined
       ) {

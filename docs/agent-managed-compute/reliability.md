@@ -141,6 +141,13 @@ Each `paused` row of such a wait carries one plain line for the owner in `note`,
 After a restart only a `stopped` computer gives up its place; for an `unsure` one the stop is asked for again first.
 The next turn after a restart runs on the model that was chosen during the wait, as it does without one.
 
+A manager can give a finished worker its work back: `steer_agent` to that worker, or `spawn_worker` with `continuity: 'resume'`, starts a new worker in the same environment, with its files and its conversation, a new budget and its own result (`SpawnOpts.returnable`, `SpawnOpts.returnTo`).
+The manager gets the finished worker's result first; then the computer sleeps, if the provider's environment offers `sleep` and `wake`, and gives its environment place to another worker.
+A wake waits for a place, for room and for money as a new worker does. If the computer does not start again, the new worker settles down with the reason, its environment is deleted, and the earlier result stays readable.
+The computer is deleted when the manager ends, on `cancel_worker`, after `returned-worker-seconds` (a day), and at once when the provider does not confirm the stop or the run has no budget left for another round.
+Where the provider has no such pair, the environment is deleted when the worker finishes.
+Only leaf workers of the running manager process can be called back: not managers, not the items of a map or the nodes of a route, and none that finished before a restart.
+
 A shared-box worker (`sharedBoxPlacement`) takes the same pause inside its own turn.
 Its refused `opencode run` ends, and the worker waits by the same rule in its own directory.
 It then runs `opencode run --session <id>` with the same continuation instruction.

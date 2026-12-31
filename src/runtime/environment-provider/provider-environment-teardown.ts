@@ -76,6 +76,19 @@ async function attemptDestroy(
       detail: 'kept with its files: its worker ended because the payer had no money',
       permanent: true,
     }
+  if (!state.destroyed && !state.environment && scope.retention?.continued && state.kept) {
+    // It ended before it reached the environment it was to go on in.
+    const { environmentId } = state.kept.at
+    try {
+      const options = cleanupSignal && { signal: cleanupSignal }
+      const found = Promise.resolve(provider.get?.(environmentId, options))
+      const environment = await awaitAbortable(found, cleanupSignal)
+      if (environment === undefined) throw new Error(`it cannot look up ${environmentId}`)
+      state.environment = environment ?? undefined
+    } catch (error) {
+      return { destroyed: false, detail: destroyFailed(scope, error) }
+    }
+  }
   const target = state.environment
   if (target === undefined) return { destroyed: true }
   await state.fileOutput?.settled()

@@ -160,9 +160,15 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
           ? {}
           : { environments: args.environmentPlaces.places }),
         // Settled nodes whose teardown was never acknowledged, each scope naming its OWN children.
+        // One that can be called back keeps its computer on purpose.
         unconfirmed: Object.freeze(
           [...children.values()]
-            .filter((child) => isTerminalNodeStatus(child.status) && !child.cleanupConfirmed)
+            .filter(
+              (child) =>
+                isTerminalNodeStatus(child.status) &&
+                !child.cleanupConfirmed &&
+                !child.held?.returnable,
+            )
             .map((child) => unconfirmedTeardownOf(child, releasingScopes.has(scope))),
         ),
       }
@@ -195,6 +201,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       const child = children.get(id)
       return child === undefined ? recordedEnd(args.resumeFrom, id) : endedChild(child)
     },
+    returnable: (id) => children.get(id)?.held?.returnable === true,
     async releaseEnded(id) {
       const nested = children.get(id)?.readNestedScope?.()
       if (nested !== undefined) await managerEnvironmentReleased(nested)
@@ -265,7 +272,9 @@ async function releaseSettledEnvironment<Out>(
   const run = args.environmentPlaces!
   const place = run.of(child.id, args.depth + 1)
   // Until the settlement is published, neither the release sweep nor the retries see this child.
-  if (!isTerminalNodeStatus(child.status)) return 'wait'
+  // The computer of one that can be called back gives its place once it sleeps, and is deleted if
+  // it does not.
+  if (!isTerminalNodeStatus(child.status) || child.held?.returnable) return 'wait'
   const pending = child.recoveryPending === true
   const named = (at?: EnvironmentRef) =>
     heldEnvironmentsOf(child).some((held) => at === undefined || sameEnvironment(held, at))

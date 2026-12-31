@@ -31,9 +31,8 @@ import {
   LONG_PAUSE_MAX_MS,
   unavailablePauseMs,
 } from '../supervise/upstream-unavailable'
-import { type WorkerSlotYield, workerSlotSeamKey } from '../supervise/worker-slots'
 import { sleep } from '../util'
-import { type ComputerHolder, KeptComputer, SWITCH_MS } from './kept-computer'
+import { computerHolder, KeptComputer, SWITCH_MS } from './kept-computer'
 import type { ProviderExecutorScope } from './provider-executor-state'
 
 /** Refusals that a late refund can explain. The computer stays awake for them. */
@@ -88,6 +87,7 @@ export class MoneyWait {
     const { state } = this.scope
     const computer = state.kept
     if (computer === undefined) return
+    const holder = computerHolder(this.scope.ctx)
     const moneySince = iso(Date.parse(since))
     const cut: RefusedTurn = {
       attempt: 0,
@@ -105,18 +105,27 @@ export class MoneyWait {
       // A recovered worker starts with a slot, past the bound if need be. It keeps slot and place
       // while its computer may run: the last process can have died before the stop was confirmed,
       // or between a start and its turn.
-      if (computer.state === 'stopped') computer.lend(this.holder)
+      if (computer.state === 'stopped') computer.lend(holder)
       else await this.sleep(computer, report)
       const left = waitEnd(Date.parse(since), computer) - (retention.now ?? Date.now)()
       await this.wake(computer, Math.max(SWITCH_MS, left), report)
     } catch (error) {
       this.throwIfAborted()
-      const end = await this.wait(unwoken(error, 0), retention, refusedForMoney(false), computer)
-      // The refused turn's result is the journal's, not this process's, so the end is an error.
-      if (end !== undefined) throw new Error(end)
+      await this.untilAwake(error, retention, refusedForMoney(false))
     } finally {
       state.waitingNote = undefined
     }
+  }
+
+  /** Wait for the money that the kept computer needs to start. A worker whose own turn was not
+   *  refused in this process has no result to settle with, so the end is an error. */
+  async untilAwake(
+    refused: unknown,
+    retention: RetainedExecutorContext,
+    money: MoneyRefusal,
+  ): Promise<void> {
+    const end = await this.wait(unwoken(refused, 0), retention, money, this.scope.state.kept)
+    if (end !== undefined) throw new Error(end)
   }
 
   /** A run that stops while a row of the wait or the next turn's input is still to be written
@@ -299,20 +308,12 @@ export class MoneyWait {
     this.signal.throwIfAborted()
   }
 
-  private get holder(): ComputerHolder {
-    const { ctx } = this.scope
-    return {
-      place: environmentPlaceOf(ctx),
-      slot: ctx.seams?.[workerSlotSeamKey] as WorkerSlotYield | undefined,
-    }
-  }
-
   /** Ask for the stop until it is confirmed once. False when it is not. Its place is free only once
    *  the journal says that it stopped. */
   private async sleep(computer: KeptComputer, report?: Report): Promise<boolean> {
     if (computer.state === 'stopped') return true
     return await this.keptOnStop(() =>
-      computer.sleep(this.holder, this.signal, async () => {
+      computer.sleep(computerHolder(this.scope.ctx), this.signal, async () => {
         this.scope.state.harnessStopped = true
         await report?.(ASLEEP, 0)
       }),
@@ -320,7 +321,7 @@ export class MoneyWait {
   }
 
   private async wake(computer: KeptComputer, withinMs: number, report: Report): Promise<void> {
-    await computer.wake(this.holder, this.signal, withinMs, () =>
+    await computer.wake(computerHolder(this.scope.ctx), this.signal, withinMs, () =>
       report('Its computer starts for the next try', 0),
     )
   }

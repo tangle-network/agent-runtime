@@ -12,6 +12,7 @@ import { materializeTreeView } from '../../durable/spawn-journal/tree-view'
 import { RuntimeRunStateError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { reportedFailureCause } from '../failure-cause'
+import type { RetainedRunAdmission } from '../retained-run-types'
 import { addSpend, chargedTokens, zeroSpend } from '../util'
 import { workerCancelSources } from './abortable'
 import {
@@ -340,9 +341,8 @@ async function prepareInterruptedExecutors(
         ? await leafContinuation(node, owned, latestInput, opts, refusedRun)
         : latestInput !== undefined &&
             node.continues !== undefined &&
-            admissions.length === 0 &&
             node.ownedTreeRoot === undefined
-          ? heldContinuation(node, events, latestInput)
+          ? heldContinuation(node, events, latestInput, admissions, task)
           : undefined
     const settled = current.flatMap((event) => (event.kind === 'reconciled' ? [event] : [])).at(-1)
     // Its manager or an operator cancelled this worker. The end of the whole run also cancels its
@@ -487,14 +487,17 @@ async function continuationInput(
 }
 
 /**
- * A node that continues a budget-stopped node's held environment, recovered before its own first
- * admission: it runs in the environment and session of its predecessor's last environment
- * admission, so the recovery neither creates a second environment nor leaves the held one behind.
+ * A node that continues a settled node's held environment, recovered in its first invocation: it
+ * runs in the environment and session of its predecessor's last environment admission, so the
+ * recovery neither creates a second environment nor leaves the held one behind. After a budget stop
+ * the node has a key; without one, its manager called a finished worker back with this task.
  */
 function heldContinuation(
   node: Spawned,
   events: ReadonlyArray<SpawnEvent>,
   latestInput: Extract<SpawnEvent, { kind: 'execution-input' }>,
+  admissions: readonly RetainedRunAdmission[],
+  task: unknown,
 ): RetainedLeafContinuation {
   const continues = node.continues!
   const priorSession = [...events]
@@ -511,12 +514,18 @@ function heldContinuation(
       `cannot recover '${node.id}': '${continues.ofWorker}' has no admission for the environment it continues`,
     )
   }
+  const moneyWait = moneyWaitOf(events.filter((event) => event.id === node.id))
+  // Its computer can sleep until its first turn is sent.
+  const unsent = !admissions.some((admission) => admission.phase === 'dispatched')
   return {
-    task: BUDGET_CONTINUATION_TASK,
+    task: node.key === undefined ? task : BUDGET_CONTINUATION_TASK,
     inputSeq: latestInput.seq,
     executionId: node.id,
     priorSession,
-    priorSpent: zeroSpend(),
+    ...(latestInput.modelSelection && { modelSelection: latestInput.modelSelection }),
+    ...(latestInput.previousRun && { previousRun: latestInput.previousRun }),
+    ...(unsent && { continued: {} }),
+    ...(moneyWait && { moneyWait }),
   }
 }
 

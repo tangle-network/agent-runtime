@@ -4,7 +4,9 @@ import type {
   AgentRunModelChangeCapability,
   WorkspaceCheckpointRef,
 } from '@tangle-network/agent-interface'
+import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
 import { contentAddressInSlices } from '../../durable/content-address'
+import type { KeptComputer } from '../environment-provider/kept-computer'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
 import type {
   RetainedRunAdmission,
@@ -51,6 +53,13 @@ export interface CarriedModelSelection {
   readonly previousRun?: AgentExactRunControlRef
 }
 
+/** @internal The environment of the node before this one. Empty after a restart, which knows it only
+ *  by the id its journal names. */
+export interface ContinuedEnvironment {
+  readonly environment?: AgentEnvironment
+  readonly computer?: KeptComputer
+}
+
 export interface RetainedExecutorContext extends Partial<CarriedModelSelection> {
   /** What this invocation's harness accepted for its next request, in order. The observer appends
    *  each one as it reads it; the scope records them with the invocation's result. */
@@ -77,6 +86,11 @@ export interface RetainedExecutorContext extends Partial<CarriedModelSelection> 
    *  continuation (`Executor.heldForContinuation`), as the scope answers for a keyed leaf whose
    *  turn ended over its budget or past its deadline. */
   readonly holdOnSettle?: (spent: Spend) => boolean
+  /** Asked when a turn settles with a result: `true` keeps the environment for a return of this
+   *  worker, where the provider can stop its computer and start it again. */
+  readonly holdForReturn?: () => boolean
+  /** Set on a node's first invocation when it goes on in another node's environment. */
+  readonly continued?: ContinuedEnvironment
   /** Why a dollar limit lets no turn start now. Read again after a wait for a machine or a place,
    *  directly before the environment is asked for. */
   readonly dollarStop?: () => string | undefined
@@ -637,14 +651,14 @@ export class RetainedExecutionPendingError extends Error {
   }
 }
 
-/** A dollar limit closed while this turn waited for its machine, so it was never sent. */
+/** This turn was never sent: a dollar limit closed while it waited for its machine, or the computer
+ *  it was to go on in did not start again. */
 export class TurnNotStartedError extends RetainedExecutionPendingError {
   constructor(
-    dollarStop: string,
+    message: string,
     /** No environment can exist either. Without that proof the create stays to be reconciled. */
     readonly nothingCreated: boolean,
   ) {
-    const message = `budget-exhausted: ${dollarStop}`
     super(new Error(message), 'admission', true)
     this.message = message
   }
@@ -685,7 +699,9 @@ export interface RetainedLeafContinuation extends Partial<CarriedModelSelection>
   readonly inputSeq: number
   readonly executionId: string
   readonly priorSession: RetainedRunEnvironmentAdmission
-  readonly priorSpent: Spend
+  readonly priorSpent?: Spend
+  /** Set when a node had not sent its first turn in another node's environment. */
+  readonly continued?: ContinuedEnvironment
   /** Set when the leaf waited for money as its process stopped. */
   readonly moneyWait?: RetainedMoneyWait
 }
