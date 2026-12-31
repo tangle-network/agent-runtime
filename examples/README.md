@@ -54,6 +54,7 @@ These are valid API demonstrations but are not part of the newcomer path:
 
 | Example | Scope |
 |---|---|
+| [`workspace-changes`](./workspace-changes/) | see which instructions, skills or memory files changed between retained states |
 | [`strategy-suite`](./strategy-suite/) | compare budget-allocation strategies against a deterministic check |
 | [`strategy-evolution`](./strategy-evolution/) | search for a better strategy an author model writes, and claim once on sealed tasks |
 | [`product-eval`](./product-eval/) | evaluate an agent in a multi-turn simulated-user conversation |
