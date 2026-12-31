@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type AgentExactRunControlRef,
   type AgentNativeContextContinuationResult,
@@ -2803,6 +2804,40 @@ describe('retained runtime run control', () => {
     }
   })
 
+  it.each([
+    { answer: 'cancelled', ended: true },
+    { answer: 'cancel_requested', ended: true },
+    { answer: 'conflict', ended: false },
+    { answer: 'lost', ended: false },
+  ] as const)('cancels a run nobody waits for; the provider answers $answer', async (row) => {
+    const run = workingRun(row.answer)
+    const handle = await run.start()
+    const stop = new AbortController()
+    const reason = new Error('the user closed the conversation')
+    const left = orWaiting(
+      handle
+        .result({ signal: stop.signal, cancelOperationId: 'stop-operation' })
+        .catch((error: unknown) => ({ error, status: run.status() })),
+    )
+    await run.waiting
+    expect(run.cancels).toEqual([])
+    stop.abort(reason)
+    const outcome = await left
+    expect(run.cancels).toEqual(['stop-operation'])
+    // `cancel_requested` is a request, not an end: the caller hears of it once the run has stopped.
+    if (row.ended) {
+      expect(outcome).toEqual({ error: reason, status: 'stopped' })
+      return
+    }
+    expect(outcome).toMatchObject({
+      status: 'running',
+      error: { name: 'AggregateError', message: expect.stringContaining('was not confirmed') },
+    })
+    const { errors } = (outcome as { error: AggregateError }).error
+    expect(errors[0]).toBe(reason)
+    expect(String(errors[1])).toContain('its effect unknown')
+  })
+
   it('fails closed when recovery coordinates name a session bound to another execution', async () => {
     const controlRef = {
       runId: 'mismatch-run',
@@ -3110,6 +3145,75 @@ describe('retained runtime run control', () => {
     })
   })
 })
+
+/** What `work` came to, or that it still waits: a wait without a limit fails its own check. */
+function orWaiting(work: Promise<unknown>): Promise<unknown> {
+  return Promise.race([work, sleep(3_000, 'still waiting', { ref: false })])
+}
+
+/** A provider whose run works until it is cancelled, and how it answers that cancellation. */
+function workingRun(answer: 'cancelled' | 'cancel_requested' | 'conflict' | 'lost') {
+  const controlRef = {
+    runId: 'working-run',
+    provider: 'test-provider',
+    environmentId: 'environment-1',
+    sessionId: 'working-session',
+    executionId: 'working-execution',
+    requestDigest: retainedRequestDigest,
+  }
+  const waiting = abortGate()
+  const cancels: string[] = []
+  let status: AgentSessionStatus = 'running'
+  const session = {
+    id: controlRef.sessionId,
+    controlRef,
+    status: async () => status,
+    async *events() {
+      yield* []
+    },
+    async result() {
+      waiting.resolve()
+      return await new Promise<never>(() => {})
+    },
+    prompt: async () => ({ text: 'continued', success: true }),
+    cancel: async () => {},
+    async cancelRun({
+      operationId,
+      requestDigest,
+      run,
+    }: AgentRunCancellationRequest): Promise<AgentRunCancellationAcknowledgement> {
+      cancels.push(operationId)
+      if (answer === 'lost') throw new Error('the connection was lost')
+      const receipt = { operationId, requestDigest, run }
+      if (answer === 'conflict')
+        return {
+          ...receipt,
+          status: 'conflict',
+          effect: 'unknown',
+          existingRequestDigest: `sha256:${'b'.repeat(64)}`,
+        }
+      if (answer === 'cancelled') status = 'stopped'
+      else
+        setTimeout(() => {
+          status = 'stopped'
+        }, 200)
+      return { ...receipt, status: 'accepted', effect: answer }
+    },
+  } as AgentSession
+  const provider = providerWithEnvironment({
+    dispatch: async () => ({ id: session.id, provider: 'test-provider', controlRef }),
+    session: () => session,
+  })
+  const start = () =>
+    startRetainedRun({
+      provider,
+      environment: { profile: { name: 'worker' }, idempotencyKey: 'working-environment' },
+      turn: { prompt: 'go', turnId: 'working-turn' },
+      onAdmission: recordedAdmissions().onAdmission,
+      identity: { sessionId: controlRef.sessionId, executionId: controlRef.executionId },
+    })
+  return { start, cancels, waiting: waiting.promise, status: () => status }
+}
 
 async function collectRetainedEvents(events: AsyncIterable<RuntimeEventEnvelope>): Promise<void> {
   for await (const _event of events) {

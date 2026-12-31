@@ -116,7 +116,13 @@ export interface RetainedRunHandle {
   ): Promise<AgentRunSteerAcknowledgement>
   status(options?: { waitMs?: number; signal?: AbortSignal }): Promise<RetainedRunSnapshot>
   events(options?: RetainedRunEventOptions): AsyncIterable<RuntimeEventEnvelope>
-  result(): Promise<AgentTurnResult>
+  /** With a `signal`, an abort cancels the run under `cancelOperationId`, waits until the provider
+   * confirms that it ended and rejects with the signal's reason. When that is not confirmed it
+   * rejects with an `AggregateError` of that reason and why: the run may still be working. */
+  result(options?: {
+    readonly signal: AbortSignal
+    readonly cancelOperationId: string
+  }): Promise<AgentTurnResult>
   respondToInteraction(
     command: InteractionResponseCommand,
     options?: { signal?: AbortSignal },
