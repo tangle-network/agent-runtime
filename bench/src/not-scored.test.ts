@@ -139,13 +139,13 @@ it('SWE-bench refuses a harness that cannot grade its dataset, before any work',
   await swe
   const { createSweBenchEnvironment } = await import('./swe-bench-env')
   const { createSweBenchAdapter } = await import('./benchmarks/swe-bench')
-  const { preflight } = createSweBenchAdapter().runtime
-  await preflight?.()
   writeFileSync(join(root, 'version'), '5.0.2')
   const refusal = /swebench 5\.0\.2 cannot grade .+; install swebench==4\.1\.0$/
   await assert.rejects(createSweBenchEnvironment(1), refusal)
+  const { preflight } = createSweBenchAdapter().runtime
   await assert.rejects(async () => preflight?.(), refusal)
   writeFileSync(join(root, 'version'), '4.1.0')
+  await preflight?.()
 })
 
 it('the Lean verifier rejects a proof only when Lean ran', async () => {
