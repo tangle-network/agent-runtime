@@ -681,7 +681,8 @@ class ScopeSpawner<Out> {
     const { recovery } = child
     // A recovered manager is stopped at its deadline without asking. When the deadline passed while
     // the run was down, every worker below it goes with it unasked: its tree is restored only after
-    // this deadline is enforced. In a live run a recovered leaf below it is asked (agent-runtime#3311).
+    // this deadline is enforced, and its settlement names what nobody read (`describeUnreadTurns`).
+    // In a live run a recovered leaf below it is asked (agent-runtime#3311).
     if (
       recovery !== undefined &&
       recovery.spawned.ownedTreeRoot === undefined &&

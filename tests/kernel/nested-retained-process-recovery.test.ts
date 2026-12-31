@@ -568,3 +568,159 @@ it('recovers the parent and healthy sibling when an expired manager settles befo
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+/** A deadline that passed while no supervisor ran stops a manager before its tree is restored. The
+ *  turn its worker had been sent may be finished, and nobody asks (agent-runtime#3311). */
+it.each([
+  { passed: 'its own time box', resumedAfterMs: 4 * 3_600_000 },
+  { passed: "the run's deadline", resumedAfterMs: 7 * 3_600_000 },
+])(
+  'names the unread turn below a manager when $passed passed while the run was down',
+  async ({ passed, resumedAfterMs }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'nested-unread-turn-'))
+    const startedAt = Date.parse('2026-12-31T00:00:00.000Z')
+    let clock = startedAt
+    let creates = 0
+    let interrupted = false
+    const provider = durableRetainedProvider(join(directory, 'provider.json'))
+    const leaf = () =>
+      providerAsExecutor(
+        {
+          ...provider,
+          create: (input) => {
+            creates += 1
+            return provider.create(input)
+          },
+        },
+        { destroyOnSettle: false },
+      )
+    const worker: Agent<unknown, unknown> = Object.assign(
+      { name: 'worker', act: async () => 'unused' },
+      {
+        executorSpec: {
+          profile: testAgentProfile('worker'),
+          harness: null,
+          executorFactory: leaf(),
+        },
+      },
+    )
+    const manager = (journal: SpawnJournal): Agent<unknown, unknown> =>
+      driverChild(
+        testAgentProfile('manager'),
+        {
+          name: 'manager',
+          async act(_task, scope) {
+            const spawned = scope.spawn(worker, 'compute', {
+              key: 'worker',
+              budget: { maxIterations: 1, maxTokens: 10 },
+            })
+            expect(spawned.ok).toBe(true)
+            await scope.next()
+          },
+        },
+        journal,
+        undefined,
+        undefined,
+        leaf(),
+      )
+    const common = {
+      runId: 'root',
+      budget: { maxIterations: 3, maxTokens: 30, deadlineMs: 6 * 3_600_000 },
+      now: () => clock,
+      workerSlots: 2,
+      retainedAtSettlement: 'keep' as const,
+      teardownConfirmMs: 30,
+      rootIdentity: {
+        profileDigest: canonicalCandidateDigest({ name: 'root' }),
+        taskDigest: canonicalCandidateDigest('task'),
+      },
+    }
+    try {
+      const context = createFileRunContext(join(directory, 'run'), { withDriver: true })
+      // The process loses its storage right after the worker's turn was sent and recorded.
+      const journal: SpawnJournal = {
+        beginTree: context.journal.beginTree.bind(context.journal),
+        loadTree: context.journal.loadTree.bind(context.journal),
+        appendEvent: async (root, event) => {
+          await context.journal.appendEvent(root, event)
+          if (event.kind === 'execution-admitted' && event.admission.phase === 'dispatched') {
+            interrupted = true
+            throw new Error('the storage is gone')
+          }
+        },
+      }
+      await expect(
+        createSupervisor<string, unknown>().run(
+          {
+            name: 'root',
+            async act(_task, scope) {
+              const spawned = scope.spawn(manager(journal), 'manage', {
+                key: 'manager',
+                budget: { maxIterations: 3, maxTokens: 30, deadlineMs: 3 * 3_600_000 },
+              })
+              expect(spawned.ok).toBe(true)
+              await scope.next()
+            },
+          },
+          'task',
+          { ...context, ...common, journal },
+        ),
+      ).rejects.toThrow('durable state unavailable')
+      expect(interrupted).toBe(true)
+
+      clock = startedAt + resumedAfterMs
+      const restarted = createFileRunContext(join(directory, 'run'), { withDriver: true })
+      const result = await createSupervisor<string, unknown>().run(
+        {
+          name: 'root',
+          async act(_task, scope) {
+            expect((await scope.next())?.kind).toBe('down')
+            return 'the root goes on without the manager'
+          },
+        },
+        'task',
+        {
+          ...restarted,
+          ...common,
+          resume: true,
+          recoverExecutor: registerRetainedExecutorPreparation(leaf(), ({ spawned }) =>
+            spawned.ownedTreeRoot === undefined
+              ? undefined
+              : {
+                  spec: (
+                    manager(restarted.journal) as Agent<unknown, unknown> & {
+                      executorSpec: AgentSpec
+                    }
+                  ).executorSpec,
+                  factory: driverExecutorFactory,
+                },
+          ),
+        },
+      )
+      const unread =
+        'the provider may hold a finished result that was not read back: ' +
+        'no result is recorded for the last turn of root:s0:s0'
+      const settlement = ((await restarted.journal.loadTree('root')) ?? [])
+        .filter((event) => event.kind === 'reconciled' && event.id === 'root:s0')
+        .at(-1)
+      expect(settlement, JSON.stringify(result)).toMatchObject({
+        reason: expect.stringMatching(new RegExp(`deadline exceeded; ${unread}$`)),
+      })
+      // Only a run that ended on its deadline speaks for work below its workers itself.
+      if (passed === 'its own time box') expect(result.kind).toBe('winner')
+      else
+        expect(result).toMatchObject({
+          kind: 'no-winner',
+          reason: 'deadline',
+          finalCheckError: { message: `root budget deadline exceeded; ${unread}` },
+        })
+      const below = (await restarted.journal.loadTree('root/root:s0')) ?? []
+      expect(
+        below.filter((event) => event.kind === 'execution-input' && event.id === 'root:s0:s0'),
+      ).toHaveLength(1)
+      expect(creates).toBe(1)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+)

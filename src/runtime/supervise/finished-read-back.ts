@@ -1,7 +1,8 @@
+import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { runtimeLimitMs, setLimitTimeout } from '../runtime-limits'
 import { runAbortable } from './abortable'
 import { errMessage } from './error-message'
-import type { Executor } from './types'
+import type { Executor, NodeId, SpawnJournal } from './types'
 
 /**
  * What a deadline does to a child recovered from a provider execution it had already dispatched.
@@ -83,10 +84,52 @@ export class FinishedReadBack {
 
   /** What the settlement says when the deadline ended this child without its result. */
   describe(error: unknown): string | undefined {
-    if (this.unread === undefined) return undefined
-    const failure = errMessage(error)
-    const reason = String(this.reason)
-    const detail = [this.unread, ...(failure.startsWith(reason) ? [] : [failure])].join('; ')
-    return `${reason}; the provider may hold a finished result that was not read back: ${detail}`
+    return this.unread === undefined ? undefined : unreadResult(this.reason, this.unread, error)
   }
+}
+
+function unreadResult(reason: unknown, unread: string, error: unknown): string {
+  const failure = errMessage(error)
+  const detail = [unread, ...(failure.startsWith(String(reason)) ? [] : [failure])].join('; ')
+  return `${String(reason)}; the provider may hold a finished result that was not read back: ${detail}`
+}
+
+/**
+ * What a settlement says when a deadline stopped a manager, a worker with a driver of its own or
+ * the root before anyone read back a turn that an earlier process had sent. Nobody asks the
+ * provider there (agent-runtime#3311), so only the journal can tell: this names each node in the
+ * tree of `root` whose last turn from before `resumedAtMs` has no recorded end. A node that
+ * settled since then has said so itself. `undefined` when there is none.
+ */
+export async function describeUnreadTurns(
+  journal: SpawnJournal,
+  root: NodeId,
+  resumedAtMs: number,
+  reason: unknown,
+  error: unknown = reason,
+): Promise<string | undefined> {
+  // A journal that cannot be read must not replace the deadline as the reason.
+  const forest = await loadSpawnForest(journal, root).catch(() => undefined)
+  const events = (forest?.events ?? []).map(({ event }) => event)
+  const settled = new Set<NodeId>()
+  const unread = new Map<NodeId, string>()
+  for (const event of events) {
+    const resumed = Date.parse(event.at) >= resumedAtMs
+    if (event.kind === 'settled' || event.kind === 'cancelled') settled.add(event.id)
+    else if (event.kind === 'reconciled' && resumed) settled.add(event.id)
+    else if (event.kind === 'execution-result' || event.kind === 'execution-abandoned')
+      unread.delete(event.id)
+    else if (event.kind === 'execution-admitted' && event.admission.phase !== 'intent') {
+      const { admission } = event
+      const executionId =
+        admission.phase === 'dispatched' ? admission.controlRef.executionId : admission.executionId
+      if (!resumed) unread.set(event.id, executionId)
+      else if (unread.get(event.id) !== executionId) unread.delete(event.id)
+    }
+  }
+  const nodes = [...unread.keys()].filter((id) => !settled.has(id))
+  if (nodes.length === 0) return undefined
+  const more = nodes.length > 5 ? ` and ${nodes.length - 5} more` : ''
+  const named = `${nodes.slice(0, 5).join(', ')}${more}`
+  return unreadResult(reason, `no result is recorded for the last turn of ${named}`, error)
 }

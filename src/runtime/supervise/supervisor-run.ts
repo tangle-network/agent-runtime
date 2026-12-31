@@ -10,6 +10,7 @@ import {
   ROOT_DEADLINE_REASON,
 } from './deadline'
 import { type FinalizerSettled, runTree } from './finalizer'
+import { describeUnreadTurns } from './finished-read-back'
 import { runtimeOwnedScopeOwnerControl } from './materialization'
 import {
   bindScopeRetainedOwnerProvider,
@@ -163,6 +164,9 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         deadline,
         now,
         runEpochMs: opened.runEpochMs,
+        ...(opened.resumeFrom === undefined
+          ? {}
+          : { resumedAtMs: Date.parse(opened.runStartedAt) }),
       })
     } finally {
       await closePlaces()
@@ -539,6 +543,8 @@ interface RootSettlement<Out> extends RootSettled<Out> {
   readonly deadline: RootDeadline
   readonly now: () => number
   readonly runEpochMs: number
+  /** When this process took the run over. Absent for a run it began. */
+  readonly resumedAtMs?: number
   readonly tree: ReturnType<typeof runTree>
   readonly leakedReservations: ReturnType<BudgetPool['openReservations']>
 }
@@ -594,6 +600,16 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
   return noWinner(settled, { error: actOutcome.error })
 }
 
+/** The turns an earlier process sent that this run ended without reading back. */
+async function unreadAtDeadline(
+  settled: Pick<RootSettlement<unknown>, 'journal' | 'opts' | 'resumedAtMs'>,
+): Promise<DriverRejection | undefined> {
+  const { journal, opts, resumedAtMs } = settled
+  if (resumedAtMs === undefined) return undefined
+  const unread = await describeUnreadTurns(journal, opts.runId, resumedAtMs, ROOT_DEADLINE_REASON)
+  return unread === undefined ? undefined : { error: new RuntimeRunStateError(unread) }
+}
+
 /** A no-winner still carries `spentTotal`, summed off the SAME journal the winner path reads. */
 async function noWinner<Out>(
   settled: RootSettlement<Out>,
@@ -645,12 +661,12 @@ async function noWinner<Out>(
   const driverThrew =
     rejection !== undefined && lifecycle === 'all-children-down' && !settled.breaker.tripped()
   if (lifecycle !== undefined && !driverThrew) {
+    const finalCheck =
+      settled.finalCheck ?? (lifecycle === 'deadline' ? await unreadAtDeadline(settled) : undefined)
     return {
       ...common,
       reason: lifecycle,
-      ...(settled.finalCheck === undefined
-        ? {}
-        : { finalCheckError: describeRejection(settled.finalCheck.error) }),
+      ...(finalCheck === undefined ? {} : { finalCheckError: describeRejection(finalCheck.error) }),
     }
   }
   // The driver threw and nothing above explains it: the driver is the fault (the only `error` arm).
