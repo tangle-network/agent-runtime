@@ -202,7 +202,7 @@ export interface DriverAgentOptions {
    * worker's existing per-child abort (cascading to the worker's subtree and no sibling), and
    * writes the durable {@link runtime.WorkerCancellation} acknowledgement: `cancel_requested` when the
    * abort is issued, `cancelled` only when the worker reaches a terminal `down` on the settle
-   * path, `not_live` when the worker is already gone — a missing worker never reads as success.
+   * path and its stop is confirmed, `not_live` when the worker is already gone — a missing worker never reads as success.
    * Which requests this driver OWNS is set by {@link controlScope}. Omit = no acknowledger
    * (in-memory runs keep in-process control via handles).
    */
