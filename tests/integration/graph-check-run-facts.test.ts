@@ -1,7 +1,8 @@
 // A check's GRAPH_INPUT names who wrote what: bridge HTTP peer, real /bin/sh checks, on-disk journal.
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ToolSpan } from '@tangle-network/agent-eval'
 import {
   type AgentProfile,
   type AgentSpec,
@@ -11,7 +12,7 @@ import {
   loadGraphFile,
   runGraph,
 } from '@tangle-network/agent-runtime/kernel'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import type { GraphRunFacts } from '../../src/runtime/supervise/graph-run-facts'
 import { startFakeBridge, streamTurn } from '../helpers/fake-cli-bridge'
 
@@ -157,6 +158,177 @@ it('names each writer and repair by its native execution, beside no nested ledge
   ])
   expect(joined).toHaveLength(6)
   expect(JSON.stringify(joined)).not.toContain(written('draft')[0])
+}, 60_000)
+
+it('names a worker by the edge that started it, not by the gate it left for', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'graph-check-analysis-origin-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const cwd = join(directory, 'work')
+  await mkdir(cwd)
+  const profile = { harness: 'cli-base', model: { provider: 'offline', default: 'offline/x' } }
+  const analysts = {
+    kinds: [{ id: 'verification', description: 'Read the trace', area: 'verification' }],
+    run: async () => ({ summary: 'one test fails' }),
+  }
+  const loaded = await loadGraphFile(join(directory, 'analysis.graph.json'), {
+    analysts,
+    source: JSON.stringify({
+      graph: 'analysis-origin',
+      nodes: [
+        { id: 'write', profile },
+        { id: 'fix', profile },
+        { id: 'verify', check: { command: keepInput('verify') } },
+      ],
+      entry: ['write'],
+      gates: [{ id: 'release', question: 'Release it?', choices: ['yes', 'no'] }],
+      edges: [
+        {
+          kind: 'analyzes',
+          analyst: 'verification',
+          over: ['write'],
+          to: 'fix',
+          directive: { surface: 'analyzes/findings-report', version: 1 },
+        },
+        { kind: 'routes', from: 'fix', to: 'release', directive },
+        {
+          kind: 'routes',
+          from: 'release',
+          to: 'verify',
+          when: { pointer: '/choice', equals: 'yes' },
+          directive,
+        },
+        {
+          kind: 'routes',
+          from: 'release',
+          to: { stop: 'not released' },
+          when: { pointer: '/choice', equals: 'no' },
+          directive,
+        },
+      ],
+      budget: { maxIterations: 40, maxTokens: 10_000 },
+      check: { node: 'verify', pointer: '/pass', equals: true },
+    }),
+  })
+  const span: ToolSpan = {
+    kind: 'tool',
+    runId: 'write-trace',
+    spanId: 'tests',
+    name: 'run_tests',
+    toolName: 'run_tests',
+    args: {},
+    result: '1 failed',
+    status: 'ok',
+    startedAt: 1,
+    endedAt: 2,
+  }
+  const result = await runGraph(graphFromStored(loaded.graph), {
+    backend: { backend: 'cli-in-place', workspacePath: cwd },
+    runDir: join(directory, 'run'),
+    runId: 'analysis-origin',
+    perWorker: { maxIterations: 2, maxTokens: 1000 },
+    driverRetry: { enabled: false },
+    analysts,
+    decideGate: async () => ({ kind: 'choose', choice: 'yes', by: 'host' }),
+    makeLeafAgent: (leaf) => {
+      const artifact: ExecutorResult<unknown> = {
+        out: { by: leaf.name },
+        outRef: contentAddress({ by: leaf.name }),
+        verdict: { valid: true, score: 1 },
+        spent: { iterations: 1, tokens: { input: 0, output: 0 }, usd: 0, ms: 0 },
+      }
+      const executorSpec: AgentSpec = {
+        profile: leaf,
+        harness: null,
+        executor: {
+          runtime: 'inline',
+          traceSource: () => ({ onSpan: () => () => {}, collect: async () => [span] }),
+          execute: async () => artifact,
+          teardown: async () => ({ destroyed: true }),
+          resultArtifact: () => artifact,
+        },
+      }
+      return { name: leaf.name ?? 'leaf', act: async () => undefined, executorSpec }
+    },
+  })
+  expect(result.result.kind, JSON.stringify([result.stopped, result.ledger])).toBe('winner')
+  const { run } = JSON.parse(await readFile(join(cwd, 'verify-0.json'), 'utf8')) as {
+    run: GraphRunFacts
+  }
+  expect(run.executions.map(({ node, from }) => ({ node, from }))).toEqual([
+    { node: 'write', from: 'entry' },
+    { node: 'fix', from: 'write' },
+  ])
+  const [writer, fixer] = run.executions
+  expect(fixer!.sources).toEqual([writer!.worker])
+}, 60_000)
+
+it('names the node of a map item that is still running', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'graph-check-running-item-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const cwd = join(directory, 'work')
+  await mkdir(cwd)
+  let itemRuns = () => {}
+  const itemRunning = new Promise<void>((resolve) => {
+    itemRuns = resolve
+  })
+  // The writer settles once the item runs, and the item settles once the check has its input.
+  const bridge = await startFakeBridge(async (body, res) => {
+    if (body.agent_profile.name === 'fix') {
+      itemRuns()
+      await vi.waitFor(() => access(join(cwd, 'verify-0.json')), { timeout: 45_000 })
+    } else await itemRunning
+    streamTurn(res, body, JSON.stringify({ by: body.agent_profile.name }))
+  })
+  onTestFinished(() => bridge.close())
+  const profile = {
+    harness: 'claude-code',
+    model: { provider: 'anthropic', default: 'claude-opus-5-5' },
+  }
+  const loaded = await loadGraphFile(join(directory, 'item.graph.json'), {
+    source: JSON.stringify({
+      graph: 'running-item',
+      nodes: [
+        { id: 'list', check: { command: `echo '{"items":["a"]}'` } },
+        { id: 'write', profile },
+        { id: 'fix', profile },
+        { id: 'verify', check: { command: keepInput('verify') } },
+        { id: 'gather', check: { command: 'true' } },
+      ],
+      entry: ['list', 'write'],
+      edges: [
+        {
+          kind: 'maps',
+          from: 'list',
+          pointer: '/json/items',
+          to: 'fix',
+          join: 'gather',
+          directive,
+          maxItems: 1,
+          concurrency: 1,
+          onItemFailure: 'all-or-refuse',
+        },
+        { kind: 'routes', from: 'write', to: 'verify', directive },
+      ],
+      budget: { maxIterations: 40, maxTokens: 10_000 },
+      check: { node: 'gather', pointer: '/pass', equals: true },
+    }),
+  })
+  const result = await runGraph(graphFromStored(loaded.graph), {
+    backend: { backend: 'bridge', bridgeUrl: bridge.url, bridgeBearer: 'fixture', cwd },
+    runDir: join(directory, 'run'),
+    runId: 'running-item',
+    perWorker: { maxIterations: 2, maxTokens: 1000 },
+    driverRetry: { enabled: false },
+  })
+  expect(result.result.kind, JSON.stringify([result.stopped, result.ledger])).toBe('winner')
+  const { run } = JSON.parse(await readFile(join(cwd, 'verify-0.json'), 'utf8')) as {
+    run: GraphRunFacts
+  }
+  expect(run.executions.map(({ node, status }) => ({ node, status }))).toEqual([
+    { node: 'list', status: 'done' },
+    { node: 'write', status: 'done' },
+    { node: 'fix', status: 'running' },
+  ])
 }, 60_000)
 
 it('keeps a writer whose executor reported nothing as an unknown receipt', async () => {

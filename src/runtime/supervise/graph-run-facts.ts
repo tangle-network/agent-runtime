@@ -11,7 +11,8 @@ interface GraphExecutionFact {
   /** The graph node the worker ran. */
   readonly node: string
   readonly worker: NodeId
-  /** The edge source that started it, `entry` for an entry node. Absent for an analyst node. */
+  /** The edge source that started it, `entry` for an entry node. A map's item or join has it once
+   *  it settles, when Runtime records its edge. */
   readonly from?: string
   /** The settled workers whose results it was handed, where the edge recorded them. */
   readonly sources?: readonly NodeId[]
@@ -30,6 +31,12 @@ export interface GraphRunFacts {
   readonly executions: readonly GraphExecutionFact[]
 }
 
+/** The node a spawn runs while no edge row names it: its label, less a map item's `#<index>`. */
+function spawnedNode({ label, assignmentId }: Extract<SpawnEvent, { kind: 'spawned' }>): string {
+  const index = /^key:map:.*:(\d+)(?:#2)?$/.exec(assignmentId ?? '')?.[1]
+  return index === undefined ? label : label.slice(0, -`#${index}`.length)
+}
+
 /**
  * Every worker Runtime started before this check, in spawn order, read from the run's journal.
  * Worker output has no path into it. `tree` and `parent` name the check's own scope, so a check of a
@@ -44,9 +51,9 @@ export async function graphRunFacts(
   // Every graph's edge rows are in the run's root tree, whichever tree its workers are in.
   const rows = check.rootId === runId ? events : ((await journal.loadTree(runId)) ?? [])
   const origins = new Map<NodeId, Extract<SpawnEvent, { kind: 'edge' }>['edge']>()
+  // A worker's first row is the edge that started it; later ones are edges it left by.
   for (const row of rows)
-    if (row.kind === 'edge' && row.edge.kind !== 'analyzes' && !origins.has(row.id))
-      origins.set(row.id, row.edge)
+    if (row.kind === 'edge' && !origins.has(row.id)) origins.set(row.id, row.edge)
 
   type Mutable = { -readonly [Key in keyof GraphExecutionFact]: GraphExecutionFact[Key] } & {
     materializations: ProfileMaterializationReceipt[]
@@ -64,7 +71,7 @@ export async function graphRunFacts(
       runtime: event.runtime,
       seq: event.seq,
       fact: {
-        node: origin?.to ?? event.label,
+        node: origin?.to ?? spawnedNode(event),
         worker: event.id,
         ...(origin === undefined ? {} : { from: origin.from }),
         ...(origin?.sourceWorkers === undefined ? {} : { sources: origin.sourceWorkers }),

@@ -42,6 +42,7 @@ import { supervisedTreeModelForDispatch } from '../../src/runtime/loop-dispatch'
 import { mergeObservedModelIdentity } from '../../src/runtime/model-identity'
 import { bridgeUpstreamError } from '../../src/runtime/supervise/bridge-protocol'
 import { testContinuation } from '../helpers/continuation'
+import { finalJsonCases } from './fixtures/final-json-cases'
 
 // The qualifier supplies the PUBLIC entry of an installed, exact qualified cli-bridge artifact.
 // Without it these are explicitly skipped paired proofs, never evidence of native qualification.
@@ -763,39 +764,6 @@ describe.skipIf(!bridgeEntry)(
     // Bridge settles its own path and Runtime settles the provider path, each with its own copy of
     // one rule. The same native messages through both hold the copies together.
     it('settles one final message the same way on the Bridge and the provider path', async () => {
-      const fence = (label: string, body: string) => `\`\`\`${label}\n${body}\n\`\`\``
-      const json = (value: unknown) => fence('json', JSON.stringify(value))
-      const bare = '{"approved":true}'
-      const quoted = { body: 'Use:\n```ts\nx()\n```' }
-      const [draft, answer] = [{ approved: false }, { approved: true }]
-      const refused = undefined
-      const messages: ReadonlyArray<readonly [string, unknown]> = [
-        [JSON.stringify(answer), answer],
-        [json(answer), answer],
-        [`The answer follows.\n\n${json(answer)}\n\nThat covers the review.`, answer],
-        [`Review:\n${json(quoted)}`, quoted],
-        [`Review:\n${json(quoted)}\nDone.`, quoted],
-        [`Draft:\n${json(draft)}\nCorrected:\n${json(answer)}\nDone.`, answer],
-        [`${JSON.stringify(draft)}\n\n${json(answer)}`, answer],
-        [`Reasons first.\n\n${JSON.stringify(answer, null, 2)}`, answer],
-        [`Reasons first.\n\`\`\`\n${JSON.stringify(answer)}\n\`\`\``, answer],
-        [`${json(draft)}\nCorrected:\n${JSON.stringify(answer)}`, refused],
-        [`${json(draft)}\nCorrected:\n${JSON.stringify(answer)}\nDone.`, refused],
-        [`${json(draft)}\nCorrected:\n\`\`\`json\n{"approved":`, refused],
-        [`${json(draft)}\nOn re-reading, the answer is ${bare}.`, refused],
-        [`${json(draft)}\n- ${bare}`, refused],
-        [`${json(draft)}\n> {\n>   "approved": true\n> }`, refused],
-        [`${json(draft)}\nCorrected:\n${fence('js', bare)}\nDone.`, refused],
-        [`${json(draft)}\nCorrected:\n{"approved`, refused],
-        [`Draft:\n${json(draft)}\nFinal:\n${fence('', bare)}`, answer],
-        [`${json(answer)}\nIt printed:\n${fence('', '42')}`, answer],
-        [`${json(answer)}\nThe cause:\n${fence('ts', 'if (x)\n{\n  y({ "a": 1 })\n}')}`, answer],
-        [`${json(answer)}\n{file} above is a placeholder, see [1].`, answer],
-        [`${json([1])}\nCorrected:\n[2]`, refused],
-        [`${JSON.stringify(answer)}\nThat covers the review.`, refused],
-        ['{"approved":1e999}', refused],
-        ['The review passed.', refused],
-      ]
       const fixture = await paired('ordinary')
       try {
         const provider = createCliBridgeProvider({
@@ -812,7 +780,7 @@ describe.skipIf(!bridgeEntry)(
             defaults: { workspace: { cwd: { base: 'host' as const, path: fixture.directory } } },
           },
         }
-        for (const [index, [message, expected]] of messages.entries()) {
+        for (const [index, [rule, message, settles]] of finalJsonCases.entries()) {
           await writeFile(
             join(fixture.directory, 'native-case.json'),
             JSON.stringify({ kind: 'ordinary', result: message }),
@@ -832,7 +800,8 @@ describe.skipIf(!bridgeEntry)(
                 : undefined
             }),
           )
-          expect(settled, message).toEqual([expected, expected])
+          // `response_format: json_object` names an object, so the Bridge refuses a list.
+          expect(settled, rule).toEqual([Array.isArray(settles) ? undefined : settles, settles])
         }
       } finally {
         await fixture.close()
