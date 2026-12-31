@@ -120,14 +120,17 @@ export async function* streamProviderExecutor(
   )
   try {
     try {
-      yield* observer.consume(source.events)
+      try {
+        yield* observer.consume(source.events)
+      } catch (error) {
+        // A stopped execution may end its stream without a result: its confirmed stop is the end.
+        if ((await observer.silence.settled()) === undefined) throw error
+      }
+      yield* settlement.settle()
     } catch (error) {
-      // A stopped execution may end its stream without a result. Its confirmed stop is the ending.
-      if ((await observer.silence.settled()) === undefined) throw error
+      yield* settlement.fail(error)
     }
-    yield* settlement.settle()
-  } catch (error) {
-    yield* settlement.fail(error)
+    yield* settlement.reportUnknownCost()
   } finally {
     await settlement.release()
   }
