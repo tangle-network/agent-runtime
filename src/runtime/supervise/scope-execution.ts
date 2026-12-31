@@ -232,6 +232,8 @@ async function settleExecuted<C>(
   const held = executor.heldForContinuation?.()
   if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
   else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch(() => undefined)
+  // A recovered manager started pending. It has finished, so nothing of it waits for a resume.
+  live.recoveryPending = false
   return doneRecord(
     artifact,
     live.judgement,

@@ -1708,6 +1708,143 @@ describe('retained environments at root settlement', () => {
     if (queued) expect(result.teardownUnconfirmed?.[0]?.detail).toContain('may still be running')
   })
 
+  // The worker's machine refuses its first close, so the manager settles with a doubt below it.
+  it.each([
+    ['releases the machine of a recovered manager that finishes', true],
+    ['keeps the machine of a recovered manager that breaks off again', false],
+  ])('%s, in a run that keeps for a resume', async (_name, finishes) => {
+    const fleet = retainedProvider(directory)
+    const context = createInMemoryRunContext({ withDriver: true })
+    let restarted = false
+    let refusing = true
+    const artifact = {
+      outRef: 'internal:worker',
+      out: 'worked',
+      spent: { iterations: 0, tokens: { input: 0, output: 0 }, usd: 0, ms: 0 },
+    }
+    const worker: Agent<unknown, unknown> = Object.assign(
+      { name: 'worker', act: async () => 'unused' },
+      {
+        executorSpec: {
+          profile: testAgentProfile('worker'),
+          harness: null,
+          executor: {
+            runtime: 'router',
+            execute: async () => artifact,
+            teardown: async () =>
+              refusing ? { destroyed: false, detail: 'HTTP 503' } : { destroyed: true },
+            resultArtifact: () => artifact,
+          } satisfies Executor<unknown>,
+        },
+      },
+    )
+    const manager = () =>
+      driverChild(
+        testAgentProfile('manager'),
+        {
+          name: 'manager',
+          async act(task, scope) {
+            const provider = fleet.provider()
+            bindScopeRetainedOwnerProvider(scope, provider)
+            if (!restarted) {
+              await prepareScopeRetainedOwnerTask(scope, task)
+              const { onAdmission } = scopeRetainedOwnerContext(scope)!
+              const environment = await provider.create({
+                profile: testAgentProfile('manager'),
+                idempotencyKey: 'manager-key',
+              })
+              const admitted = {
+                provider: provider.name,
+                idempotencyKey: 'manager-key',
+                turnId: 'manager-turn',
+                sessionId: 'manager-session',
+                executionId: 'manager-execution',
+              }
+              const requestDigest = canonicalCandidateDigest('request')
+              await onAdmission({
+                ...admitted,
+                phase: 'intent',
+                runId: 'root',
+                requestedProfileDigest: requestDigest,
+                requestDigest,
+              })
+              const environmentId = environment.id
+              await onAdmission({ ...admitted, phase: 'environment', environmentId })
+            }
+            if (!restarted || !finishes)
+              throw new RetainedExecutionPendingError(new Error('connection lost'))
+            const budget = { maxIterations: 1, maxTokens: 10 }
+            expect(scope.spawn(worker, 'work', { budget }).ok).toBe(true)
+            expect((await scope.next())?.kind).toBe('done')
+            return 'led'
+          },
+        },
+        context.journal,
+        undefined,
+        undefined,
+        providerAsExecutor(fleet.provider()),
+      )
+    const request = { key: 'manager', budget: { maxIterations: 4, maxTokens: 40 } }
+    const options = {
+      ...context,
+      runId: 'root',
+      budget: { maxIterations: 20, maxTokens: 100 },
+      rootIdentity: {
+        profileDigest: canonicalCandidateDigest({ name: 'root' }),
+        taskDigest: canonicalCandidateDigest('task'),
+      },
+      retainedAtSettlement: 'keep' as const,
+    }
+    await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          expect(scope.spawn(manager(), 'manage', request).ok).toBe(true)
+          expect(await scope.next()).toMatchObject({ kind: 'down', retainedExecution: 'pending' })
+        },
+      },
+      'task',
+      options,
+    )
+    expect(fleet.environments()).toHaveLength(1)
+
+    restarted = true
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          const settled = await scope.next()
+          refusing = false
+          const again = scope.spawn(manager(), 'manage', request)
+          return { kind: settled?.kind, key: again.ok ? again.prior?.state : again.reason }
+        },
+      },
+      'task',
+      {
+        ...options,
+        resume: true,
+        recoverExecutor: registerRetainedExecutorPreparation(
+          () => {
+            throw new Error('the root has no workers of its own')
+          },
+          () => ({
+            spec: (manager() as Agent<unknown, unknown> & { executorSpec: AgentSpec }).executorSpec,
+            factory: driverExecutorFactory,
+          }),
+        ),
+        teardownConfirmMs: 5_000,
+      },
+    )
+    expect(result).toMatchObject({
+      kind: 'winner',
+      out: finishes ? { kind: 'done', key: 'completed' } : { kind: 'down', key: 'in-doubt' },
+    })
+    expect(fleet.environments()).toHaveLength(finishes ? 0 : 1)
+    if (!finishes) return
+    // Runtime asked again for the worker's machine, below a manager that had been recovered.
+    expect(result.teardownUnconfirmed).toBeUndefined()
+  })
+
   it.each(['finishes', 'is cancelled'])(
     'releases the machine of a checked worker that %s',
     async (end) => {
