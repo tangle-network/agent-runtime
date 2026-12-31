@@ -1,19 +1,11 @@
 export type { CheckRead } from '../runtime/supervise/continuation'
 export type {
-  DelegationPersistenceError,
-  DelegationStore,
-  FileDelegationStoreOptions,
-} from './delegation-store'
-export { FileDelegationStore } from './delegation-store'
-export type { DelegationTraceSpan } from './delegation-trace'
-export type {
   DelegationExecutor,
   FleetHandle,
   FleetWorkspaceExecutorOptions,
   SiblingSandboxExecutorOptions,
 } from './executor'
 export { createFleetWorkspaceExecutor, createSiblingSandboxExecutor } from './executor'
-export type { FeedbackEvent, FeedbackStore } from './feedback-store'
 export { collidesWithHarnessNativeTool, harnessNativeToolNames } from './harness-native-tools'
 export {
   type CreateKbGateOptions,
@@ -33,18 +25,6 @@ export type {
   McpTransport,
 } from './protocol'
 export { createMcpServer, type McpServer, type McpServerOptions } from './server'
-export {
-  type DelegationArgs,
-  type DelegationRecord,
-  type DelegationResumeContext,
-  type DelegationResumeDriver,
-  type DelegationResumeTick,
-  type DelegationRunContext,
-  DelegationTaskQueue,
-  type DelegationTaskQueueOptions,
-  type SubmitInput,
-  type SubmitOutput,
-} from './task-queue'
 // The generic stdio JSON-RPC core every in-repo MCP server serves on.
 export {
   createStdioToolServer,
@@ -99,21 +79,3 @@ export {
   readTraceContextFromEnv,
   type TraceContext,
 } from './trace-propagation'
-export type {
-  CoderOutput,
-  DelegateCodeArgs,
-  DelegateCodeConfig,
-  DelegateResearchArgs,
-  DelegateResearchConfig,
-  DelegationError,
-  DelegationFeedbackSnapshot,
-  DelegationHistoryArgs,
-  DelegationHistoryEntry,
-  DelegationProgress,
-  DelegationResultPayload,
-  DelegationStatus,
-  DelegationStatusResult,
-  FeedbackRating,
-  FeedbackRefersTo,
-  ResearchOutputShape,
-} from './types'

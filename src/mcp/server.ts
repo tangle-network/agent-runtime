@@ -1,16 +1,12 @@
 /**
  *
- * Stdio JSON-RPC MCP server exposing the delegation tools to sandbox
- * coding-harness agents (claude-code, codex, opencode, ...): the generic
- * `delegate` verb; `delegation_status` and `delegation_history` when a `queue`
- * is wired, which read what that queue submitted and what earlier versions
- * recorded; and `delegate_feedback` when a `queue` or a `feedbackStore` is.
+ * Stdio JSON-RPC MCP server for sandbox coding-harness agents (claude-code,
+ * codex, opencode, ...): the generic `delegate` verb, the `events_*` tools
+ * over a run's journal, and any extra tools the caller passes.
  *
- * The server is transport-bound but topology-free: tool execution is
- * delegated to handler functions composed from a queue, a feedback
- * store, and the wired run delegates. Consumers wire those at
- * construction time. The `agent-runtime-mcp` bin serves the generic
- * `delegate` verb over a real sandbox client when `MCP_ENABLE_DELEGATE=1`.
+ * The server serves only what the caller wires at construction time. The
+ * `agent-runtime-mcp` bin serves the generic `delegate` verb over a real
+ * sandbox client when `MCP_ENABLE_DELEGATE=1`.
  *
  * Wire protocol: line-delimited JSON-RPC 2.0 over stdio. Each line is
  * one request; each response is one line. `tools/list` and `tools/call`
@@ -22,9 +18,7 @@
 
 import { Readable, Writable } from 'node:stream'
 import { ValidationError } from '../errors'
-import { type FeedbackStore, InMemoryFeedbackStore } from './feedback-store'
 import type { JsonRpcMessage, JsonRpcResponse, McpToolDescriptor, McpTransport } from './protocol'
-import { DelegationTaskQueue } from './task-queue'
 import { createStdioToolServer } from './tool-server'
 import {
   createDelegateHandler,
@@ -33,26 +27,7 @@ import {
   DELEGATE_TOOL_NAME,
   type DelegateHandlerOptions,
 } from './tools/delegate'
-import {
-  createDelegateFeedbackHandler,
-  DELEGATE_FEEDBACK_DESCRIPTION,
-  DELEGATE_FEEDBACK_INPUT_SCHEMA,
-  DELEGATE_FEEDBACK_TOOL_NAME,
-} from './tools/delegate-feedback'
-import {
-  createDelegationHistoryHandler,
-  DELEGATION_HISTORY_DESCRIPTION,
-  DELEGATION_HISTORY_INPUT_SCHEMA,
-  DELEGATION_HISTORY_TOOL_NAME,
-} from './tools/delegation-history'
-import {
-  createDelegationStatusHandler,
-  DELEGATION_STATUS_DESCRIPTION,
-  DELEGATION_STATUS_INPUT_SCHEMA,
-  DELEGATION_STATUS_TOOL_NAME,
-} from './tools/delegation-status'
 import { createEventsTools, type EventSubscriptionStore, type McpEventSource } from './tools/events'
-import type { TraceContext } from './trace-propagation'
 
 export type { JsonRpcResponse, McpToolDescriptor } from './protocol'
 
@@ -74,24 +49,12 @@ export interface McpServerOptions {
   eventSource?: McpEventSource
   /** Optional durable subscription store for the `events_*` tools. Default in-memory. */
   eventSubscriptionStore?: EventSubscriptionStore
-  /** Where `delegate_feedback` stores ratings. With one, or with a `queue`, that tool is served.
-   *  Default with only a `queue`: in memory. */
-  feedbackStore?: FeedbackStore
-  /** The delegations `delegation_status` and `delegation_history` read. Those tools are served only
-   *  with one. `delegate_feedback` also attaches a rating to the delegation it names here. */
-  queue?: DelegationTaskQueue
   /**
-   * Extra tools to serve alongside the delegation tools, for example
+   * Extra tools to serve alongside the built-ins, for example
    * `createCoordinationTools(...).tools`. Registered after the built-ins; a
-   * duplicate name throws so delegation tools cannot be shadowed silently.
+   * duplicate name throws so a built-in cannot be shadowed silently.
    */
   extraTools?: McpToolDescriptor[]
-  /**
-   * Inherited trace identity (`readTraceContextFromEnv()`) stamped on every
-   * record the DEFAULT queue creates. Ignored when `queue` is supplied —
-   * pass `traceContext` to that queue's constructor instead.
-   */
-  traceContext?: TraceContext
   /** Server display name surfaced via `initialize`. Default `'agent-runtime-mcp'`. */
   serverName?: string
   /** Server version surfaced via `initialize`. Default = the package version baked at build time. */
@@ -100,12 +63,8 @@ export interface McpServerOptions {
 
 /** @experimental */
 export interface McpServer {
-  /** Tools currently registered (depend on which delegates were wired). */
+  /** Tools currently registered (depend on what the options wired). */
   readonly tools: ReadonlyMap<string, McpToolDescriptor>
-  /** The underlying queue — exposed so tests can introspect it. */
-  readonly queue: DelegationTaskQueue
-  /** The feedback store — exposed for the same reason. */
-  readonly feedbackStore: FeedbackStore
   /** Handle a single parsed JSON-RPC message. Returns the response object (or `null` for notifications). */
   handle(message: JsonRpcMessage): Promise<JsonRpcResponse | null>
   /** Drive the server on a stdio-shaped transport until `stop()` is called. */
@@ -118,17 +77,11 @@ const DEFAULT_SERVER_NAME = 'agent-runtime-mcp'
 const DEFAULT_SERVER_VERSION = '0.22.0'
 
 /**
- * Stdio JSON-RPC MCP server exposing the generic `delegate` verb, `delegation_status` and `delegation_history` over a caller's `queue`, and `delegate_feedback` over a `queue` or `feedbackStore`, to sandbox coding-harness agents.
+ * Stdio JSON-RPC MCP server exposing the generic `delegate` verb, the `events_*` tools and the caller's extra tools to sandbox coding-harness agents.
  *
  * @experimental
  */
 export function createMcpServer(options: McpServerOptions = {}): McpServer {
-  const queue =
-    options.queue ??
-    new DelegationTaskQueue(
-      options.traceContext !== undefined ? { traceContext: options.traceContext } : {},
-    )
-  const feedbackStore = options.feedbackStore ?? new InMemoryFeedbackStore()
   const serverName = options.serverName ?? DEFAULT_SERVER_NAME
   const serverVersion = options.serverVersion ?? DEFAULT_SERVER_VERSION
 
@@ -140,31 +93,6 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       description: DELEGATE_DESCRIPTION,
       inputSchema: DELEGATE_INPUT_SCHEMA as unknown as Record<string, unknown>,
       handler: createDelegateHandler(options.delegateSupervisor),
-    })
-  }
-  // Ratings of artifacts and outcomes need a store, not a queue.
-  if (options.queue || options.feedbackStore) {
-    tools.set(DELEGATE_FEEDBACK_TOOL_NAME, {
-      name: DELEGATE_FEEDBACK_TOOL_NAME,
-      description: DELEGATE_FEEDBACK_DESCRIPTION,
-      inputSchema: DELEGATE_FEEDBACK_INPUT_SCHEMA as unknown as Record<string, unknown>,
-      handler: createDelegateFeedbackHandler({ queue, store: feedbackStore }),
-    })
-  }
-  // Nothing served here starts queued work, so without a caller's queue these two could only ever
-  // answer that there is none.
-  if (options.queue) {
-    tools.set(DELEGATION_STATUS_TOOL_NAME, {
-      name: DELEGATION_STATUS_TOOL_NAME,
-      description: DELEGATION_STATUS_DESCRIPTION,
-      inputSchema: DELEGATION_STATUS_INPUT_SCHEMA as unknown as Record<string, unknown>,
-      handler: createDelegationStatusHandler({ queue }),
-    })
-    tools.set(DELEGATION_HISTORY_TOOL_NAME, {
-      name: DELEGATION_HISTORY_TOOL_NAME,
-      description: DELEGATION_HISTORY_DESCRIPTION,
-      inputSchema: DELEGATION_HISTORY_INPUT_SCHEMA as unknown as Record<string, unknown>,
-      handler: createDelegationHistoryHandler({ queue }),
     })
   }
   if (options.eventSource) {
@@ -196,8 +124,6 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
 
   return {
     tools: stdio.tools,
-    queue,
-    feedbackStore,
     handle: stdio.handle,
     serve: stdio.serve,
     stop: stdio.stop,

@@ -41,7 +41,6 @@ pnpm tsx examples/improve/improve.ts
 | [`recursive-supervisor`](./recursive-supervisor/) | you need an offline view of nested agents sharing one budget |
 | [`supervisor-loop`](./supervisor-loop/) | the same supervisor must switch between bridge and sandbox workers |
 | [`delegate`](./delegate/) | a delegated task must settle only after a real deliverable exists |
-| [`mcp-delegation`](./mcp-delegation/) | another agent needs Runtime's delegation tools over MCP |
 | [`fleet-delegation`](./fleet-delegation/) | delegated workers must share a fleet workspace |
 | [`play-knowledge`](./play-knowledge/) | exact profile grants bind a shared play memory branch and admitted retrieval corpus through the existing node tool resolver |
 | [`knowledge-gating`](./knowledge-gating/) | execution must stop when required knowledge is below threshold |
