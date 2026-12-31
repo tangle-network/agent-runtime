@@ -1,8 +1,11 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
+  AgentEnvironmentEvent,
   AgentEnvironmentProvider,
+  AgentSession,
   AgentTurnInput,
 } from '@tangle-network/agent-interface/environment-provider'
 import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
@@ -47,7 +50,7 @@ type Operation =
 const [directory, bound, fault, operation, target] = process.argv.slice(2) as [
   string,
   'one' | 'two' | 'none',
-  'no' | 'lost' | 'crash' | 'refused' | 'unproven' | 'expired' | 'full' | 'rigid',
+  'no' | 'lost' | 'crash' | 'refused' | 'unproven' | 'expired' | 'full' | 'rigid' | 'moved',
   Operation,
   string,
 ]
@@ -231,6 +234,35 @@ const observeWait = async (): Promise<void> => {
   }
 }
 
+/**
+ * Fault `moved`, which is none: an operator's model change reaches the manager while its turn runs.
+ * These are the session's events, after the receipt its harness gave for its next request.
+ */
+async function* afterModelChange(
+  session: AgentSession,
+  options: Parameters<AgentSession['events']>[0],
+): AsyncGenerator<AgentEnvironmentEvent> {
+  const run = session.controlRef!
+  const request = {
+    operationId: 'move-the-manager',
+    run,
+    modelChange: { model: 'operator-model', boundary: 'next_model_request' },
+  }
+  const requestDigest = canonicalCandidateDigest(request)
+  const { sessionId, executionId } = run
+  if (options?.since === undefined)
+    yield {
+      type: 'session.model_change',
+      data: {
+        sessionId,
+        executionId,
+        request,
+        acknowledgement: { ...request, status: 'queued', requestDigest },
+      },
+    }
+  yield* session.events(options)
+}
+
 const base = durableRetainedProvider(join(directory, 'provider.json'))
 const wrap = (environment: AgentEnvironment): AgentEnvironment => {
   const { id } = environment
@@ -276,6 +308,10 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
         }
       return {
         ...session,
+        events: (from) =>
+          fault === 'moved' && box.role === 'manager'
+            ? afterModelChange(session, from)
+            : session.events(from),
         result: async () => {
           // Long enough for the second worker to wait while the first one works.
           if (fault === 'full' && box.role.startsWith('worker'))
@@ -377,7 +413,8 @@ const provider: AgentEnvironmentProvider = {
         files: { ...(checkpoint ? fleet.snapshots[checkpoint.checkpointId] : {}) },
       }
     })
-    note(resent ? 'create-resent' : 'create', role, environment.id)
+    const model = typeof input.profile === 'string' ? undefined : input.profile.model?.default
+    note(resent ? 'create-resent' : 'create', role, environment.id, { model })
     if (strikes('create', role)) unanswered()
     return wrap(environment)
   },
