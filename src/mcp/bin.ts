@@ -93,7 +93,7 @@ async function main(): Promise<void> {
 
   if (process.env.AGENT_RUNTIME_DELEGATION_STATE_FILE?.trim()) {
     process.stderr.write(
-      'agent-runtime-mcp: AGENT_RUNTIME_DELEGATION_STATE_FILE has no effect since 18.0: delegation_status, delegation_history and delegate_feedback were removed. The file is not read or changed.\n',
+      'agent-runtime-mcp: AGENT_RUNTIME_DELEGATION_STATE_FILE has no effect since 18.0: delegation_status, delegation_history and delegate_feedback were removed. The file is not read or changed. Unset it.\n',
     )
   }
   const eventSource = await buildEventSourceFromEnv()

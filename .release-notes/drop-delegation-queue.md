@@ -7,9 +7,9 @@ Removed the delegation queue and the three MCP tools that read it: `delegation_s
 **What to change**
 - Options of `createMcpServer`: delete `queue`, `feedbackStore` and `traceContext`. The server it returns has no `queue` or `feedbackStore`.
 - `AGENT_RUNTIME_DELEGATION_STATE_FILE`: unset it. `agent-runtime-mcp` still starts with it, prints one line that it has no effect, and neither reads nor changes the file. `AGENT_RUNTIME_DELEGATION_STATE_RECOVER` and `AGENT_RUNTIME_DELEGATION_RETAIN_TERMINAL` have no effect either.
-- To follow work while it runs, start it with `supervise` and a `runDir`. In code, read it with `readRunState` and `runEvidence` from `/durable`. For an agent, start `agent-runtime-mcp` with `MCP_ENABLE_EVENTS=1` and `AGENT_RUNTIME_EVENTS_ROOT_STREAM=<runDir>`, which serves the `events_*` tools.
+- To follow work while it runs, start it with `supervise` and a `runDir`. In code, read it with `readRunState` and `runEvidence` from `/durable`. For an agent, start `agent-runtime-mcp` with `MCP_ENABLE_EVENTS=1` and `AGENT_RUNTIME_EVENTS_ROOT_STREAM` set to that `runDir` as an absolute path, which serves the `events_*` tools. With a relative path the server stops and asks for `AGENT_RUNTIME_EVENTS_JOURNAL`.
 - To rate a result, keep the rating in your own store. There is no replacement for `delegate_feedback`.
-- Your old records are in the JSON file you named, under `records`. You need no server to read them.
+- Your old records are in the JSON file you named, under `records`. You need no server to read them. A record still marked `pending` or `running` was interrupted: the old server changed it to `failed` at its next start, and now nothing does.
 
 `agent-runtime-mcp` no longer reads `TRACEPARENT`, `TRACE_ID` or `PARENT_SPAN_ID`: it only wrote them on queue records. It also no longer prints that it exports loop topology, which `delegate` never did.
 
