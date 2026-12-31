@@ -19,6 +19,9 @@ const OVERFLOW_TEXT =
   'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 400) (upstream code 1261): Prompt 超长'
 /** The producer's code for the same refusal, as Sandbox's error catalog names it. */
 const TYPED_FAILURE = { kind: 'work', code: 'context_length_exceeded' } as const
+/** What agent-runtime#3372's lead reported once its saved Codex thread no longer opened in time. */
+const REOPEN_TEXT =
+  'codex execution failed: RpcBridge request "thread/resume" timed out after 60000ms'
 const TASK = 'Produce one checked native result.'
 
 const coordination = {
@@ -43,6 +46,8 @@ type Overflows = (session: number, served: number) => boolean
 interface RunOptions {
   /** The refusal also carries the producer's code, beside the printed line. */
   readonly typed?: boolean
+  /** What a refused turn reports. Default `OVERFLOW_TEXT`. */
+  readonly error?: string
   /** Once a turn in it is refused, the provider answers that it no longer holds the environment. */
   readonly forget?: boolean
   /** Whether the check passes, from the turns each session served. */
@@ -72,7 +77,7 @@ interface Control {
 function overflowingProvider(
   directory: string,
   overflows: Overflows,
-  { typed = false, forget = false, answer }: RunOptions,
+  { typed = false, error = OVERFLOW_TEXT, forget = false, answer }: RunOptions,
 ) {
   const native = nativeSeatProvider(directory, { recordOutput: true })
   const sessions: string[] = []
@@ -109,7 +114,7 @@ function overflowingProvider(
             ...settled,
             usage: { inputTokens: 0, outputTokens: 0 },
             success: false,
-            error: OVERFLOW_TEXT,
+            error,
             ...(typed ? { failure: TYPED_FAILURE } : {}),
           }
         },
@@ -279,6 +284,46 @@ it.each([
   },
   120_000,
 )
+
+/**
+ * agent-runtime#3372: a lead's environment, files and finished workers were there, and its saved
+ * conversation did not reopen within 60 s, on any retry, so the run lost its lead. The same
+ * conversation is now tried once more, and then replaced as an overflowed one is.
+ */
+it('a conversation that will not reopen is retried once, then continues in a new one', async () => {
+  const { result, failed, dispatches, environments, dispatchInputs } = await run(
+    'context-not-reopened',
+    (session, served) => session === 0 && served >= 1,
+    { error: REOPEN_TEXT, done: (servedIn) => servedIn(1) >= 1 },
+  )
+  // A served turn, the failed reopen, its one retry, and the new conversation's first turn.
+  expect(sessionOrder(dispatches), JSON.stringify(result)).toEqual([0, 0, 0, 1])
+  expect(result.kind, JSON.stringify(result)).toBe('winner')
+  expect(environments).toEqual([dispatches[0]!.environmentId])
+  expect(failed).toHaveLength(2)
+  expect(failed[0]?.contextTransition).toBeUndefined()
+  expect(failed[1]?.contextTransition).toMatchObject({
+    outcome: 'started',
+    transition: 1,
+    overflow: {
+      kind: 'not-reopened',
+      code: 'session_rehydration_failed',
+      reason: 'request "thread/resume" timed out after 60000ms',
+      source: 'printed',
+    },
+    handoff: { from: { executionId: dispatches[2]!.executionId } },
+  })
+  const opening = JSON.stringify(dispatchInputs.get(dispatches[3]!.executionId))
+  expect(opening).toContain(TASK)
+  expect(opening).toContain('Your previous conversation could not be reopened')
+  expect(opening).not.toContain('longer than the model accepts')
+  expect(opening).toContain('Your last committed turn ended at')
+  expect(result.continuation).toMatchObject({
+    contextTransitions: 1,
+    failureRetries: 1,
+    environmentReplacements: 0,
+  })
+}, 120_000)
 
 /**
  * The new conversation is refused as too long before it serves a turn: another would be refused

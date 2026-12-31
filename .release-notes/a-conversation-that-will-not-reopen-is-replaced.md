@@ -1,0 +1,8 @@
+type: patch
+---
+A long run no longer loses its lead when the lead's saved conversation does not open again. Runtime tries that conversation once more, then starts a new one in the same environment from the last finished turn, as it already does for a conversation that grew too long. Files, workers, seat, budget and deadline stay as they are.
+
+- It applies to every coding agent whose failure carries `session_rehydration_failed`, and to Codex's `request "thread/resume" timed out`, which has no code yet.
+- `contextTransition.overflow` on the attempt record has a new optional `kind`: `too-long` or `not-reopened`. Records without it are `too-long`.
+- A lead that has finished no turn has nothing to continue from, so the run still stops. Its error now says why no new conversation could replace the old one.
+- If the new conversation cannot continue either before it finishes a turn, the run stops with `repeated-failure`.

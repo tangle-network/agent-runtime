@@ -106,14 +106,16 @@ function whyLine(reentry: DriverReentry): string {
 }
 
 function contextLine(transition: ContextTransition): string {
-  const { code, reason } = transition.overflow
+  const { kind, code, reason } = transition.overflow
   const refusal = reason === undefined ? code : `${code}: ${reason}`
+  const unopened = kind === 'not-reopened'
   return [
-    'Your previous conversation grew longer than the model accepts,',
-    `and the provider refused its next request (code ${refusal}).`,
+    unopened
+      ? `Your previous conversation could not be reopened (${reason ?? code}).`
+      : `Your previous conversation grew longer than the model accepts, and the provider refused its next request (code ${refusal}).`,
     'Runtime started this new conversation in the same environment, on the same model seat, with the same budget and deadline.',
     'The run lost nothing: your files, the coordinator journal and your workers are as you left them; only the earlier conversation is not in your context.',
-    'This conversation ends the same way if it grows as long, so write what you conclude to your files as you go.',
+    `This conversation ${unopened ? 'can be lost the same way' : 'ends the same way if it grows as long'}, so write what you conclude to your files as you go.`,
   ].join(' ')
 }
 

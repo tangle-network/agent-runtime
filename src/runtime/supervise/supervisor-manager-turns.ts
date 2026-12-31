@@ -218,7 +218,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
           authoredSeatStages(config.profile) !== undefined),
       resolvePending: (failure, failures, finalStop) =>
         abandonScopeRetainedOwnerInvocation(scope, failure, failures, finalStop),
-      // A conversation refused as too long continues as a new one in its environment.
+      // A conversation that cannot continue is replaced by a new one in its environment.
       contextTransition: () =>
         verifyScopeContextHandoff(scope, {
           task: session.state.task,

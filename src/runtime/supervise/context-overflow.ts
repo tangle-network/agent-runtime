@@ -1,6 +1,7 @@
 /**
- * A harness conversation that grew past its model's context window, and the transition that
- * replaces it with a new conversation in the same environment.
+ * A harness conversation that cannot continue, because it grew past its model's context window or
+ * because its harness does not reopen it, and the transition that replaces it with a new
+ * conversation in the same environment.
  *
  * elliptic-grh-open-20261126a's root ran 117 executions in one native session of one box for six
  * hours. Its next request was refused as too long (spawn journal row 2261: APIError 400, upstream
@@ -8,6 +9,10 @@
  * (row 2272), which ended the run `repeated-failure`. A conversation refused for its length is
  * refused on every retry, so the retry loop starts a new one instead, from a handoff the run
  * retained and verified, and counts it as a context transition rather than a failed attempt.
+ *
+ * agent-runtime#3372's lead was lost the other way: its environment, files and workers were there,
+ * and Codex did not reopen its saved thread within 60 s. A slow host can cause that once, so the
+ * same conversation is tried once more before a new one replaces it.
  */
 
 import { CONTEXT_OVERFLOW_CODES } from '../../tool-loop-core'
@@ -20,28 +25,38 @@ import { turnFailureOf } from './executor-outcome'
 const PRINTED_REFUSAL =
   /\([A-Za-z][A-Za-z0-9_]{0,63} (\d{3})\) \(upstream code ([0-9a-z_]{1,48})\)(?::\s*([^\n]{1,300}))?/u
 
-/** A confirmed refusal of a request longer than the model accepts. */
+/** Sandbox's code for a saved conversation its harness cannot reopen ("Start a new session; this
+ *  one cannot resume"). */
+const NOT_REOPENED_CODE = 'session_rehydration_failed'
+
+/** The same failure from Codex, which Sandbox still reports as text alone. */
+const PRINTED_NOT_REOPENED = /request "thread\/resume" timed out after \d+ms/u
+
+/** Why a conversation cannot continue, as its provider or harness confirmed it. */
 export interface ContextOverflow {
-  /** The provider's code: `1261` or `context_length_exceeded`. */
+  /** `too-long`: the provider refused a request longer than the model accepts. `not-reopened`: the
+   *  harness could not reopen the saved conversation. Absent on earlier records, all `too-long`. */
+  readonly kind?: 'too-long' | 'not-reopened'
+  /** `1261` or `context_length_exceeded`; `session_rehydration_failed` for `not-reopened`. */
   readonly code: string
   /** The HTTP status the refusal carried, when it carried one. */
   readonly status?: number
-  /** The provider's own reason, bounded. */
+  /** The provider's or harness's own words, bounded. */
   readonly reason?: string
   /** `typed`: a code field named it. `printed`: only the harness's failure line did. */
   readonly source: 'typed' | 'printed'
 }
 
 /**
- * What a new conversation starts from after its predecessor overflowed. Every part is retained by
+ * What a new conversation starts from after its predecessor ended. Every part is retained by
  * the run and was verified before the new conversation started: the provider confirmed it still
  * holds the environment, and each ref was read back and matched its content address.
  */
 export interface ContextHandoff {
   /** The environment both conversations run in. */
   readonly environmentId: string
-  /** The overflowed conversation: its native session, the execution the provider refused, that
-   *  refusal's committed result, and the profile digest the turn was admitted under. The new
+  /** The conversation that ended: its native session, its last execution, which failed, that
+   *  failure's committed result, and the profile digest the turn was admitted under. The new
    *  conversation's own admission names the same profile: the same instructions, tools and seat. */
   readonly from: {
     readonly sessionId: string
@@ -80,10 +95,11 @@ export interface ContextTransition {
 }
 
 /**
- * How the retry loop answered a confirmed overflow, on that attempt's record. `started`: a new
- * conversation starts from `handoff`; the attempt is not a failure retry and charges no failure
- * bound. `refused`: the handoff is absent or unusable, and the loop stopped `terminal-error`.
- * `repeated`: the conversation started at attempt `since` was refused for its length before it
+ * How the retry loop answered a conversation that cannot continue, on that attempt's record.
+ * `started`: a new conversation starts from `handoff`; the attempt is not a failure retry and
+ * charges no failure bound. `refused`: the handoff is absent or unusable, and the loop stopped
+ * `terminal-error`.
+ * `repeated`: the conversation started at attempt `since` could not continue either before it
  * served a turn, and the loop stopped `repeated-failure`. Neither stop pauses an opted-in root: a
  * new drive would send the same conversation, or one with nothing to start from.
  */
@@ -107,7 +123,7 @@ export type ContextTransitionRecord =
       /** Transitions this loop started, the refused one included. */
       readonly transition: number
       readonly overflow: ContextOverflow
-      /** The attempt whose overflow started the conversation that was refused again. */
+      /** The attempt whose failure started the conversation that then failed too. */
       readonly since: number
     }
 
@@ -122,22 +138,39 @@ export class ContextTransitionRefusedError extends Error {
   }
 }
 
-/** The overflow `error` confirms, read from a producer code first and the harness's line second. */
+function kindOf(code: string | undefined): 'too-long' | 'not-reopened' | undefined {
+  if (code === NOT_REOPENED_CODE) return 'not-reopened'
+  return code !== undefined && CONTEXT_OVERFLOW_CODES.has(code) ? 'too-long' : undefined
+}
+
+/** Why `error` ends its conversation, read from a producer code first and the harness's line
+ *  second. */
 export function contextOverflowOf(error: unknown): ContextOverflow | undefined {
   const typed = turnFailureOf(error)
-  if (typed !== undefined && CONTEXT_OVERFLOW_CODES.has(typed.code))
-    return { code: typed.code, source: 'typed' }
+  const typedKind = kindOf(typed?.code)
+  if (typed !== undefined && typedKind !== undefined)
+    return { kind: typedKind, code: typed.code, source: 'typed' }
   for (const link of causeChain(error)) {
     if (!(link instanceof Error) || link.name !== 'HarnessTurnFailedError') continue
     const code = ownString(link, 'errorCode')
     const status = ownNumber(link, 'statusCode')
-    if (code !== undefined && CONTEXT_OVERFLOW_CODES.has(code))
-      return { code, ...(status === undefined ? {} : { status }), source: 'typed' }
-    const [, printedStatus, printedCode, reason] =
-      PRINTED_REFUSAL.exec(ownString(link, 'reported') ?? '') ?? []
+    const kind = kindOf(code)
+    if (code !== undefined && kind !== undefined)
+      return { kind, code, ...(status === undefined ? {} : { status }), source: 'typed' }
+    const reported = ownString(link, 'reported') ?? ''
+    const [unopened] = PRINTED_NOT_REOPENED.exec(reported) ?? []
+    if (unopened !== undefined)
+      return {
+        kind: 'not-reopened',
+        code: NOT_REOPENED_CODE,
+        reason: unopened,
+        source: 'printed',
+      }
+    const [, printedStatus, printedCode, reason] = PRINTED_REFUSAL.exec(reported) ?? []
     // Only a 400: the same code beside another status is not a length refusal.
     if (printedStatus === '400' && printedCode && CONTEXT_OVERFLOW_CODES.has(printedCode))
       return {
+        kind: 'too-long',
         code: printedCode,
         status: 400,
         ...(reason === undefined ? {} : { reason: reason.trim() }),
