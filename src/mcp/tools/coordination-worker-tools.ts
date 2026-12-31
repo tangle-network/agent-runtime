@@ -71,7 +71,8 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'key when the executor provably died with the process (an inline worker — the same ' +
       '`resumed: "retried"`, naming the interruption). A key with no terminal receipt whose ' +
       'execution may still exist elsewhere (sandbox, CLI bridge, router) is refused ' +
-      '(`error: "in-doubt"`) until its exact prior execution is recovered; the first spawn of a ' +
+      '(`error: "in-doubt"`) until its exact prior execution is recovered, and the refusal says ' +
+      'what to do when nobody can recover it; the first spawn of a ' +
       'recovered key returns that worker (`resumed: "recovered"`), any other spawn of a key still ' +
       'running is refused (`error: "duplicate-key"`). ' +
       'Returns `freeSlots`: how many MORE workers start at once (`null` = no slot bound), and ' +

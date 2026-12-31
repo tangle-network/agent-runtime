@@ -22,6 +22,7 @@ import {
   type ActiveBridgeRun,
   assertBridgeExecutionCapabilities,
   cancelBridgeRunToTerminal,
+  reconnectBackoff,
   requestBridgeRunCancellation,
   streamDurableBridgeRun,
 } from './bridge-transport'
@@ -429,6 +430,15 @@ async function* streamBridgeTurn(
       publishProfileMaterialization()
       const ownFailure = activeRun.endedAs === 'error' && failure === activeRun.upstreamError
       if (ownFailure || turn.external.aborted) throw failure
+      // A manager's workers must not end with it. The run has ended, so its session is free for the
+      // next turn, which reads the team's state from the coordinator. The price is one turn paid
+      // twice. A worker's answer has no other copy, so it waits for a decision.
+      if (args.stopSignal !== undefined) {
+        throw new HarnessTurnFailedError('bridge', {
+          error: `the model went silent and bridge run ${activeRun.id} had ended as ${activeRun.endedAs}, but its result could not be read`,
+          errorCode: 'timeout',
+        })
+      }
       throw pendingBridgeRun(activeRun, 'its result could not be read', failure)
     } finally {
       clearSilence()
@@ -503,7 +513,7 @@ async function settleFailedTurn(
     // this one must have ended first: only the run's own end stops this wait.
     let terminal: boolean
     try {
-      terminal = await cancelBridgeRunToTerminal(seam, activeRun, 'infinity', external)
+      terminal = await cancelSilentRun(args, activeRun, external)
     } catch (failure) {
       if (external.aborted) throw failure
       throw pendingBridgeRun(activeRun, 'its cancellation could not be confirmed', failure)
@@ -532,6 +542,24 @@ async function settleFailedTurn(
     })
   }
   throw error
+}
+
+/** Cancel a silent run and wait for its end. A lost connection is asked again, as a stream is. */
+async function cancelSilentRun(
+  args: StreamBridgeArgs,
+  run: ActiveBridgeRun,
+  external: AbortSignal,
+): Promise<boolean> {
+  for (let reconnects = 1; ; reconnects += 1) {
+    try {
+      return await cancelBridgeRunToTerminal(args.seam, run, 'infinity', external)
+    } catch (failure) {
+      // The bridge's own answer is no lost connection.
+      const answered = failure instanceof ValidationError
+      if (answered || external.aborted || reconnects > args.maxReconnects) throw failure
+      await reconnectBackoff(reconnects, external)
+    }
+  }
 }
 
 /** A run whose end is not known here. Not retryable: a driver that enters again runs it twice. */

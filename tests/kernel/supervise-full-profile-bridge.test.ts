@@ -248,11 +248,13 @@ function respondWithBridgeStream(
   withInference = false,
   afterEventId = 0,
 ): void {
-  res.writeHead(200, {
-    'content-type': 'text/event-stream',
-    'x-run-id': request.run_id,
-    'x-run-request-digest': TEST_RUN_DIGEST,
-  })
+  if (!res.headersSent) {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'x-run-id': request.run_id,
+      'x-run-request-digest': TEST_RUN_DIGEST,
+    })
+  }
   const normalized = stream
     .split('\n')
     .map((line) => {
@@ -329,51 +331,47 @@ function respondWithTerminalCancellation(
   )
 }
 
+/** Open a run's stream with one numbered frame, and leave it open. */
+function startBridgeStream(res: ServerResponse, request: BridgeRequest, delta: object): void {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'x-run-id': request.run_id,
+    'x-run-request-digest': TEST_RUN_DIGEST,
+  })
+  res.write(numberSseDataFrames(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`))
+}
+
+/** The bridge keeps the frames of an ended run for a minute. */
+function respondWithExpiredReplay(res: ServerResponse): void {
+  res.writeHead(410, { 'content-type': 'application/json' })
+  res.end(JSON.stringify({ error: { message: 'replay expired', type: 'replay_expired' } }))
+}
+
 /**
  * A bridge whose first run sends one frame, falls silent and is `status` by the time the cancel
- * arrives. The same run id with a cursor reads the rest of it, or 410 when `expired`; a new run id
- * is a second paid run, which succeeds.
+ * arrives. The same run id with a cursor reads the rest of it, unless that has `expired`; a new run
+ * id is a second paid run, which succeeds. `dropped` cancels lose their connection.
  */
-async function serveRunEndedInSilence(status: 'done' | 'unknown', expired = false) {
+function runEndedInSilence(status: 'done' | 'unknown', expired: boolean, dropped: number) {
   const chats: Array<{ runId: string; after: string | undefined }> = []
-  server = createBridgeServer(
+  let drops = dropped
+  const server = createBridgeServer(
     async (req, res) => {
       const cancelled = cancelledRunId(req.url)
-      if (cancelled !== undefined) return respondWithTerminalCancellation(res, cancelled, status)
-      if (req.method !== 'POST' || !req.url?.startsWith('/v1/chat/completions')) {
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end('{}')
-        return
+      if (cancelled !== undefined) {
+        if (drops-- > 0) return void res.socket?.destroy()
+        return respondWithTerminalCancellation(res, cancelled, status)
       }
       const body = await readJson(req)
       const after = req.headers['last-event-id'] as string | undefined
-      const first = chats.length === 0
       chats.push({ runId: body.run_id, after })
-      const headers = { 'x-run-id': body.run_id, 'x-run-request-digest': TEST_RUN_DIGEST }
-      if (first) {
-        res.writeHead(200, { 'content-type': 'text/event-stream', ...headers })
-        const delta = { choices: [{ delta: { content: 'The answer ' } }] }
-        res.write(numberSseDataFrames(`data: ${JSON.stringify(delta)}\n\n`))
-        return
-      }
-      if (after !== undefined && expired) {
-        res.writeHead(410, { 'content-type': 'application/json', ...headers })
-        res.end(JSON.stringify({ error: { message: 'replay expired', type: 'replay_expired' } }))
-        return
-      }
+      if (chats.length === 1) return startBridgeStream(res, body, { content: 'The answer ' })
+      if (after !== undefined && expired) return respondWithExpiredReplay(res)
       respondWithBridgeStream(res, body, successStream('is 42'), false, Number(after ?? 0))
     },
     { toolCallSpans: true },
   )
-  await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address() as AddressInfo
-  const bridge = {
-    backend: 'bridge' as const,
-    bridgeUrl: `http://127.0.0.1:${port}`,
-    bridgeBearer: 'test-token',
-    modelSilenceMs: 300,
-  }
-  return { bridge, chats }
+  return { server, chats }
 }
 
 async function readJson(req: AsyncIterable<Uint8Array>): Promise<BridgeRequest> {
@@ -384,7 +382,7 @@ async function readJson(req: AsyncIterable<Uint8Array>): Promise<BridgeRequest> 
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as BridgeRequest
 }
 
-async function callCoordination(url: string, name: string, args: unknown): Promise<void> {
+async function callCoordination(url: string, name: string, args: unknown): Promise<string> {
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -396,6 +394,7 @@ async function callCoordination(url: string, name: string, args: unknown): Promi
     }),
   })
   if (!response.ok) throw new Error(`coordination ${name} returned ${response.status}`)
+  return response.text()
 }
 
 function successStream(content: string): string {
@@ -1397,16 +1396,23 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
   })
 
   it.each([
-    ['settles with the result that run finished with', 'done', false],
-    ['stays pending when that result cannot be read', 'done', true],
-    ['stays pending when the bridge cannot say how the run ended', 'unknown', false],
-  ] as const)('a worker whose run ended before the cut %s', async (_then, status, expired) => {
-    const { bridge, chats } = await serveRunEndedInSilence(status, expired)
+    ['settles with the result that run finished with', 'done', false, 0],
+    ['settles with that result when the first cancel loses its connection', 'done', false, 1],
+    ['stays pending when that result cannot be read', 'done', true, 0],
+    ['stays pending when the bridge cannot say how the run ended', 'unknown', false, 0],
+  ] as const)('worker whose run ended before the cut %s', async (_, status, expired, drop) => {
+    const bridge = runEndedInSilence(status, expired, drop)
+    const { chats } = bridge
+    server = bridge.server
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
     const { signal } = new AbortController()
-    const executor = createExecutor(bridge)(
-      { profile: codexTestProfile('worker'), harness: null },
-      { signal },
-    )
+    const executor = createExecutor({
+      backend: 'bridge',
+      bridgeUrl: `http://127.0.0.1:${port}`,
+      bridgeBearer: 'test-token',
+      modelSilenceMs: 300,
+    })({ profile: codexTestProfile('worker'), harness: null }, { signal })
     const failure = await (async () => {
       const events = executor.execute('Do the work.', signal) as AsyncIterable<unknown>
       for await (const _event of events);
@@ -1416,29 +1422,153 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     )
     const runs = new Set(chats.map(({ runId }) => runId))
     expect(runs.size, 'runs paid for one finished turn').toBe(1)
-    if (status === 'done') expect(chats.map(({ after }) => after)).toEqual([undefined, '1'])
-    if (status === 'done' && !expired) {
-      expect(failure).toBeUndefined()
-      expect(JSON.stringify(executor.resultArtifact())).toContain('The answer is 42')
+    if (status === 'unknown' || expired) {
+      expect(failure).toBeInstanceOf(RetainedExecutionPendingError)
       return
     }
-    expect(failure).toBeInstanceOf(RetainedExecutionPendingError)
+    expect(failure, 'why the finished run was not read').toBeUndefined()
+    expect(chats.map(({ after }) => after)).toEqual([undefined, '1'])
+    expect(JSON.stringify(executor.resultArtifact())).toContain('The answer is 42')
   })
 
-  it('a manager is not driven again while its finished run cannot be read', async () => {
-    const { bridge, chats } = await serveRunEndedInSilence('done', true)
+  it('drives a manager again after an unread run, and its worker goes on', async () => {
+    const managerRuns: string[] = []
+    const prompts: string[] = []
+    const cancels: string[] = []
+    const events: SpawnEvent[] = []
     const attempts: DriverAttemptRecord[] = []
-    const result = await supervise(codexTestProfile('bridge-root', 'Lead.'), 'Choose.', {
-      backend: bridge,
-      budget: { maxIterations: 4, maxTokens: 10_000 },
-      driverRetry: { initialBackoffMs: 1 },
-      onDriverAttempt: (attempt) => void attempts.push(attempt),
+    let workerRuns = 0
+    let finishWorker!: () => void
+    const workerMayFinish = new Promise<void>((resolve) => {
+      finishWorker = resolve
     })
-    const runs = new Set(chats.map(({ runId }) => runId))
-    expect(runs.size, 'runs paid for one finished turn').toBe(1)
-    expect(attempts.map((attempt) => attempt.stop)).toEqual(['terminal-error'])
-    expect(attempts[0]?.pendingCause).toBe('unobservable')
-    expect(result.kind === 'no-winner' ? result.reason : 'winner').toBe('driver-failed')
+    server = createBridgeServer(
+      async (req, res) => {
+        const cancelled = cancelledRunId(req.url)
+        if (cancelled !== undefined) {
+          cancels.push(cancelled)
+          return respondWithTerminalCancellation(res, cancelled, 'done')
+        }
+        if (req.method !== 'POST' || !req.url?.startsWith('/v1/chat/completions')) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end('{}')
+          return
+        }
+        const body = await readJson(req)
+        if (body.agent_profile.name === 'worker') {
+          workerRuns += 1
+          // An open tool call holds the worker's own silence clock.
+          const call = { index: 0, id: 'build', type: 'function' }
+          startBridgeStream(res, body, {
+            tool_calls: [{ ...call, function: { name: 'Bash', arguments: '{}' } }],
+          })
+          await workerMayFinish
+          respondWithBridgeStream(res, body, successStream('RESULT=42'), false, 1)
+          return
+        }
+        if (managerRuns.includes(body.run_id)) return respondWithExpiredReplay(res)
+        managerRuns.push(body.run_id)
+        prompts.push(body.messages.at(-1)?.content ?? '')
+        if (managerRuns.length === 1) {
+          const coordination = body.runtime_attachments?.mcp['agent-runtime-coordination']
+          await callCoordination(String(coordination?.url), 'spawn_worker', {
+            profile: codexTestProfile('worker', 'Measure.'),
+            task: 'Return RESULT=42.',
+          })
+          startBridgeStream(res, body, { content: 'I started a worker.' })
+          return
+        }
+        finishWorker()
+        respondWithBridgeStream(res, body, successStream('managed'))
+      },
+      { toolCallSpans: true },
+    )
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    await supervise(codexTestProfile('root', 'Lead.', ['spawn_worker']), 'Delegate.', {
+      backend: {
+        backend: 'bridge',
+        bridgeUrl: `http://127.0.0.1:${port}`,
+        bridgeBearer: 'test-token',
+        modelSilenceMs: 1_000,
+      },
+      budget: { maxIterations: 20, maxTokens: 200_000 },
+      perWorker: { maxIterations: 4, maxTokens: 20_000 },
+      continuation: testContinuation({ deadline: 1 }),
+      driverRetry: { initialBackoffMs: 1 },
+      journal: recordingJournal(events),
+      onDriverAttempt: (attempt) => void attempts.push(attempt),
+      runId: 'unread-manager-turn',
+    })
+    expect(managerRuns.length, 'manager turns').toBeGreaterThan(1)
+    expect(attempts[0]).toMatchObject({ classification: 'transient' })
+    expect(attempts[0]?.stop).toBeUndefined()
+    // The team is untouched: one worker, one paid run, never cancelled, and its result is in.
+    expect(cancels).toEqual([managerRuns[0]])
+    expect(workerRuns).toBe(1)
+    expect(events.filter((event) => event.kind === 'settled')).toMatchObject([{ status: 'done' }])
+    // The turn that is paid again starts from the coordinator's state and does not start it over.
+    expect(prompts[1]).toContain('Do not spawn a replacement for a worker that is running')
+  })
+
+  it('tells a manager to use a new key when a Bridge worker ended in doubt', async () => {
+    const workerRuns: string[] = []
+    const answers: string[] = []
+    let managerTurns = 0
+    server = createBridgeServer(
+      async (req, res) => {
+        const cancelled = cancelledRunId(req.url)
+        if (cancelled !== undefined) {
+          return respondWithTerminalCancellation(res, cancelled, 'unknown')
+        }
+        if (req.method !== 'POST' || !req.url?.startsWith('/v1/chat/completions')) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end('{}')
+          return
+        }
+        const body = await readJson(req)
+        if (body.agent_profile.name === 'worker') {
+          workerRuns.push(body.run_id)
+          if (workerRuns.length === 1) startBridgeStream(res, body, { content: 'I think about' })
+          else respondWithBridgeStream(res, body, successStream('RESULT=42'))
+          return
+        }
+        managerTurns += 1
+        const coordination = body.runtime_attachments?.mcp['agent-runtime-coordination']
+        const spawn = (key: string) =>
+          callCoordination(String(coordination?.url), 'spawn_worker', {
+            profile: codexTestProfile('worker', 'Measure.'),
+            task: 'Return RESULT=42.',
+            key,
+          })
+        if (managerTurns === 1) await spawn('measure')
+        if (managerTurns === 2) answers.push(await spawn('measure'), await spawn('measure-again'))
+        respondWithBridgeStream(res, body, successStream('managed'))
+      },
+      { toolCallSpans: true },
+    )
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    await supervise(codexTestProfile('root', 'Lead.', ['spawn_worker']), 'Delegate.', {
+      backend: {
+        backend: 'bridge',
+        bridgeUrl: `http://127.0.0.1:${port}`,
+        bridgeBearer: 'test-token',
+        modelSilenceMs: 1_000,
+      },
+      budget: { maxIterations: 20, maxTokens: 200_000 },
+      perWorker: { maxIterations: 4, maxTokens: 20_000 },
+      continuation: testContinuation({ deadline: 1 }),
+      driverRetry: { enabled: false },
+      runId: 'bridge-worker-in-doubt',
+    })
+    expect(answers[0]).toContain('in-doubt')
+    expect(answers[0]).toContain('spawn it under a new key')
+    expect(answers[0]).not.toContain('recover that exact execution')
+    // The advice works: the second key pays for a second run, and the first never ran again.
+    expect(answers[1]).toContain('workerId')
+    expect(new Set(workerRuns).size).toBe(2)
+    expect(workerRuns).toHaveLength(2)
   })
 
   it('keeps a turn whose tool call stays open longer than modelSilenceMs', async () => {

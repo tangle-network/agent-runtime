@@ -100,7 +100,13 @@ export interface Scope<Out> {
     opts: SpawnOpts,
   ):
     | { ok: true; handle: Handle<C>; prior?: SpawnPrior<C> }
-    | { ok: false; reason: SpawnRejection; shortfalls?: readonly ReservationShortfall[] }
+    | {
+        ok: false
+        reason: SpawnRejection
+        shortfalls?: readonly ReservationShortfall[]
+        /** The child whose unresolved execution holds the key, on an `in-doubt` refusal. */
+        priorId?: NodeId
+      }
   /** ray.wait n=1 over this scope's in-memory live set; resolves as each child settles;
    *  `null` when the live set is empty. */
   next(): Promise<Settled<Out> | null>

@@ -84,7 +84,12 @@ interface ScopeSpawnerDeps {
 
 type SpawnResult<C> =
   | { ok: true; handle: Handle<C>; prior?: SpawnPrior<C> }
-  | { ok: false; reason: SpawnRejection; shortfalls?: readonly ReservationShortfall[] }
+  | {
+      ok: false
+      reason: SpawnRejection
+      shortfalls?: readonly ReservationShortfall[]
+      priorId?: NodeId
+    }
 
 /** The agent a spawn runs, prepared far enough to compare its identity with the journal. */
 interface PreparedAgent<C> {
@@ -198,7 +203,7 @@ class ScopeSpawner<Out> {
     const existing = this.keys.get(opts.key)
     if (existing?.state === 'in-doubt' && recovery?.spawned.id !== existing.id) {
       // No terminal receipt does not prove the remote execution stopped: no replacement beside it.
-      return { ok: false, reason: 'in-doubt' }
+      return { ok: false, reason: 'in-doubt', priorId: existing.id }
     }
     if (existing === undefined) return {}
     const prepared = prepareOnce(request)
