@@ -20,8 +20,8 @@ import {
   spawnProfileArgWithTable,
 } from './coordination-profile-schema'
 import type { createSpawnAdmission } from './coordination-spawn-admission'
-import { idArg } from './coordination-worker-argument'
 import type { WorkerActions } from './coordination-worker-actions'
+import { idArg } from './coordination-worker-argument'
 import type { createWorkerObservation } from './coordination-worker-observation'
 import { admissionWaitReport, environmentWaitReport } from './coordination-worker-observation'
 import {

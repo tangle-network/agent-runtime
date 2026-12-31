@@ -47,7 +47,7 @@ import {
   provesNothingCreated,
   provisioningRefused,
 } from './retained-executor'
-import type { ExecutorContext, NodeId, Scope, SpawnEvent } from './types'
+import type { ExecutorContext, HeldEnvironment, NodeId, Scope, SpawnEvent } from './types'
 import { cappedDoublingMs, placementRefusal, refusedForRoom } from './upstream-unavailable'
 
 /** A bound on open worker environments, with a queue for the workers past it. */
@@ -342,13 +342,21 @@ const providerOutOfReach = (error: unknown): boolean =>
   placementRefusal(error) !== undefined ||
   classifyRetainedPendingCause(error, 'execution') === 'transport'
 
+/** @internal What names one environment. An id is unique only at the provider that gave it. */
+export type EnvironmentRef = Pick<HeldEnvironment, 'provider' | 'environmentId'>
+
+/** @internal Whether both name the same environment. */
+export const sameEnvironment = (one: Partial<EnvironmentRef>, other: EnvironmentRef): boolean =>
+  one.environmentId === other.environmentId && one.provider === other.provider
+
 /** One environment of a node, by the idempotency key it is created under. */
 interface Entry {
   /** `empty`: the place is held and nothing exists under the key. `asked`: a create was sent and its
    *  outcome is not known. `open`: the provider named the environment. */
   state: 'empty' | 'asked' | 'open'
   environmentId?: string
-  providerName?: string
+  /** The provider's name, known whenever the id is. */
+  provider?: string
   /** The create as it was sent, to ask again for the environment a lost answer would have named. */
   create?: {
     readonly provider: AgentEnvironmentProvider
@@ -448,16 +456,17 @@ export class EnvironmentPlace {
         const key = input.idempotencyKey ?? `unkeyed:${unkeyed++}`
         await this.enter(key, input.signal ?? new AbortController().signal)
         const entry = this.entries.get(key)!
-        return this.environment(await sendCreate(entry, provider, input))
+        return this.environment(await sendCreate(entry, provider, input), provider.name)
       },
       ...(provider.get === undefined
         ? {}
         : {
             get: async (...args: Parameters<NonNullable<AgentEnvironmentProvider['get']>>) => {
               const environment = await provider.get!(...args)
-              if (environment === null) this.missing(provider.name, args[0])
-              else this.found(environment.id, provider.name)
-              return environment && this.environment(environment)
+              const at = { provider: provider.name, environmentId: environment?.id ?? args[0] }
+              if (environment === null) this.missing(at)
+              else this.found(at)
+              return environment && this.environment(environment, provider.name)
             },
           }),
     })
@@ -466,37 +475,37 @@ export class EnvironmentPlace {
     return wrapped
   }
 
-  private environment(environment: AgentEnvironment): AgentEnvironment {
+  private environment(environment: AgentEnvironment, provider: string): AgentEnvironment {
     if (environment.destroy === undefined) return environment
     return replacing(environment, {
       destroy: async (...args: Parameters<NonNullable<AgentEnvironment['destroy']>>) => {
         const answer: unknown = await environment.destroy!(...args)
         // Whoever asked judges the answer. Only one that leaves no agent in doubt frees the place.
         if (unprovenClose(answer) === undefined && (answer || !unprovenCloseOf(environment)))
-          this.gone(environment.id)
+          this.gone({ provider, environmentId: environment.id })
         return answer as Awaited<ReturnType<NonNullable<AgentEnvironment['destroy']>>>
       },
     })
   }
 
   /** A lookup found no such environment, which proves it gone unless its agent was left in doubt. */
-  private missing(provider: string, id: string): void {
-    if (unprovenCloseOf({ provider, id }) === undefined) this.gone(id)
+  private missing(at: EnvironmentRef): void {
+    if (unprovenCloseOf({ provider: at.provider, id: at.environmentId }) === undefined)
+      this.gone(at)
   }
 
   /** The provider confirmed that it no longer holds this environment. */
-  private gone(environmentId: string): void {
-    for (const [key, entry] of this.entries)
-      if (entry.environmentId === environmentId) this.free(key)
+  private gone(at: EnvironmentRef): void {
+    for (const [key, entry] of this.entries) if (sameEnvironment(entry, at)) this.free(key)
   }
 
   /** A lookup answered with an environment this process did not create, such as a recovered one. */
-  private found(environmentId: string, providerName: string): void {
+  private found(at: EnvironmentRef): void {
     const entries = [...this.entries.values()]
-    if (entries.some((entry) => entry.environmentId === environmentId)) return
+    if (entries.some((entry) => sameEnvironment(entry, at))) return
     const empty = entries.find((entry) => entry.state === 'empty')
     if (empty === undefined) return
-    Object.assign(empty, { state: 'open', environmentId, providerName })
+    Object.assign(empty, { state: 'open', ...at })
   }
 
   private free(key: string): void {
@@ -516,7 +525,7 @@ export class EnvironmentPlace {
       this.entries.set(key, {
         ...counted,
         state: id === undefined ? 'asked' : 'open',
-        providerName: provider,
+        provider,
         adoptedAt: Date.now(),
         ...(id === undefined ? {} : { environmentId: id }),
       })
@@ -652,19 +661,23 @@ export class EnvironmentPlace {
    */
   async releaseUnnamed(
     kept?: string,
-    named: (environmentId: string) => boolean = () => true,
+    named: (at: EnvironmentRef) => boolean = () => true,
     ask = true,
   ): Promise<EnvironmentRelease> {
     for (const entry of [...this.entries.values()]) {
       const signal = AbortSignal.timeout(LOOKUP_MS)
-      const provider = entry.create?.provider ?? this.run.providers.get(entry.providerName ?? '')
+      const provider = entry.create?.provider ?? this.run.providers.get(entry.provider ?? '')
       if (entry.environmentId !== undefined) {
         const environment = await provider?.get?.(entry.environmentId, { signal })
         if (environment === null) {
           const name = { provider: provider!.name, id: entry.environmentId }
-          this.missing(name.provider, name.id)
+          this.missing({ provider: name.provider, environmentId: name.id })
           if (unprovenCloseIsFinal(name)) return { kept: unprovenCloseOf(name)! }
-        } else if (environment !== undefined && entry.create && !named(entry.environmentId))
+        } else if (
+          environment !== undefined &&
+          entry.create &&
+          !named({ provider: entry.create.provider.name, environmentId: entry.environmentId })
+        )
           await this.destroyExact(environment, entry.create.provider)
         continue
       }
@@ -689,12 +702,12 @@ export class EnvironmentPlace {
   /** Release what a prior process left under a node that no process will run again. */
   async releaseLeft(
     evidence: (environmentId: string) => Promise<string | undefined>,
-    released: (receipt: { provider: string; environmentId: string }) => Promise<void>,
+    released: (receipt: EnvironmentRef) => Promise<void>,
   ): Promise<EnvironmentRelease> {
     for (const [key, entry] of [...this.entries]) {
-      const provider = this.run.providers.get(entry.providerName ?? '')
+      const provider = this.run.providers.get(entry.provider ?? '')
       if (provider?.get === undefined)
-        return { kept: `provider ${entry.providerName ?? 'unknown'} cannot be asked for it` }
+        return { kept: `provider ${entry.provider ?? 'unknown'} cannot be asked for it` }
       const signal = AbortSignal.timeout(LOOKUP_MS)
       if (entry.environmentId === undefined) {
         if (provider.list === undefined)
@@ -743,7 +756,7 @@ export class EnvironmentPlace {
       if (unprovenCloseOf(environment) !== undefined) throw error
       if ((await provider.get?.(environment.id, { signal })) !== null) throw error
     }
-    this.gone(environment.id)
+    this.gone({ provider: provider.name, environmentId: environment.id })
   }
 }
 
@@ -763,7 +776,7 @@ async function sendCreate(
     Object.assign(entry, {
       state: 'open',
       environmentId: environment.id,
-      providerName: provider.name,
+      provider: provider.name,
     })
     return environment
   } catch (error) {
@@ -878,15 +891,21 @@ function note(
     environments: new Map<string, OpenEnvironment>(),
   }
   if (event.kind === 'teardown-confirmed') node.environments.clear()
-  if (event.kind === 'environment-teardown' && event.destroyed) take(nodes, event.environmentId)
+  if (event.kind === 'environment-teardown' && event.destroyed) take(nodes, event)
   if (event.kind === 'spawned' && event.continues !== undefined && !ended) {
     // It continues in the environment of a worker that ended, so that one is still in use, also
     // before the first admission says so. One that ended first leaves it to that worker, whose
     // workspace receipt then decides.
-    const held = take(nodes, event.continues.environmentId)
+    const { ofWorker, environmentId } = event.continues
+    const earlier = nodes.get(ofWorker)
+    // The record names no provider. The worker it names holds the environment, and that one does.
+    const held = [...(earlier?.environments.values() ?? [])].find(
+      (open) => open.environmentId === environmentId,
+    )
     if (held === undefined) return
+    take(nodes, { provider: held.provider, environmentId })
     node.environments.set(held.key, held)
-    node.continues = nodes.get(event.continues.ofWorker)
+    node.continues = earlier
     nodes.set(event.id, node)
   }
   if (event.kind !== 'execution-admitted') return
@@ -901,7 +920,7 @@ function note(
         ? { environmentId: admission.environmentId, provider: admission.provider }
         : { provider: admission.provider }
   // A keyed continuation runs in the environment of the node before it.
-  if ('environmentId' in at) take(nodes, at.environmentId, node)
+  if (at.environmentId !== undefined) take(nodes, at, node)
   const known = node.environments.get(admission.idempotencyKey)
   node.environments.set(admission.idempotencyKey, {
     ...known,
@@ -912,21 +931,12 @@ function note(
 }
 
 /** Take one environment from every node but `keep`. */
-function take(
-  nodes: ReadonlyMap<NodeId, LeftOpen>,
-  environmentId: string,
-  keep?: LeftOpen,
-): OpenEnvironment | undefined {
-  let taken: OpenEnvironment | undefined
+function take(nodes: ReadonlyMap<NodeId, LeftOpen>, at: EnvironmentRef, keep?: LeftOpen): void {
   for (const node of nodes.values()) {
     if (node === keep) continue
-    for (const [key, open] of node.environments) {
-      if (open.environmentId !== environmentId) continue
-      node.environments.delete(key)
-      taken = open
-    }
+    for (const [key, open] of node.environments)
+      if (sameEnvironment(open, at)) node.environments.delete(key)
   }
-  return taken
 }
 
 /** @internal One run's nodes and their places. */

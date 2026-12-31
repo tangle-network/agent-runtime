@@ -63,8 +63,10 @@ interface DurableProviderState {
 }
 
 /** Test-only provider whose complete control state is reconstructed from one JSON file. */
-export function durableRetainedProvider(stateFile: string): AgentEnvironmentProvider {
-  const providerName = 'durable-test'
+export function durableRetainedProvider(
+  stateFile: string,
+  providerName = 'durable-test',
+): AgentEnvironmentProvider {
   return {
     name: providerName,
     capabilities: retainedCapabilities,
