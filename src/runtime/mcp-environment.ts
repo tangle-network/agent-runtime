@@ -18,6 +18,7 @@
  * header), `score` (the deployable check), and optional `close`/`selectTools`.
  */
 
+import { fetchMcp, McpConnectFault } from './http-mcp-client'
 import type { Environment } from './run-benchmark'
 import type { AgenticTask, AgenticTool, ArtifactHandle, SurfaceScore } from './strategy'
 
@@ -51,7 +52,7 @@ async function rpc(
   let lastErr: unknown
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
-      const r = await fetch(endpoint.url, {
+      const r = await fetchMcp(fetch, endpoint.url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(endpoint.headers ?? {}) },
         body: JSON.stringify(body),
@@ -68,6 +69,7 @@ async function rpc(
         return { status: r.status, json: text }
       }
     } catch (err) {
+      if (err instanceof McpConnectFault) throw err
       lastErr = err
       await new Promise((res) => setTimeout(res, 1000 * (attempt + 1)))
     }
