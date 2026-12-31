@@ -9,9 +9,11 @@
  * runs. Where a computer cannot sleep, the worker waits only as long as its manager would, and for
  * an hour at most.
  *
- * While the computer is `unsure` (`KeptComputer`), the stop is asked for again, and no turn is sent
- * before a wake is confirmed. The journal says `unsure` before a stop or a start is asked for, and
- * `stopped` once it is confirmed, so a restart lends no place of a computer that may still run.
+ * A stop or a start without a clear answer leaves the computer `unsure`: it may run and be billed.
+ * It then keeps its place and its slot, the stop is asked for again, and no turn is sent before a
+ * wake is confirmed. A start that is refused for money or for room is clear: it still sleeps. The
+ * journal says `stopped` only from a confirmed stop to the next start, so a restart lends no place
+ * of a computer that may still run.
  */
 
 import { environmentMissing } from '../retained-interactive-lifecycle'
@@ -77,7 +79,7 @@ export class MoneyWait {
     return (await this.wait(turn, retention, money, state.kept)) === undefined
   }
 
-  /** Go on with a wait that a restart cut while the computer slept, or may have slept. */
+  /** Go on with a wait that a restart cut before its next turn was admitted. */
   async afterRestart(
     retention: RetainedExecutorContext,
     { since, keptEnvironment }: RetainedMoneyWait,
@@ -139,7 +141,7 @@ export class MoneyWait {
     }
   }
 
-  /** Tell the owner what the wait does now, and journal it with what is known of the computer. */
+  /** Tell the owner what the wait does now, and journal it with a computer that is stopped. */
   private async report(
     retention: RetainedExecutorContext,
     row: Omit<RetainedExecutorPause, 'note' | 'keptEnvironment'>,
@@ -148,8 +150,8 @@ export class MoneyWait {
   ): Promise<void> {
     const { state } = this.scope
     state.waitingNote = note
-    const known = state.computer === 'stopped' ? 'stopped' : 'unsure'
-    const kept = computer && { keptEnvironment: { ...computer.at, state: known } as const }
+    const asleep = computer !== undefined && state.computer === 'stopped'
+    const kept = asleep && { keptEnvironment: { ...computer.at, state: 'stopped' as const } }
     await this.keptOnStop(async () => retention.onPause?.({ ...row, note, ...kept }))
   }
 
@@ -180,12 +182,7 @@ export class MoneyWait {
           (Number.isFinite(until) ? `; without money it ends by ${iso(until)}.` : '.')
         const line = (what: string): string => `${waitLine(moneySince, what)}. ${next}`
         const report: Report = (what, ms) =>
-          this.report(
-            retention,
-            { ...last, pauseMs: ms, moneySince },
-            line(what),
-            sleeps ? computer : undefined,
-          )
+          this.report(retention, { ...last, pauseMs: ms, moneySince }, line(what), computer)
         if (!sleeps)
           await report(
             computer === undefined ? CANNOT_SLEEP : 'Its computer runs on for a short wait',

@@ -3,8 +3,8 @@
  *
  * A stop or a start without a clear answer leaves it `unsure`: it may run and be billed, so it
  * keeps its environment place and its worker slot. Only a confirmed stop lends them, and only after
- * `confirmed`, in which the owner journals it. A refusal for money or for room is clear: the
- * computer was not started.
+ * `confirmed`, in which the owner journals it. A start that is refused for money or for room is
+ * clear: it still sleeps.
  */
 
 import type {
@@ -92,7 +92,14 @@ export class KeptComputer {
       { provider: at.provider, environmentId: at.environmentId },
       {
         sleep: async (signal) => {
-          const environment = known ?? (await lookup(signal))
+          let environment = known
+          try {
+            environment ??= await lookup(signal)
+          } catch (error) {
+            // Its provider would have to start it to answer, and refused: it is stopped.
+            if (refusedToStart(error)) return
+            throw error
+          }
           if (environment?.sleep === undefined) throw new Error('its provider cannot stop it')
           await environment.sleep({ signal })
         },
@@ -122,10 +129,9 @@ export class KeptComputer {
     this.state = 'unsure'
     try {
       await within(SWITCH_MS, signal, this.switches.sleep)
-    } catch (error) {
+    } catch {
       signal.throwIfAborted()
-      // Its provider would have to start it to answer, and refused: it is stopped.
-      if (!refusedToStart(error)) return false
+      return false
     }
     this.state = 'stopped'
     await confirmed?.()

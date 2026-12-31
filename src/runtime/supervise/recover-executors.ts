@@ -12,7 +12,10 @@ import { materializeTreeView } from '../../durable/spawn-journal/tree-view'
 import { RuntimeRunStateError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { reportedFailureCause } from '../failure-cause'
-import type { RetainedRunAdmission } from '../retained-run-types'
+import type {
+  RetainedRunAdmission,
+  RetainedRunEnvironmentAdmission,
+} from '../retained-run-types'
 import { addSpend, chargedTokens, zeroSpend } from '../util'
 import { workerCancelSources } from './abortable'
 import {
@@ -254,6 +257,10 @@ async function prepareInterruptedExecutors(
             : [],
         )
         .at(-1)
+      if (refusedRun === undefined)
+        throw new RuntimeRunStateError(
+          `cannot recover '${node.id}': its refused turn names no dispatched run`,
+        )
       latestInput = await continuationInput(opts, recorded, latestInput, now)
       inputs.push(latestInput)
       owned.push(latestInput)
@@ -565,7 +572,7 @@ async function leafContinuation(
   }
   await assertRecordedResult(node, priorResult, owned, opts)
   // A pause before that result is one that this invocation's own turn ended.
-  const moneyWait = moneyWaitOf(owned.slice(owned.indexOf(priorResult)))
+  const moneyWait = moneyWaitOf(owned.slice(owned.indexOf(priorResult)), priorSession)
   const task = await opts.blobs.get(latestInput.taskRef)
   if (task === undefined || contentAddress(task) !== latestInput.taskRef) {
     throw new RuntimeRunStateError(`continuation task for '${node.id}' is missing or corrupt`)
@@ -582,14 +589,28 @@ async function leafContinuation(
   }
 }
 
-/** A leaf's wait for its payer's money, by the last pause among its `events`. */
-function moneyWaitOf(events: ReadonlyArray<SpawnEvent>): RetainedMoneyWait | undefined {
+/** A leaf's wait for its payer's money, by the last pause among its `events`, in the environment of
+ *  `session`. */
+function moneyWaitOf(
+  events: ReadonlyArray<SpawnEvent>,
+  session?: RetainedRunEnvironmentAdmission,
+): RetainedMoneyWait | undefined {
   const pause = events.filter((event) => event.kind === 'paused').at(-1)
   if (pause?.kind !== 'paused' || pause.moneySince === undefined) return undefined
-  const { moneySince: since, keptEnvironment } = pause
-  // A turn is admitted only once its computer runs again.
+  // Only a computer that runs again gets a turn.
   const runs = events.slice(events.indexOf(pause)).some(({ kind }) => kind === 'execution-admitted')
-  return { since, ...(keptEnvironment && !runs && { keptEnvironment }) }
+  const stopped = pause.keptEnvironment?.state === 'stopped'
+  return {
+    since: pause.moneySince,
+    ...(session !== undefined &&
+      !runs && {
+        keptEnvironment: {
+          provider: session.provider,
+          environmentId: session.environmentId,
+          stopped,
+        },
+      }),
+  }
 }
 
 /** The next input of a leaf whose process stopped while it waited for money, not journaled yet. */
@@ -640,7 +661,8 @@ function heldContinuation(
       `cannot recover '${node.id}': '${continues.ofWorker}' has no admission for the environment it continues`,
     )
   }
-  const moneyWait = moneyWaitOf(events.filter((event) => event.id === node.id))
+  const own = events.filter((event) => event.id === node.id)
+  const moneyWait = moneyWaitOf(own, priorSession)
   // Its computer can sleep until its first turn is sent.
   const unsent = !admissions.some((admission) => admission.phase === 'dispatched')
   return {
