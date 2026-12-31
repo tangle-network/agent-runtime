@@ -4,11 +4,13 @@ import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { defineAgentProfilePublicConfig } from '@tangle-network/agent-interface'
 import { describe, expect, it } from 'vitest'
 import { FileObserverJournal } from '../../src/durable/observer-journal'
 import { projectPursuit } from '../../src/durable/observer-projection'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
-import { createSupervisor } from '../../src/runtime'
+import { createExecutor, createSupervisor, resolveSandboxClient } from '../../src/runtime'
 import { driverChild } from '../../src/runtime/supervise/driver-executor'
 import { finalizeBestDelivered } from '../../src/runtime/supervise/finalizer'
 import { RetainedExecutionPendingError } from '../../src/runtime/supervise/retained-executor'
@@ -675,4 +677,87 @@ describe('pursuit projection usage and totals', () => {
       }
     },
   )
+
+  it('counts what the Router billed a same-host worker, and closes the limit at a turn it did not bill', async () => {
+    const runDir = await mkdtemp(join(tmpdir(), 'pursuit-local-bill-'))
+    const profile = testAgentProfile('local-worker', {
+      mcp: {
+        greeter: {
+          transport: 'stdio',
+          command: 'node',
+          args: [
+            defineAgentProfilePublicConfig(
+              fileURLToPath(new URL('../fixtures/stdio-mcp-server.cjs', import.meta.url)),
+            ),
+          ],
+        },
+      },
+    })
+    // Each worker takes two turns: a tool call for $0.25, then its answer for $0.50. The Router
+    // leaves the cost out of the sixth reply, the third worker's answer.
+    const greet = { name: 'greeter__hello', arguments: '{}' }
+    let replies = 0
+    const server = createServer((_request, response) => {
+      replies += 1
+      const asks = replies % 2 === 1
+      const message = asks
+        ? {
+            content: null,
+            tool_calls: [{ id: `call-${replies}`, type: 'function', function: greet }],
+          }
+        : { content: 'done' }
+      const cost = replies === 6 ? {} : { cost: asks ? 0.25 : 0.5 }
+      const usage = { prompt_tokens: 10, completion_tokens: 2, ...cost }
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ model: 'offline-test-model', choices: [{ message }], usage }))
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const sandboxClient = resolveSandboxClient({
+      backend: 'local',
+      local: {
+        router: { baseUrl, key: 'unused' },
+        profile,
+        profileSecurityPolicy: { allowLocalMcp: true, allowHooks: false, allowedMcpHosts: [] },
+      },
+    })
+    const executorFactory = createExecutor({ backend: 'sandbox', sandboxClient })
+    const executorSpec: AgentSpec = { profile, harness: 'opencode', executorFactory }
+    const worker = { name: 'local', act: async () => 'local', executorSpec }
+    const known: unknown[] = []
+    let stop: string | undefined
+    try {
+      const result = await createSupervisor<unknown, unknown>().run(
+        {
+          name: 'root',
+          async act(_task, scope) {
+            for (const label of ['first', 'second', 'third', 'late']) {
+              const hired = scope.spawn(worker, 'greet', { label, budget: { maxIterations: 1 } })
+              if (!hired.ok) known.push(hired.reason)
+              else known.push((await scope.next())?.spent.usdKnown !== false)
+            }
+            stop = scope.budget.usdStop
+            return 'root'
+          },
+        },
+        null,
+        {
+          ...createFileRunContext(runDir),
+          resume: false,
+          runId: 'local-bill',
+          budget: { maxIterations: 100, maxUsd: 10 },
+        },
+      )
+      expect(known).toEqual([true, true, false, 'budget-exhausted'])
+      expect(stop).toBe(
+        "the run's dollar limit of $10 is closed: work under it has no known dollar cost",
+      )
+      expect(result.spentTotal).toMatchObject({ usd: 1.5, usdKnown: false })
+    } finally {
+      server.close()
+      server.closeAllConnections()
+      await rm(runDir, { recursive: true, force: true })
+    }
+  })
 })

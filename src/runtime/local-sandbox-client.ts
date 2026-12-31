@@ -13,8 +13,9 @@
  * local MCP process applies only when its full canonical bytes match the fixed
  * constructor profile; a different generated profile is refused.
  *
- * Event protocol matches `inlineSandboxClient`: known token usage is emitted as one `llm_call`;
- * Router catalog cost remains a separately-labelled estimate, never billed spend.
+ * Event protocol matches `inlineSandboxClient`: known token usage is emitted as one `llm_call`.
+ * The cost is known only when the Router billed every turn of the prompt; a catalog price stays
+ * a separately labelled estimate.
  */
 
 import {
@@ -127,8 +128,13 @@ export function localSandboxClient(opts: LocalSandboxClientOptions): SandboxClie
           assertBoxlessPromptOptions(popts, 'localSandboxClient')
           let estimatedCostUsd = 0
           let sawEstimatedCost = false
+          let billedCostUsd = 0
+          let everyTurnBilled = true
           const chat: ToolLoopChat = async (messages, tools) => {
             const r = await brain(messages, tools)
+            if (r.costProvenance === 'billing-receipt' && r.costUsd !== undefined)
+              billedCostUsd += r.costUsd
+            else everyTurnBilled = false
             if (r.costProvenance === 'catalog-estimate' && r.costUsd !== undefined) {
               estimatedCostUsd += r.costUsd
               sawEstimatedCost = true
@@ -148,8 +154,12 @@ export function localSandboxClient(opts: LocalSandboxClientOptions): SandboxClie
             maxTurns: settings.maxTurns ?? 0,
             hooks: { stopBefore: () => popts?.signal?.aborted === true },
           })
-          // RouterClient prices locally. Emit measured tokens only when every turn reported them;
-          // never project the catalog estimate into SandboxEvent.costUsd.
+          // Emit measured tokens only when every turn reported them, and a bill only when the
+          // Router charged every turn. The catalog estimate never becomes SandboxEvent.costUsd.
+          const cost =
+            r.turns > 0 && everyTurnBilled
+              ? { costUsd: billedCostUsd, costKnown: true, costProvenance: 'billing-receipt' }
+              : { costKnown: false, ...(sawEstimatedCost ? { estimatedCostUsd } : {}) }
           if (r.turns > 0) {
             yield {
               type: 'llm_call',
@@ -162,8 +172,7 @@ export function localSandboxClient(opts: LocalSandboxClientOptions): SandboxClie
                 ...(r.tokensKnown === false
                   ? { tokensKnown: false }
                   : { tokensIn: r.usage.input, tokensOut: r.usage.output }),
-                costKnown: false,
-                ...(sawEstimatedCost ? { estimatedCostUsd } : {}),
+                ...cost,
               },
             } as unknown as SandboxEvent
           }
@@ -174,8 +183,7 @@ export function localSandboxClient(opts: LocalSandboxClientOptions): SandboxClie
               ...(r.tokensKnown === false
                 ? { tokensKnown: false }
                 : { tokenUsage: { inputTokens: r.usage.input, outputTokens: r.usage.output } }),
-              costKnown: false,
-              ...(sawEstimatedCost ? { estimatedCostUsd } : {}),
+              ...cost,
             },
           } as unknown as SandboxEvent
         },

@@ -34,6 +34,8 @@ A turn that ends before its harness reports a final count no longer reads as mea
 
 A worker whose sandbox is refused because no host has room now says so after one create, with the reason, instead of ending as a timeout after three. Its lead can use agents in its own sandbox. One create may take three minutes, and an unanswered create is asked for once more with the same key, not twice.
 
+A worker on the same-host client (`resolveSandboxClient` with `backend: 'local'`) now counts what the Router billed it, when the Router reports a charge for every turn. Before, its cost always read as unknown, and in a run with a dollar limit the first such worker stopped every later one. When one turn carries no charge, the cost stays unknown.
+
 ## 17.0.2
 
 Runtime installs beside `@tangle-network/agent-eval` 4 as well as 2 and 3. Nothing Runtime uses changed in 4.0.0. `@tangle-network/agent-bench` stays on 3, because its stored results were measured there.
