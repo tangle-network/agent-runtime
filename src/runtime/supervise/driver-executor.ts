@@ -455,9 +455,14 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
       if (cleanupFailure !== undefined) throw cleanupFailure
       const unconfirmed = unconfirmedDescendants().filter(cleanupFailed)
       if (unconfirmed.length === 0) return { destroyed: true }
-      const reasons = unconfirmed.map(({ id, detail, stopUnproven }) =>
-        stopUnproven === true ? `${id} (${detail})` : id,
-      )
+      // A child manager's reason already names what is below it, and each has a row of its own.
+      const { nodeId } = seam
+      const reasons = unconfirmed
+        .filter(
+          ({ id }) =>
+            !unconfirmed.some((above) => above.id !== nodeId && id.startsWith(`${above.id}:`)),
+        )
+        .map(({ id, detail, stopUnproven }) => (stopUnproven === true ? `${id} (${detail})` : id))
       return {
         destroyed: false,
         detail: `Nested executor cleanup is unconfirmed: ${reasons.join(', ')}`,

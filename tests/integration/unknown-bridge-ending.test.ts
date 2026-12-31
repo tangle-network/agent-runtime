@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
+import { canonicalCandidateDigest } from '../../src/candidate-execution/digest'
 import { NATIVE_STOP_UNCONFIRMED } from '../../src/runtime/environment-close-answer'
 import type { BridgeSeam } from '../../src/runtime/supervise/bridge-config'
 import { bridgeExecutor } from '../../src/runtime/supervise/bridge-executor'
@@ -118,15 +119,30 @@ interface WorkerCase {
   readonly holds?: HeldEnvironment
   /** How many managers stand between the root and the worker. */
   readonly managers?: number
+  /** Keep the run's journal here, for a later process. */
+  readonly runDir?: string
+}
+
+/** What a resumed run must repeat. */
+const RUN = {
+  runId: 'unknown-bridge-ending',
+  budget: { maxIterations: 10, maxTokens: 10_000 },
+  rootIdentity: {
+    profileDigest: canonicalCandidateDigest({ name: 'root' }),
+    taskDigest: canonicalCandidateDigest('root task'),
+  },
 }
 
 /** Supervise one Bridge worker, or the managers above it, until the root's child settles. */
 async function superviseWorker(
   bridgeUrl: string,
   workerProfile: AgentProfile,
-  { stopWhen, maxUsd, holds, managers = 0 }: WorkerCase = {},
+  { stopWhen, maxUsd, holds, managers = 0, runDir }: WorkerCase = {},
 ) {
-  const context = createInMemoryRunContext({ withDriver: true })
+  const context =
+    runDir === undefined
+      ? createInMemoryRunContext({ withDriver: true })
+      : createFileRunContext(runDir, { withDriver: true })
   const worker = {
     name: 'bridge-worker',
     act: async () => undefined,
@@ -183,13 +199,9 @@ async function superviseWorker(
     },
   }
   const result = await createSupervisor<unknown, unknown>().run(root, 'root task', {
-    budget: {
-      maxIterations: 10,
-      maxTokens: 10_000,
-      ...(maxUsd === undefined ? {} : { maxUsd: 1 }),
-    },
+    ...RUN,
+    budget: { ...RUN.budget, ...(maxUsd === undefined ? {} : { maxUsd: 1 }) },
     teardownConfirmMs: 5_000,
-    runId: 'unknown-bridge-ending',
     ...context,
   })
   return { settled, unconfirmed: result.teardownUnconfirmed ?? [] }
@@ -320,8 +332,44 @@ describe('a Bridge run that ended as unknown', () => {
       expect(row).toMatchObject({ status: 'done', stopUnproven: true })
       expect(row.kept).toContainEqual(holds)
       expect(row.detail).toMatch(/^Look after the environments named here first\. The stop of/u)
-      expect(row.detail).toContain(unproven(turns[0]?.run_id))
+      // The order and the reason once each, however many managers stand above the worker.
+      expect(row.detail?.split('Look after')).toHaveLength(2)
+      expect(row.detail?.split(unproven(turns[0]?.run_id))).toHaveLength(2)
     }
+  })
+
+  it('stays in the result of a resumed run, whose own scope never held the worker', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'unproven-resumed-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const peer = await openBridge(() => 'unknown')
+    const first = await superviseWorker(peer.url, profile, {
+      stopWhen: peer.started,
+      runDir: directory,
+    })
+    expect(first.unconfirmed).toMatchObject([{ label: 'bridge-worker', stopUnproven: true }])
+    const context = createFileRunContext(directory, { withDriver: true })
+    const options = { ...context, ...RUN }
+    // A fork reads this list: without the row it starts beside an agent that may still work. The
+    // second resume reads what the first one wrote, and the reason does not grow.
+    for (const _resume of [1, 2]) {
+      const resumed = await createSupervisor<unknown, unknown>().run(
+        { name: 'root', act: async () => null },
+        'root task',
+        options,
+      )
+      expect(resumed.teardownUnconfirmed).toEqual([
+        {
+          id: first.unconfirmed[0]?.id,
+          label: 'bridge-worker',
+          runtime: first.unconfirmed[0]?.runtime,
+          status: first.unconfirmed[0]?.status,
+          stopUnproven: true,
+          detail: first.unconfirmed[0]?.detail,
+        },
+      ])
+    }
+    expect(peer.turns).toHaveLength(1)
+    expect(peer.asked).toHaveLength(1)
   })
 
   it('answers every cancel with unknown', async () => {

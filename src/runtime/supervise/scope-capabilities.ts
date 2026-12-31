@@ -12,6 +12,7 @@ import type { LiveChild } from './scope-contract'
 import type { ScopeOwnerMeter } from './scope-owner-meter'
 import type {
   HeldEnvironment,
+  NodeId,
   ProviderModelExecutionEvidence,
   Scope,
   SpawnEvent,
@@ -167,27 +168,77 @@ export function unconfirmedTeardownOf(child: LiveChild, releasing: boolean): Unc
     // The read is contractually non-throwing; one that throws names nothing rather than failing
     // the barrier that reports the leak.
   }
-  const { teardownDetail } = child
-  const stopUnproven = child.stopUnproven === true
-  // One row, one order: what still exists comes before what nobody can ask again.
-  const environmentsFirst = stopUnproven && environments.length + kept.length > 0
-  return Object.freeze({
+  return teardownRow({
     id: child.id,
     label: child.label,
     runtime: child.runtime,
     status: child.status,
-    ...(stopUnproven ? { stopUnproven } : {}),
+    ...(child.stopUnproven === true ? { stopUnproven: true } : {}),
     ...(environments.length === 0 ? {} : { environments: Object.freeze(environments) }),
     ...(kept.length === 0 ? {} : { kept: Object.freeze(kept) }),
     ...(child.teardownAttempts > 0 ? { attempts: child.teardownAttempts } : {}),
-    ...(teardownDetail === undefined
-      ? {}
-      : {
-          detail: environmentsFirst
-            ? `Look after the environments named here first. The stop of an agent is unproven: ${teardownDetail}`
-            : teardownDetail,
-        }),
+    ...(child.teardownDetail === undefined ? {} : { detail: child.teardownDetail }),
   })
+}
+
+const ENVIRONMENTS_FIRST =
+  'Look after the environments named here first. The stop of an agent is unproven: '
+
+/** One row, one order: what still exists comes before what nobody can ask again. */
+function teardownRow(row: UnconfirmedTeardown): UnconfirmedTeardown {
+  if (row.detail === undefined) return Object.freeze(row)
+  // A reason taken from another row brings that row's order along.
+  const reason = row.detail.replaceAll(ENVIRONMENTS_FIRST, '')
+  const named = (row.environments?.length ?? 0) + (row.kept?.length ?? 0)
+  return Object.freeze({
+    ...row,
+    detail: row.stopUnproven === true && named > 0 ? `${ENVIRONMENTS_FIRST}${reason}` : reason,
+  })
+}
+
+/** @internal One row per node, with everything its rows name. A cloud root has one row for its
+ *  environments and one more for each checkpoint that could not be deleted. */
+export function oneRowPerNode(
+  rows: ReadonlyArray<UnconfirmedTeardown>,
+): Map<NodeId, UnconfirmedTeardown> {
+  const byId = new Map<NodeId, UnconfirmedTeardown>()
+  for (const row of rows) {
+    const earlier = byId.get(row.id)
+    byId.set(row.id, teardownRow(earlier === undefined ? row : joinedRow(earlier, row)))
+  }
+  return byId
+}
+
+function joinedRow(first: UnconfirmedTeardown, second: UnconfirmedTeardown): UnconfirmedTeardown {
+  const same = (a: HeldEnvironment) => (b: HeldEnvironment) =>
+    a.provider === b.provider && a.environmentId === b.environmentId
+  const union = (a: readonly HeldEnvironment[] = [], b: readonly HeldEnvironment[] = []) => [
+    ...a,
+    ...b.filter((ref) => !a.some(same(ref))),
+  ]
+  const kept = union(first.kept, second.kept)
+  // A sweeper never deletes an environment that either row keeps.
+  const environments = union(first.environments, second.environments).filter(
+    (ref) => !kept.some(same(ref)),
+  )
+  const attempts = first.attempts ?? second.attempts
+  // A resumed run finds its own reasons again in the row that the journal kept.
+  const reasons = [first.detail, second.detail].flatMap((detail) =>
+    detail === undefined ? [] : [detail.replaceAll(ENVIRONMENTS_FIRST, '')],
+  )
+  const whole = reasons.find((reason) => reasons.every((part) => reason.includes(part)))
+  const detail = whole ?? reasons.join('; ')
+  return {
+    id: first.id,
+    label: first.label,
+    runtime: first.runtime,
+    status: first.status,
+    ...(attempts === undefined ? {} : { attempts }),
+    ...(first.stopUnproven === true || second.stopUnproven === true ? { stopUnproven: true } : {}),
+    ...(environments.length === 0 ? {} : { environments }),
+    ...(kept.length === 0 ? {} : { kept }),
+    ...(detail === '' ? {} : { detail }),
+  }
 }
 
 /** Ten minutes: a manager that is alive decides within a turn or two; one that crashed, or a host
