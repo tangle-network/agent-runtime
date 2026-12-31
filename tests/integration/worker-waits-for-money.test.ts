@@ -14,6 +14,7 @@ import type {
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished } from 'vitest'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
+import { providerAsSandboxClient } from '../../src/runtime/environment-provider/provider-sandbox-adapter'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Agent, Scope, SpawnEvent, SupervisorOpts } from '../../src/runtime/supervise/types'
@@ -161,7 +162,7 @@ async function service() {
     )
   const standing = async () => (await base.list!()).map(({ id }) => id)
   const wakes = () => seen.switches.filter((change) => change === 'wake').length
-  return { directory, seen, awake, factory, worker, run, pauses, standing, wakes }
+  return { directory, seen, awake, provider, factory, worker, run, pauses, standing, wakes }
 }
 
 const budget = { maxIterations: 1, maxTokens: 50 }
@@ -427,6 +428,18 @@ it.each([
     expect(settled.reason).toContain(`since ${since}, the longest it waits`)
     expect(await standing()).toEqual([environment])
   }
+})
+
+it('offers the pair of its provider through the Sandbox client port', async () => {
+  const { awake, provider } = await service()
+  const client = providerAsSandboxClient(provider, {
+    defaults: { profile: testAgentProfile('boxed') },
+  })
+  const box = await client.create()
+  await box.stop()
+  expect([box.status, awake.size]).toEqual(['stopped', 0])
+  await box.resume()
+  expect([box.status, awake.size]).toEqual(['running', 1])
 })
 
 it.each([
