@@ -2437,7 +2437,14 @@ describe('a crash between the receipt and the released record heals on the next 
         expect(
           scope.spawn(manager, 'manage', { budget: { maxIterations: 2, maxTokens: 20 } }).ok,
         ).toBe(true)
-        expect((await scope.next())?.kind).toBe('down')
+        // Its worker's machine is in doubt. What the manager finished is not.
+        expect(await scope.next()).toMatchObject({
+          kind: 'done',
+          out: 'finalized manager',
+          unprovenStop: expect.stringContaining(
+            'Nested executor cleanup is unconfirmed: root:s0:s0',
+          ),
+        })
         return 'finished'
       },
     })
@@ -2459,16 +2466,7 @@ describe('a crash between the receipt and the released record heals on the next 
     const rootBefore = (await firstContext.journal.loadTree('root')) ?? []
     expect(terminalRecords(rootBefore, 'root:s0')).toHaveLength(1)
     expect(terminalRecords(rootBefore, 'root:s0')).toMatchObject([
-      {
-        kind: 'settled',
-        status: 'down',
-        reason: expect.stringContaining('Nested executor cleanup is unconfirmed: root:s0:s0'),
-        failure: {
-          code: 'unknown',
-          owner: 'unknown',
-          cause: expect.stringContaining('executor teardown reported destroyed=false'),
-        },
-      },
+      { kind: 'settled', status: 'done' },
     ])
 
     fleet.state.resultLost = false
@@ -2510,8 +2508,8 @@ describe('a crash between the receipt and the released record heals on the next 
     // Later destruction cannot rewrite the parent's earlier unconfirmed teardown receipt.
     expect(resumed.fleetYield).toEqual({
       spawned: 2,
-      done: 0,
-      down: 2,
+      done: 1,
+      down: 1,
       cancelled: 0,
       neverSettled: 0,
       releasedUnrecovered: 1,

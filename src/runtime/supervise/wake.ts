@@ -168,7 +168,7 @@ const because = (reason: unknown): string => (reason ? `: ${oneLine(reason)}` : 
 
 function noteLine(event: CoordinationEvent): NoteLine | undefined {
   if (event.type === 'settled') {
-    const { id, status, reason, valid, budgetStop } = event.worker
+    const { id, status, reason, valid, budgetStop, unprovenStop } = event.worker
     const read = `observe_agent ${JSON.stringify({ workerId: id })}`
     if (status === 'down')
       return {
@@ -185,7 +185,9 @@ function noteLine(event: CoordinationEvent): NoteLine | undefined {
           : valid === false
             ? 'finished, and its result did not pass its check'
             : 'finished, and nothing checked its result'
-    return { worker: id, text: `${how}. Its result: ${read}`, word: 'finished' }
+    const left =
+      unprovenStop === undefined ? '' : `. Its agent may still be running${because(unprovenStop)}`
+    return { worker: id, text: `${how}${left}. Its result: ${read}`, word: 'finished' }
   }
   if (event.type === 'finding') {
     const { fromWorker, analyst } = event.finding

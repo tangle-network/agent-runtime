@@ -124,6 +124,8 @@ export interface Executor<Out> {
   /**
    * Tear the executor's resources down. `grace` mirrors the OTP shutdown spec
    * (`'brutalKill'` = immediate, a number = ms grace, `'infinity'` = await clean exit).
+   * A turn that had completed keeps its result, whatever this answers or throws; the node is then
+   * named as unconfirmed.
    */
   teardown(grace: number | 'brutalKill' | 'infinity'): Promise<{
     destroyed: boolean
@@ -137,8 +139,7 @@ export interface Executor<Out> {
     permanent?: boolean
     /** With `destroyed: false`: the stop of the node's agent is without proof. Asking again may
      *  still prove it, unless `permanent` stands beside it. Any environment that `heldEnvironments`
-     *  names comes first. A turn that had completed keeps its result; the node is still named as
-     *  unconfirmed. */
+     *  names comes first. */
     stopUnproven?: boolean
   }>
   /**

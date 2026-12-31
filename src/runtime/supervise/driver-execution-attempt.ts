@@ -623,18 +623,19 @@ export class DriverExecutionAttempt {
       }
     } catch (error) {
       const stop = unprovenStopOf(error)
-      if (stop !== undefined) {
+      if (stop !== undefined || this.completed) {
         const { nodeId } = scopeOwnerExecutorNodeContext(this.scope)
         const environments = executor.heldEnvironments?.().filter(({ keptFor }) => !keptFor) ?? []
         noteOwnerStopUnproven(this.scope, {
           id: nodeId,
           runtime: executor.runtime,
           ...(environments.length === 0 ? {} : { environments }),
-          detail: stop.detail ?? errMessage(error),
+          ...(stop === undefined ? {} : { stopUnproven: true }),
+          detail: stop?.detail ?? errMessage(error),
         })
       }
-      // A completed turn keeps its answer: the unproven stop is named beside it.
-      if (stop === undefined || !this.completed) this.noteFailure(error)
+      // A completed turn keeps its answer: the close is named beside it.
+      if (!this.completed) this.noteFailure(error)
     }
   }
 

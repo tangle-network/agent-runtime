@@ -40,7 +40,6 @@ export class ChildExecutionAttempt<C> {
   /** The reservation was reconciled; a later reconcile returns its first answer. */
   reconciled = false
   reconciliationError: unknown
-  teardownFailure: unknown
   /** The content ref of the output this process stored, on every arm that has one. */
   retainedOutputRef: string | undefined
   private teardownStarted = false
@@ -141,7 +140,6 @@ export class ChildExecutionAttempt<C> {
       await live.admission.prepareAccounting?.(true)
       live.cleanupConfirmed = true
     } catch (error) {
-      this.teardownFailure = error
       live.teardownDetail = errMessage(error)
       const stop = unprovenStopOf(error)
       live.stopUnproven = stop !== undefined

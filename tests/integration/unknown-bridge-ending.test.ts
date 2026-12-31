@@ -298,6 +298,11 @@ describe('a Bridge run that ended as unknown', () => {
     expect(result.tree.nodes.filter((node) => node.label === 'lead')).toMatchObject([
       { status: 'done' },
     ])
+    // The root is woken with the `settled` event of its lead, and reads the reason there.
+    const told = turns.flatMap((turn) =>
+      turn.agent_profile.name === 'root' ? turn.messages.map(({ content }) => content) : [],
+    )
+    expect(told.join('\n')).toMatch(/"unprovenStop":"[^"]+it may still be running/)
     const row = {
       label: 'lead',
       status: 'done',

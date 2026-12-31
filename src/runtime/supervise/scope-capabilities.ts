@@ -75,15 +75,16 @@ export const teardownRetriers = new WeakMap<object, () => Promise<void>>()
 export const teardownRetriable = new WeakMap<object, (release: boolean) => boolean>()
 /** The retained owner environments a scope's last release could not confirm destroyed. */
 const ownerUnconfirmedByScope = new WeakMap<object, ReadonlyArray<UnconfirmedTeardown>>()
-/** The stops of a scope owner's own agents that nothing proved. Runtime does not ask again. */
+/** The closes of a scope owner's own agents that failed or proved no stop. Runtime does not ask
+ *  again. */
 const ownerStopsUnproven = new WeakMap<object, UnconfirmedTeardown>()
 /** @internal Name an owner whose agent may have outlived its turn, beside what that turn made. */
 export function noteOwnerStopUnproven(
   scope: Scope<unknown>,
-  owner: Pick<UnconfirmedTeardown, 'id' | 'runtime' | 'environments' | 'detail'>,
+  owner: Pick<UnconfirmedTeardown, 'id' | 'runtime' | 'environments' | 'detail' | 'stopUnproven'>,
 ): void {
   const earlier = ownerStopsUnproven.get(scope)
-  const row = { ...owner, label: 'scope owner', status: 'done' as const, stopUnproven: true }
+  const row = { ...owner, label: 'scope owner', status: 'done' as const }
   ownerStopsUnproven.set(scope, teardownRow(earlier ? joinedRow(earlier, row) : row))
 }
 /** The scope a recursive executor owns, so the settlement retry reaches its descendants. */

@@ -96,6 +96,10 @@ async function service() {
     resultLost: false,
     /** It has no retained control: Runtime only streams a turn and journals no admission. */
     streams: false,
+    /** The streamed turn breaks off. */
+    breaks: false,
+    /** A close is refused, and the environment stays. */
+    refusesClose: false,
     creates: 0,
     closes: [] as string[],
   }
@@ -104,6 +108,7 @@ async function service() {
     async *stream() {
       const usage = { inputTokens: 3, outputTokens: 2 }
       yield { type: 'text', data: { text: 'done' } } as AgentEnvironmentEvent
+      if (state.breaks) throw new Error('the stream broke')
       const data = { outcome: { type: 'completed' } }
       yield { type: 'done', data, usage } as AgentEnvironmentEvent
     },
@@ -119,6 +124,7 @@ async function service() {
     },
     destroy: async () => {
       state.closes.push(environment.id)
+      if (state.refusesClose) throw new Error('HTTP 503: try again later')
       await environment.destroy!()
       return state.answer as unknown as undefined
     },
@@ -158,6 +164,60 @@ const dyingAt = (journal: SpawnJournal, kind: SpawnEvent['kind']): SpawnJournal 
     if (event.kind === kind) throw new Error('the process died')
     await journal.appendEvent(root, event)
   },
+})
+
+describe('a streamed worker whose close fails', () => {
+  it.each([
+    ['keeps its result when it had finished', false],
+    ['is down when it had crashed', true],
+  ])('%s, and holds its place until Runtime asks again', async (_name, breaks) => {
+    const { directory, provider, state } = await service()
+    Object.assign(state, { streams: true, breaks, refusesClose: true })
+    const { context, createEnvironmentPlaces, spawn, supervisor } = await startProcess(directory)
+    const places = createEnvironmentPlaces(1)
+    let left: unknown
+    const root: Agent<unknown, unknown> = {
+      name: 'root',
+      async act(_task, scope) {
+        spawn(scope, provider, 'first')
+        const first = await scope.next()
+        const asked = state.closes.length
+        left = { first, open: places.open, rows: scope.workerCapacity.unconfirmed }
+        Object.assign(state, { breaks: false, refusesClose: false })
+        // The run has one place, so this worker starts only when the first one's is free.
+        spawn(scope, provider, 'second')
+        const second = await scope.next()
+        return { second: second?.kind, askedAgain: state.closes.slice(asked) }
+      },
+    }
+    const result = await supervisor.run(root, 'task', {
+      ...RUN,
+      ...context,
+      signal: AbortSignal.timeout(20_000),
+      environmentPlaces: places,
+    })
+    const [environmentId] = state.closes
+    const refused = expect.stringContaining('HTTP 503')
+    expect(left).toMatchObject({
+      first: breaks
+        ? { kind: 'down', reason: expect.stringContaining('the stream broke') }
+        : { kind: 'done', out: { content: 'done' }, unprovenStop: refused },
+      open: 1,
+      rows: [
+        {
+          label: 'first',
+          environments: [{ provider: provider.name, environmentId }],
+          detail: refused,
+        },
+      ],
+    })
+    expect(result).toMatchObject({
+      kind: 'winner',
+      out: { second: 'done', askedAgain: expect.arrayContaining([environmentId]) },
+    })
+    expect(result.teardownUnconfirmed ?? []).toEqual([])
+    expect(places.open).toBe(0)
+  }, 60_000)
 })
 
 describe('an environment closed without proof that its agent stopped, after a restart', () => {

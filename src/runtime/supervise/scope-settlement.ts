@@ -292,7 +292,7 @@ export async function finalizeSettlement<Out>(
     }
   }
 
-  const unprovenStop = child.stopUnproven === true ? child.teardownDetail : undefined
+  const unprovenStop = child.teardownDetail
   await args.journal.appendEvent(args.root, {
     kind: 'settled',
     id: child.id,

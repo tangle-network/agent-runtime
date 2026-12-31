@@ -5,7 +5,7 @@ import { retainedSessionReplaced } from '../retained-run-binding'
 import { cloneTokenUsage, isAsyncIterable } from '../util'
 import { runAbortable, signalAbortError } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
-import { successfulShutdownGrace, unprovenStopOf } from './deadline'
+import { successfulShutdownGrace } from './deadline'
 import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { notJudgedBeforeSettlement, type WorkJudgement } from './judgement'
@@ -227,14 +227,11 @@ async function settleExecuted<C>(
     )
   }
   // A turn that ended over its budget keeps its environment for a same-key continuation; the
-  // scope releases it at its hold ceiling, on cancel_worker, or at the join barrier.
+  // scope releases it at its hold ceiling, on cancel_worker, or at the join barrier. Any other is
+  // closed here. The completed work stands: the attempt has recorded a close without proof.
   const held = executor.heldForContinuation?.()
   if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
-  else
-    await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch((error: unknown) => {
-      // The completed work stands. The attempt has recorded the stop as unconfirmed.
-      if (unprovenStopOf(error) === undefined) throw error
-    })
+  else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch(() => undefined)
   return doneRecord(
     artifact,
     live.judgement,
@@ -264,7 +261,6 @@ async function settleThrown<C>(
     live.acceptedResult !== undefined &&
     attempt.reconciliationError === undefined &&
     (isAbortError(err) ||
-      (attempt.teardownFailure !== undefined && err === attempt.teardownFailure) ||
       (childAbort.signal.aborted && err === childAbort.signal.reason))
   ) {
     // Provider release and cancellation cannot revoke an already committed terminal result.
