@@ -56,6 +56,8 @@ interface UnresolvedCheckpointRequest {
   /** The provider knows of no such checkpoint, and from this time (epoch ms) on that proves that
    *  none was made. `Infinity` when a request has no time limit. */
   readonly absentAt?: number
+  /** What a lookup that failed threw. */
+  readonly cause?: unknown
 }
 
 /**
@@ -145,6 +147,7 @@ export async function reconcileCheckpointRequests(
       unconfirmed.push({
         event,
         reason: `lookup failed: ${errorText(error instanceof Error ? error.message : error)}`,
+        cause: error,
       })
     }
   }
@@ -152,9 +155,10 @@ export async function reconcileCheckpointRequests(
 }
 
 /**
- * Whether the provider refused this request at its snapshot limit, so that nothing is in flight.
- * Every other refusal can be a lost answer: the contract has one status, `unknown`, for both, and
- * agent-provider-tangle puts the provider's own words into its message.
+ * Whether the provider refused this request at its snapshot limit, so that a lookup that finds no
+ * checkpoint needs no more time to prove that none was made. Every other refusal can be a lost answer: the
+ * contract has one status, `unknown`, for both, and agent-provider-tangle puts the provider's own
+ * words into its message.
  */
 export function refusedAtSnapshotLimit(
   events: readonly SpawnEvent[],

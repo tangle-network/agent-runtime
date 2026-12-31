@@ -519,8 +519,9 @@ An unresolved request preserves its source for later lookup and appears in the s
 With `environmentPlaces`, Runtime deletes a manager's failed or expired environment while the run goes on, once its place is wanted.
 Files newer than that environment's last checkpoint are deleted with it, and all of its files when it has no checkpoint.
 The same rules keep it as at release: an unresolved checkpoint request, or a workspace receipt that is owed and not verified.
-A request that the provider does not know of counts as never made after ten times `workspace-checkpoint-seconds`; until then its place is waited for, and `waitsFor` of the allocator and `environmentWait` of `observe_agent` say so.
-Here, unlike at release, a request refused at a snapshot limit does not count as unresolved.
+A request that the provider does not know of counts as never made after ten times `workspace-checkpoint-seconds`; until then its place is waited for, and `waitsFor` of the allocator says so, as does `environmentWait` in `observe_agent` and in a manager's wake.
+On an allocator that runs share, a place follows the `runtimeLimits` of the run that holds it, and an agent learns of the other runs' places only how many do not come free.
+Here, unlike at release, a request refused at a snapshot limit does not count as unresolved once a lookup finds no checkpoint.
 Cleanup uses the source-scoped provider handle, even when that source is lost.
 A checkpoint a provider refuses is journaled as `workspace-checkpoint-refused`, and the previous one stays the restore point.
 A checkpoint is a restore point, not evidence: rotation deletes those beyond the newest protected ones, and release deletes the rest, each recorded with the exact provider acknowledgement.

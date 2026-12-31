@@ -167,7 +167,11 @@ export async function releaseRetiredScopeOwnerEnvironments(
       open.includes(event.environmentId),
   )
   const unresolved = await reconcileCheckpointRequests(state, checkpoints, scope.signal)
-  const unanswered = unresolved.filter((request) => !refusedAtSnapshotLimit(owned, request))
+  // A refusal settles a request only when the provider also knows of no such checkpoint: a first
+  // send whose answer was lost may have made one.
+  const unanswered = unresolved.filter(
+    (request) => request.absentAt === undefined || !refusedAtSnapshotLimit(owned, request),
+  )
   let kept: string | undefined
   let waitsFor: string | undefined
   let later: Error | undefined
@@ -179,7 +183,9 @@ export async function releaseRetiredScopeOwnerEnvironments(
       )
       const why = requests.map(({ reason }) => reason).join('; ')
       const request = `a checkpoint request of environment ${environmentId} has no answer (${why})`
-      if (!Number.isFinite(absentAt)) later ??= new Error(`${request}, so its source stays`)
+      const cause = requests.find((unresolved) => unresolved.cause !== undefined)?.cause
+      if (!Number.isFinite(absentAt))
+        later ??= new Error(`${request}, so its source stays`, { cause })
       else {
         const until = new Date(absentAt).toISOString()
         waitsFor ??= `${request}, so its source stays until ${until}, when it counts as never made`

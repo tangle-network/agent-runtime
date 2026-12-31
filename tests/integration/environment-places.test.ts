@@ -9,13 +9,16 @@ import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
+import { withRuntimeLimits } from '../../src/runtime/runtime-limits'
 import {
   createEnvironmentPlaces,
   type EnvironmentPlaces,
+  RunEnvironmentPlaces,
 } from '../../src/runtime/supervise/environment-places'
 import { createInMemoryRunContext } from '../../src/runtime/supervise/run-context'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
-import type { Agent, SupervisorOpts } from '../../src/runtime/supervise/types'
+import type { Agent, Scope, SupervisorOpts } from '../../src/runtime/supervise/types'
+import { workspaceCheckpointMs } from '../../src/runtime/supervise/workspace-checkpoint'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
@@ -26,7 +29,7 @@ interface Faults {
   /** After it created. */
   readonly answer?: (name: string) => void
   /** Before a session answers its result. */
-  readonly result?: (name: string) => void
+  readonly result?: (name: string) => unknown
   /** What one delete answers; a throw leaves the environment standing. */
   readonly destroy?: () => unknown
   readonly ignoresFilter?: boolean
@@ -47,7 +50,7 @@ async function service(faults: Faults) {
       return {
         ...session,
         result: async () => {
-          faults.result?.(names.get(environment.id)!)
+          await faults.result?.(names.get(environment.id)!)
           return { ...(await session.result()), usage: { inputTokens: 3, outputTokens: 2 } }
         },
       }
@@ -107,6 +110,7 @@ async function team(
   environmentPlaces: EnvironmentPlaces,
   options: Partial<SupervisorOpts> = {},
   busy?: Busy,
+  onStart?: (scope: Scope<unknown>) => void,
 ) {
   const ended: Record<string, string> = {}
   let openAtStart = 0
@@ -116,6 +120,7 @@ async function team(
       ...(busy === undefined ? {} : { resultFromSettled: busy.resultFromSettled }),
       async act(_task, scope) {
         openAtStart = environmentPlaces.open
+        onStart?.(scope)
         for (const name of names)
           expect(
             scope.spawn(worker(name, provider), 'task', {
@@ -218,12 +223,113 @@ it('the next run on a shared bound fails while an environment cannot be freed, a
   expect([places.open, places.waiting]).toEqual([1, 0])
   const next = (await service({})).provider
   const blocked = await team(['second'], next, places)
-  expect(blocked.ended.second).toContain('its run ended before its provider confirmed it gone')
+  // The first run may be someone else's, so its worker is counted and not named.
+  expect(blocked.ended.second).toContain('released: 1 held by other runs that share this bound.')
   expect(places.waiting).toBe(0)
   // A sweeper deletes it, which the next wait learns from the provider.
   for (const id of await standing()) await (await base.get!(id))!.destroy!()
   const freed = await team(['third'], next, places)
   expect(freed.ended.third, JSON.stringify(freed)).toBe('done')
+  expect(places.open).toBe(0)
+})
+
+it('a lead on a shared bound reads how many places of another run are stuck, and not which', async () => {
+  const { provider, standing } = await service({
+    destroy: () => {
+      throw failure(503, 'try again')
+    },
+  })
+  const places = createEnvironmentPlaces(2)
+  await team(['first'], provider, places)
+  const [stuck] = await standing()
+  let lead: Scope<unknown> | undefined
+  let read: { host: string; lead: readonly string[] } | undefined
+  const next = await service({
+    // It holds the second place until another worker's wait has asked for the first one.
+    result: async (name) => {
+      if (name !== 'long' || read !== undefined) return
+      await vi.waitUntil(() => places.waitsFor.length > 0, { timeout: 5_000 })
+      read = { host: places.waitsFor.join(), lead: lead!.workerCapacity.environments!.waitsFor }
+    },
+  })
+  const { ended } = await team(['long', 'waits'], next.provider, places, {}, undefined, (scope) => {
+    lead = scope
+  })
+  expect(read?.host).toContain(`environment ${stuck}: its run ended before its provider confirmed`)
+  expect(read?.lead, 'what a lead reads about another run').toEqual([
+    '1 held by other runs that share this bound',
+  ])
+  expect([ended.long, ended.waits], JSON.stringify(ended)).toEqual(['done', 'done'])
+})
+
+it('a place on a shared bound is asked for under the limits of the run that holds it', async () => {
+  const places = createEnvironmentPlaces(1)
+  const next = (await service({})).provider
+  const limits: number[] = []
+  let second: ReturnType<typeof team> | undefined
+  const { provider } = await service({
+    destroy: () => {
+      if (places.waiting === 0) throw failure(503, 'try again')
+      limits.push(workspaceCheckpointMs())
+    },
+  })
+  // The first worker is settled and its root still at work when the second one asks.
+  setTimeout(() => {
+    second = withRuntimeLimits({ 'workspace-checkpoint-seconds': 5 }, () =>
+      team(['second'], next, places),
+    )
+  }, 1_000)
+  await withRuntimeLimits({ 'workspace-checkpoint-seconds': 2 }, () =>
+    team(['first'], provider, places, deadline(), { resultFromSettled: async () => 'answer' }),
+  )
+  expect((await second!).ended.second).toBe('done')
+  expect([...new Set(limits)], 'the limits a place was asked for under').toEqual([2_000])
+})
+
+it('a continuation that ends while its run closes does not lose its place on a shared bound', async () => {
+  const { base, provider } = await service({})
+  const { id } = await base.create({ profile: testAgentProfile('held'), idempotencyKey: 'held' })
+  const places = createEnvironmentPlaces(1)
+  const interrupted = new AbortController()
+  const run = new RunEnvironmentPlaces(places, interrupted.signal, false)
+  const earlier = { nodeId: 'earlier', treeRoot: 'root', ended: true, environments: new Map() }
+  const open = { key: 'held', environmentId: id, provider: provider.name }
+  run.restore(
+    [
+      {
+        nodeId: 'later',
+        treeRoot: 'root',
+        ended: false,
+        continues: earlier,
+        environments: new Map([['held', open]]),
+      },
+    ],
+    (_node, place) =>
+      place.releaseLeft(
+        async () => undefined,
+        async () => {},
+      ),
+  )
+  const later = run.of('later', 1)
+  later.provider(provider)
+  let proceed = () => {}
+  const closing = new Promise<void>((resolve) => {
+    proceed = resolve
+  })
+  later.settle(async () => {
+    await closing
+    return later.handBack!() ? 'released' : 'retry'
+  })
+  const next = team(['next'], (await service({})).provider, places)
+  await vi.waitUntil(() => places.waiting > 0, { timeout: 5_000 })
+  interrupted.abort()
+  const closed = run.close(false)
+  await new Promise((resolve) => setImmediate(resolve))
+  await (await base.get!(id))!.destroy!()
+  proceed()
+  await closed
+  const { ended } = await next
+  expect(ended.next, 'the next run once the environment is gone').toBe('done')
   expect(places.open).toBe(0)
 })
 

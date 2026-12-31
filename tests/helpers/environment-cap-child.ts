@@ -26,7 +26,8 @@ import { durableRetainedProvider } from './durable-retained-provider'
  * (`turn`), in its first one at a provider that cannot create from a checkpoint (`start`), or once
  * the result of its first turn is recorded (`idle`); the provider still answers for it. After that
  * result it can also end with the answer to a checkpoint request, which made no checkpoint: refused
- * at the snapshot limit (`limit`), or lost (`unanswered`). `crash` `cancelled` is `continuation`,
+ * at the snapshot limit (`limit`), the same with two lookups that answer `unknown` first
+ * (`unsure`), or lost (`unanswered`). `crash` `cancelled` is `continuation`,
  * and the restarted root cancels that second worker before it is admitted and starts another. Two
  * faults last: the provider refuses every checkpoint (`full`), or cannot create from one at all
  * (`rigid`).
@@ -39,6 +40,7 @@ type Operation =
   | 'start'
   | 'idle'
   | 'limit'
+  | 'unsure'
   | 'unanswered'
   | 'continuation'
   | 'cancelled'
@@ -216,6 +218,7 @@ const leadTurn = async (box: Box): Promise<void> => {
   await call(box, 'stop', {})
 }
 
+let lookups = 0
 /** What the root reads about its manager once a place is waited for that only time can free. */
 const observeWait = async (): Promise<void> => {
   const fleet = read()
@@ -286,7 +289,7 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
       checkpoint: async (request) => {
         const checkpointId = request.idempotencyKey
         const ends =
-          (operation === 'limit' || operation === 'unanswered') &&
+          ['limit', 'unsure', 'unanswered'].includes(operation) &&
           answered.has(id) &&
           strikes(operation, box.role)
         if (fault === 'full' || ends || expired()) {
@@ -323,7 +326,12 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
           },
         }
       },
-      lookupCheckpoint: async (input) => ({ ...input, status: 'not_found' }),
+      lookupCheckpoint: async (input) => {
+        if (operation !== 'unsure' || !expired() || lookups++ >= 2)
+          return { ...input, status: 'not_found' }
+        note('lookup-unknown', box.role, id)
+        return { ...input, status: 'unknown', message: 'the checkpoint store restarts' }
+      },
       deleteCheckpoint: async (input) => ({ ...input, status: 'deleted' }),
     },
     // One that ended offers no checkpoint.

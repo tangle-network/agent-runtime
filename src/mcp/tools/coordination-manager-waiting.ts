@@ -19,7 +19,10 @@ import {
 } from './coordination-events'
 import { type ManagerState, settledWorkers } from './coordination-manager-state'
 import type { createSettlementDrain } from './coordination-settlement-drain'
-import type { createWorkerObservation } from './coordination-worker-observation'
+import {
+  type createWorkerObservation,
+  environmentWaitReport,
+} from './coordination-worker-observation'
 
 // Wait on the event bus without spending manager model turns.
 
@@ -153,6 +156,7 @@ async function awaitWake(env: WaitingEnv, input: AwaitWakeInput): Promise<Manage
     events,
     live: env.workers.liveSnapshot(),
     freeSlots: env.workers.freeWorkerSlots(),
+    ...environmentWaitReport(env.opts.scope),
     idleMs: Date.now() - startedAt,
     ...(quietHeartbeats === 0 ? {} : { quietHeartbeats }),
   })

@@ -7,7 +7,7 @@ import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { canonicalFindingEvent } from './coordination-analysts'
 import type { CoordinationToolsOptions, SettledWorker } from './coordination-contracts'
 import { eventWorker } from './coordination-event-projection'
-import type { CoordinationEvent } from './coordination-events'
+import type { CoordinationEvent, ManagerWake } from './coordination-events'
 import { modelSubstitutionReport } from './coordination-model-attribution'
 
 /** A worker without a machine, in the words its manager decides by. */
@@ -70,9 +70,12 @@ export function admissionWaitReport(node: {
   }
 }
 
-/** What keeps the places of a run's `environmentPlaces` from those who wait for one, this worker or
- *  another. Empty while no place is waited for, or while every one may come free on its own. */
-function environmentWaitReport(scope: Partial<Scope<unknown>>): Record<string, unknown> {
+/** What keeps the places of a run's `environmentPlaces` from those who wait for one. Empty while no
+ *  place is waited for, or while every one may come free on its own. The scope names no place of
+ *  another run. */
+export function environmentWaitReport(scope: Partial<Scope<unknown>>): {
+  readonly environmentWait?: NonNullable<ManagerWake['environmentWait']>
+} {
   const places = scope.workerCapacity?.environments
   if (places === undefined || places.waitsFor.length === 0) return {}
   return { environmentWait: { waiting: places.waiting, for: places.waitsFor } }
@@ -120,7 +123,6 @@ export function createWorkerObservation({
     ...(node.executionBindings === undefined ? {} : { executionBindings: node.executionBindings }),
     spent: node.spent,
     ...admissionWaitReport(node),
-    ...(isLiveNodeStatus(node.status) ? environmentWaitReport(opts.scope) : {}),
     ...(node.settledAt === undefined ? {} : { settledAt: node.settledAt }),
     ...(node.outRef === undefined ? {} : { outRef: node.outRef }),
     ...(node.trace === undefined ? {} : { trace: node.trace }),

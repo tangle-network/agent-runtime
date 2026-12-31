@@ -63,6 +63,22 @@ export interface EnvironmentPlaces {
   readonly waitsFor: ReadonlyArray<string>
 }
 
+interface HeldUp {
+  readonly place: EnvironmentPlace
+  readonly why: string
+}
+
+/** Places that do not come free. A reader within `run` gets its own places in full. Of other runs,
+ *  which may belong to someone else, it learns only how many. */
+function describeHeldUp(held: ReadonlyArray<HeldUp>, run?: RunEnvironmentPlaces): string[] {
+  const shown = held.filter(({ place }) => run === undefined || place.run === run)
+  const others = held.length - shown.length
+  return [
+    ...shown.map(({ place, why }) => `${place.describe()}: ${why}`),
+    ...(others === 0 ? [] : [`${others} held by other runs that share this bound`]),
+  ]
+}
+
 /** Every place is held by an environment that cannot be given back, so what waits cannot start. */
 export class EnvironmentPlaceError extends ValidationError {
   constructor(message: string) {
@@ -98,6 +114,7 @@ const LOOKUP_MS = 30_000
 const LEFT_CREATE_MS = 10 * 60_000
 
 interface Waiter {
+  readonly run: RunEnvironmentPlaces
   readonly depth: number
   readonly order: number
   readonly grant: () => void
@@ -149,6 +166,11 @@ export function createEnvironmentPlaces(max?: number): EnvironmentPlaces {
     kept: new Map(),
     reclaiming: false,
   }
+  return readout(state)
+}
+
+/** An allocator's counts, and why its held places do not come free, as `run` may read it. */
+function readout(state: AllocatorState, run?: RunEnvironmentPlaces): EnvironmentPlaces {
   const places: EnvironmentPlaces = Object.freeze({
     max: state.max,
     get open() {
@@ -159,14 +181,14 @@ export function createEnvironmentPlaces(max?: number): EnvironmentPlaces {
     },
     get waitsFor() {
       if (state.waiters.length === 0) return []
-      return [
-        ...[...state.offers].flatMap(({ place, waitsFor }) =>
-          waitsFor === undefined ? [] : [`${place.describe()}: ${waitsFor}`],
-        ),
-        ...[...state.kept].map(([place, { why }]) => `${place.describe()}: ${why}`),
-      ]
+      const waited = [...state.offers].flatMap(({ place, waitsFor }) =>
+        waitsFor === undefined ? [] : [{ place, why: waitsFor }],
+      )
+      const kept = [...state.kept].map(([place, { why }]) => ({ place, why }))
+      return describeHeldUp([...waited, ...kept], run)
     },
   })
+  // Either one can bound another run.
   allocatorStates.set(places, state)
   return places
 }
@@ -184,7 +206,11 @@ export function resolveEnvironmentPlaces(
   return value
 }
 
-function acquire(state: AllocatorState, depth: number, signal: AbortSignal): Promise<void> {
+function acquire(
+  state: AllocatorState,
+  { run, depth }: EnvironmentPlace,
+  signal: AbortSignal,
+): Promise<void> {
   signal.throwIfAborted()
   return new Promise<void>((resolve, reject) => {
     const leave = () => {
@@ -197,6 +223,7 @@ function acquire(state: AllocatorState, depth: number, signal: AbortSignal): Pro
       reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason)))
     }
     const waiter: Waiter = {
+      run,
       depth,
       order: state.order++,
       grant: () => {
@@ -238,14 +265,16 @@ function pump(state: AllocatorState): void {
   }
   const stuck = [...state.kept.keys()].reduce((sum, place) => sum + place.held, 0)
   if (stuck >= state.max) {
-    const error = new EnvironmentPlaceError(
-      `every place is held by an environment that cannot be released: ${[...state.kept]
-        .map(([place, { why }]) => `${place.describe()} (${why})`)
-        .join('; ')}. A later resume of the run asks for each of them again, and frees its place ` +
-        'once the reason is gone. To free one by hand, delete that environment at its provider; ' +
-        'files that only it holds are then lost',
-    )
-    for (const waiter of [...state.waiters]) waiter.fail(error)
+    const kept = [...state.kept].map(([place, { why }]) => ({ place, why }))
+    for (const waiter of [...state.waiters])
+      waiter.fail(
+        new EnvironmentPlaceError(
+          'every place is held by an environment that cannot be released: ' +
+            `${describeHeldUp(kept, waiter.run).join('; ')}. A later resume of the run asks for ` +
+            'each of them again, and frees its place once the reason is gone. To free one by ' +
+            'hand, delete that environment at its provider; files that only it holds are then lost',
+        ),
+      )
     return
   }
   reclaim(state)
@@ -299,6 +328,8 @@ async function tryRelease(state: AllocatorState, offer: Offer): Promise<void> {
       }
   }
   offer.waitsFor = typeof outcome === 'object' && waits(outcome) ? outcome.waitsFor : undefined
+  // The provider answered, so failures on either side of a long wait do not add up.
+  if (offer.waitsFor !== undefined) offer.failures = 0
   if (typeof outcome === 'object' && !waits(outcome)) {
     state.offers.delete(offer)
     state.kept.set(offer.place, { why: outcome.kept, offer })
@@ -339,18 +370,19 @@ export class EnvironmentPlace {
    *  turn of it runs again. `released` when none is left. */
   releaseRetired?: () => Promise<EnvironmentRelease>
   /** Set for a continuation that a restart brought back: give the environment to the worker it was
-   *  to continue, whose workspace receipt then decides about it. */
-  handBack?: () => void
+   *  to continue, whose workspace receipt then decides about it. False once that worker's place
+   *  ended with its run, which then settles the environment here. */
+  handBack?: () => boolean
   depth = 0
   private readonly entries = new Map<string, Entry>()
   private reserved = false
-  private ended = false
+  /** Its run ended, and nothing asks for what is put here afterwards. */
+  ended = false
 
   constructor(
     private readonly state: AllocatorState,
     private readonly nodeId: NodeId,
-    /** Providers of this run by name, for an environment a restarted process knows only by id. */
-    private readonly providers: Map<string, AgentEnvironmentProvider>,
+    readonly run: RunEnvironmentPlaces,
   ) {}
 
   get held(): number {
@@ -375,7 +407,7 @@ export class EnvironmentPlace {
   /** Take a place before the node starts. The first environment it creates uses it. */
   async reserve(signal: AbortSignal): Promise<void> {
     if (this.held > 0) return
-    await acquire(this.state, this.depth, signal)
+    await acquire(this.state, this, signal)
     this.reserved = true
   }
 
@@ -386,7 +418,7 @@ export class EnvironmentPlace {
     const spare = [...this.entries].find(([, entry]) => entry.state === 'empty')
     if (spare !== undefined) this.entries.delete(spare[0])
     else if (this.reserved) this.reserved = false
-    else if (this.entries.size === 0) await acquire(this.state, this.depth, signal)
+    else if (this.entries.size === 0) await acquire(this.state, this, signal)
     else {
       // The node replaces an environment that is not confirmed gone, so it needs a second place,
       // or the first one back.
@@ -394,7 +426,7 @@ export class EnvironmentPlace {
         this.releaseUnnamed('an earlier environment of the same worker is not confirmed gone'),
       )
       try {
-        await acquire(this.state, this.depth, signal)
+        await acquire(this.state, this, signal)
       } finally {
         await lent.withdraw()
       }
@@ -405,7 +437,7 @@ export class EnvironmentPlace {
   /** The provider as this node sees it: every environment it opens takes a place, and every
    *  confirmed end of one frees it. */
   provider(provider: AgentEnvironmentProvider): AgentEnvironmentProvider {
-    this.providers.set(provider.name, provider)
+    this.run.providers.set(provider.name, provider)
     const known = wrappedBy.get(this) ?? new WeakMap<object, AgentEnvironmentProvider>()
     wrappedBy.set(this, known)
     const existing = known.get(provider)
@@ -625,7 +657,7 @@ export class EnvironmentPlace {
   ): Promise<EnvironmentRelease> {
     for (const entry of [...this.entries.values()]) {
       const signal = AbortSignal.timeout(LOOKUP_MS)
-      const provider = entry.create?.provider ?? this.providers.get(entry.providerName ?? '')
+      const provider = entry.create?.provider ?? this.run.providers.get(entry.providerName ?? '')
       if (entry.environmentId !== undefined) {
         const environment = await provider?.get?.(entry.environmentId, { signal })
         if (environment === null) {
@@ -660,7 +692,7 @@ export class EnvironmentPlace {
     released: (receipt: { provider: string; environmentId: string }) => Promise<void>,
   ): Promise<EnvironmentRelease> {
     for (const [key, entry] of [...this.entries]) {
-      const provider = this.providers.get(entry.providerName ?? '')
+      const provider = this.run.providers.get(entry.providerName ?? '')
       if (provider?.get === undefined)
         return { kept: `provider ${entry.providerName ?? 'unknown'} cannot be asked for it` }
       const signal = AbortSignal.timeout(LOOKUP_MS)
@@ -902,21 +934,25 @@ export class RunEnvironmentPlaces {
   private readonly state: AllocatorState
   private readonly nodes = new Map<NodeId, EnvironmentPlace>()
   private readonly unclaimed = new Set<NodeId>()
-  private readonly providers = new Map<string, AgentEnvironmentProvider>()
+  /** By name, for an environment that a restarted process knows only by id. */
+  readonly providers = new Map<string, AgentEnvironmentProvider>()
+  /** The allocator as an agent of this run may read it. */
+  readonly places: EnvironmentPlaces
 
   constructor(
-    readonly places: EnvironmentPlaces,
+    places: EnvironmentPlaces,
     /** Aborted when the run is interrupted: what is open then belongs to its resume. */
     readonly signal: AbortSignal,
     /** The run's `retainedAtSettlement: 'keep'`: a resume recovers its unfinished executions. */
     readonly keeps: boolean,
   ) {
     this.state = allocatorStates.get(places)!
+    this.places = readout(this.state, this)
   }
 
   /** The places of one spawned node, with what a prior process left open under it. */
   of(nodeId: NodeId, depth: number): EnvironmentPlace {
-    const place = this.nodes.get(nodeId) ?? new EnvironmentPlace(this.state, nodeId, this.providers)
+    const place = this.nodes.get(nodeId) ?? new EnvironmentPlace(this.state, nodeId, this)
     this.nodes.set(nodeId, place)
     this.unclaimed.delete(nodeId)
     place.depth = depth
@@ -932,12 +968,16 @@ export class RunEnvironmentPlaces {
       const place = this.of(node.nodeId, 0)
       place.adopt([...node.environments.values()])
       const { continues } = node
-      if (continues !== undefined)
+      if (continues !== undefined) {
+        // Known from here on, so that the end of the run ends it too.
+        const earlier = this.of(continues.nodeId, 0)
         place.handBack = () => {
-          const earlier = this.of(continues.nodeId, place.depth)
+          if (earlier.ended) return false
           place.handOver(earlier)
           earlier.settle(() => this.unlessInterrupted(() => release(continues, earlier)))
+          return true
         }
+      }
       if (node.ended) place.settle(() => this.unlessInterrupted(() => release(node, place)))
       else this.unclaimed.add(node.nodeId)
     }

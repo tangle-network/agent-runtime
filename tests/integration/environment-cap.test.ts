@@ -206,6 +206,7 @@ it('at a bound of two, an expired environment gives its place although the curre
 const endings = [
   ['no checkpoint was asked for', 'idle'],
   ['its checkpoint is refused at the snapshot limit', 'limit'],
+  ['its checkpoint is refused at the limit and a lookup has no answer', 'unsure'],
   ['the answer to its checkpoint is lost', 'unanswered'],
 ] as const
 
@@ -216,8 +217,9 @@ it.for(endings)(
     const { run, moments, left, journal } = await team('one', 'expired', operation, 'manager')
     // Long enough for a place that is given up to say so.
     const ended = await run(150_000)
-    const told = (await moments()).filter(({ what }) => what === 'told')
-    const seen = (await moments()).filter(({ what }) => what !== 'told')
+    const all = await moments()
+    const told = all.filter(({ what }) => what === 'told')
+    const seen = all.filter(({ what }) => what !== 'told' && what !== 'lookup-unknown')
     const events = await journal()
     expect(
       events
@@ -242,6 +244,14 @@ it.for(endings)(
       expect(told[0]!.wait!.for.join(), story).toMatch(
         new RegExp(`environment ${environmentId} has no answer .* until \\d{4}-.*never made`),
       )
+    }
+    // The refusal alone does not say that no checkpoint was made.
+    if (operation === 'unsure') {
+      const next = all.findIndex(({ what }) => what === 'expired') + 1
+      expect(
+        all.slice(next, next + 3).map(({ what }) => what),
+        `the environment stays until a lookup answers\n${story}`,
+      ).toEqual(['lookup-unknown', 'lookup-unknown', 'delete'])
     }
     // It is deleted as it is, and only then does a worker start.
     expect(seen.slice(at + 1, at + 3), story).toMatchObject([

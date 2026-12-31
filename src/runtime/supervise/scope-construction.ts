@@ -262,10 +262,7 @@ async function releaseSettledEnvironment<Out>(
     const entered = (await loadNodeEvents(args.journal, args.root, child.id)).some(
       (row) => row.kind === 'execution-admitted' && row.admission.phase !== 'intent',
     )
-    if (!entered) {
-      place.handBack()
-      return 'released'
-    }
+    if (!entered && place.handBack()) return 'released'
   }
   return place.releaseUnnamed(
     child.teardownPermanent === true && named()
