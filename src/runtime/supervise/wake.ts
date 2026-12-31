@@ -168,7 +168,7 @@ const because = (reason: unknown): string => (reason ? `: ${oneLine(reason)}` : 
 
 function noteLine(event: CoordinationEvent): NoteLine | undefined {
   if (event.type === 'settled') {
-    const { id, status, reason, valid, budgetStop, unprovenStop } = event.worker
+    const { id, status, reason, valid, budgetStop, unprovenStop, subtree } = event.worker
     const read = `observe_agent ${JSON.stringify({ workerId: id })}`
     if (status === 'down')
       return {
@@ -189,7 +189,11 @@ function noteLine(event: CoordinationEvent): NoteLine | undefined {
       unprovenStop === undefined
         ? ''
         : `. Its environment was not confirmed closed${because(unprovenStop)}`
-    return { worker: id, text: `${how}${left}. Its result: ${read}`, word: 'finished' }
+    const limit =
+      subtree?.dollarLimit === undefined
+        ? ''
+        : `. It may be only a part, because it could start nothing more: ${oneLine(subtree.dollarLimit)}`
+    return { worker: id, text: `${how}${left}${limit}. Its result: ${read}`, word: 'finished' }
   }
   if (event.type === 'finding') {
     const { fromWorker, analyst } = event.finding

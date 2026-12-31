@@ -1,5 +1,6 @@
 import type { BudgetViolation, SpawnRejection } from '../../runtime'
 import type { ReservationShortfall } from '../../runtime/supervise/budget'
+import { UNPRICED_WAY_OUT } from '../../runtime/supervise/budget-ledger'
 import type { CoordinationToolsOptions, SpawnRefusalCause } from './coordination-contracts'
 
 /** Each channel spent beyond its budget, as spent of budget: `tokens 235,857 of 42,000` or
@@ -150,9 +151,7 @@ export function spawnRefusalReason(
       const closed = shortfalls.find((shortfall) => shortfall.closedByUnknownSpend === true)
       if (closed !== undefined) {
         const way =
-          closed.channel === 'usd'
-            ? 'without `maxUsd`, with `maxIterations` or `deadlineMs`, or `maxTokens` where the workers report tokens'
-            : 'with a measurable or larger root budget'
+          closed.channel === 'usd' ? UNPRICED_WAY_OUT : 'with a measurable or larger root budget'
         return `the run pool refused this spawn: ${shortfallClause(closed)}; the caller must re-run ${way}`
       }
       return `the run pool refused this spawn: ${shortfalls.map(shortfallClause).join('; ')}; or ask the caller for a larger root budget`

@@ -29,6 +29,12 @@ export function lensStop(scope: Scope<unknown>): string | undefined {
   return readWindows.has(scope) ? "the run's deadline has passed" : scope.budget?.usdStop
 }
 
+/** What a manager's missing result adds when a closed dollar limit ended its turns. */
+export function noFurtherTurn(scope: Scope<unknown>): string {
+  const { usdStop } = scope.budget
+  return usdStop === undefined ? '' : ` It could start no further turn: ${usdStop}.`
+}
+
 /** Stop when no work is in flight and a capped channel cannot fund another worker.
  * Owner inference also debits the pool, so a turn limit alone cannot enforce its ceilings. */
 export function poolStarved(

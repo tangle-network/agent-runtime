@@ -250,6 +250,9 @@ export interface SubtreeSummary {
   readonly results: ReadonlyArray<SubtreeResult>
   /** Direct children not listed in `results`. */
   readonly omitted: number
+  /** The dollar limit over this node that was closed when it ended, and why. It could start no
+   *  further turn or worker, so its result can be a part of the work, or missing. */
+  readonly dollarLimit?: string
 }
 
 /** One direct child of a manager, as its lead sees it in a {@link SubtreeSummary}. */
