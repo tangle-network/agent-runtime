@@ -15,8 +15,8 @@ const LAST_TURN_EXCERPT_CHARS = 4_000
 type Result = Extract<SpawnEvent, { kind: 'execution-result' }>
 
 /**
- * Verify what a new conversation would start from after a retained owner's conversation
- * overflowed, before it starts: the overflowed turn's admission and committed refusal, the last
+ * Verify what a new conversation would start from when a retained owner's conversation cannot
+ * continue, before it starts: the failed turn's admission and committed result, the last
  * turn this node committed (read back and matched to its content address), and the environment,
  * which the provider must still hold. Nothing is created and no credential is asked for: the new
  * conversation runs in that environment, on the seat the drive already holds. Any part missing
@@ -32,32 +32,31 @@ export async function verifyScopeContextHandoff(
   const { args } = state
   const owned = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
   const latestInput = [...owned].reverse().find((event) => event.kind === 'execution-input')
-  if (latestInput === undefined) return { refused: 'no input of the overflowed turn was committed' }
+  if (latestInput === undefined) return { refused: 'no input of the failed turn was committed' }
   const turn = owned.slice(owned.indexOf(latestInput))
   const admitted = turn.flatMap((event) =>
     event.kind === 'execution-admitted' ? [event.admission] : [],
   )
   const environment = admitted.find((admission) => admission.phase === 'environment')
   if (environment?.phase !== 'environment')
-    return { refused: 'the overflowed turn was never admitted to an environment' }
+    return { refused: 'the failed turn was never admitted to an environment' }
   const environmentId = environment.environmentId
   const intent = admitted.find((admission) => admission.phase === 'intent')
-  const refusal = [...turn]
+  const failure = [...turn]
     .reverse()
     .find((event): event is Result => event.kind === 'execution-result')
-  if (refusal === undefined)
-    return { refused: "the provider's refusal of the overflowed turn was not committed" }
+  if (failure === undefined) return { refused: 'the result of the failed turn was not committed' }
   const lastTurn = [...owned]
     .reverse()
     .find(
       (event): event is Result =>
         event.kind === 'execution-result' && executorFailureReason(event) === undefined,
     )
-  // Refused before any turn committed, a new conversation would restart from the refused input.
+  // With no turn committed, a new conversation would restart from the failed input.
   if (lastTurn === undefined)
     return { refused: 'no turn of this node committed, so nothing records where it left off' }
   const stored = new Map<string, unknown>()
-  for (const { outRef } of [refusal, lastTurn]) {
+  for (const { outRef } of [failure, lastTurn]) {
     const out = await args.blobs.get(outRef)
     if (out === undefined || contentAddress(out) !== outRef)
       return { refused: `committed result ${outRef} is missing or does not match its address` }
@@ -74,7 +73,7 @@ export async function verifyScopeContextHandoff(
   if (held.state !== 'live' || held.environmentId !== environmentId) {
     const found = held.state === 'live' ? `continues ${held.environmentId} instead` : held.state
     return {
-      refused: `environment ${environmentId}: ${found}; a new conversation runs only where the overflowed one ran`,
+      refused: `environment ${environmentId}: ${found}; a new conversation runs only where the previous one ran`,
     }
   }
   const snapshot = detachedSnapshot(task, 'context handoff task')
@@ -87,7 +86,7 @@ export async function verifyScopeContextHandoff(
       from: {
         sessionId: environment.sessionId,
         executionId: environment.executionId,
-        resultRef: refusal.outRef,
+        resultRef: failure.outRef,
         ...(intent?.phase === 'intent' ? { profileDigest: intent.requestedProfileDigest } : {}),
       },
       lastTurn: { resultRef: lastTurn.outRef, at: lastTurn.at },
@@ -99,7 +98,7 @@ export async function verifyScopeContextHandoff(
   }
 }
 
-/** Where the overflowed conversation left off: its last committed answer, from its end. */
+/** Where the previous conversation left off: its last committed answer, from its end. */
 function lastTurnExcerpt(event: Result, out: unknown): string {
   const field = out !== null && typeof out === 'object' ? Reflect.get(out, 'content') : undefined
   const content = typeof field === 'string' ? field : ''

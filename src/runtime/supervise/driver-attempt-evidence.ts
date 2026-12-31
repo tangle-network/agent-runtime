@@ -145,9 +145,9 @@ export interface DriverAttemptRecord {
   /** On the last attempt: the dollar limit, its own or one above it, that was closed when the loop
    *  ended, so that no further turn could start. */
   readonly dollarLimit?: string
-  /** For an attempt the provider refused as longer than the model accepts: whether a new
-   *  conversation started from a verified handoff, and from what, or why the loop stopped. The
-   *  attempt keeps its error and classification as the provider answered them. */
+  /** For an attempt whose conversation cannot continue, being longer than the model accepts or not
+   *  reopened by its harness: whether a new conversation started from a verified handoff, and from
+   *  what, or why the loop stopped. The attempt keeps its error and classification as reported. */
   readonly contextTransition?: ContextTransitionRecord
 }
 
@@ -585,6 +585,7 @@ export class DriverAttemptsExhaustedError extends RuntimeRunStateError {
 
   constructor(cause: unknown, attempts: readonly DriverAttemptRecord[], stop: DriverAttemptStop) {
     const last = attempts[attempts.length - 1]
+    const transition = last?.contextTransition
     const causeText =
       cause instanceof Error
         ? `${errorProperty(cause, 'name')}: ${errMessage(cause)}`
@@ -597,6 +598,9 @@ export class DriverAttemptsExhaustedError extends RuntimeRunStateError {
         (stop === 'repeated-failure' && isContentFilterRefusal(cause)
           ? `: ${CONTENT_FILTER_REASON}; `
           : '; ') +
+        (transition?.outcome === 'refused'
+          ? `no new conversation could replace this one: ${transition.reason}; `
+          : '') +
         (pauses.length === 0
           ? ''
           : `${pauses.length} attempt(s) met an unavailable upstream and paused ` +
@@ -622,7 +626,7 @@ export interface DriverLoopRecord {
   /** Re-entries after a failed drive. A pause on an unavailable upstream is not one, nor is a
    *  stop-pause, nor a context transition. */
   readonly failureRetries: number
-  /** Re-entries in a new conversation after the provider refused the previous one as too long
+  /** Re-entries in a new conversation after the previous one could not continue
    *  (`DriverAttemptRecord.contextTransition` with outcome `started`). Absent on records written
    *  before context transitions. */
   readonly contextTransitions?: number
