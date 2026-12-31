@@ -18,6 +18,7 @@ import {
   createInMemoryRunContext,
 } from '../../src/runtime/supervise/run-context'
 import { meterRuntimeOwnedAccounting } from '../../src/runtime/supervise/scope'
+import { supervise } from '../../src/runtime/supervise/supervise'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import { supervisorAgent } from '../../src/runtime/supervise/supervisor-agent'
 import type {
@@ -27,7 +28,9 @@ import type {
   Settled,
   SpawnJournal,
 } from '../../src/runtime/supervise/types'
+import { testContinuation } from '../helpers/continuation'
 import { jsonRpc } from '../helpers/coordination-http'
+import { coordinationProxy } from '../helpers/coordination-proxy'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { HANG_BOUND_MS } from '../helpers/observable-state'
 import { runtimeToolDeclarations, testAgentProfile } from './test-agent-profile'
@@ -718,11 +721,14 @@ it('names the unread turn below a manager whose own time box passed while the ru
 /** The run's deadline passed while no supervisor ran. A real manager with a harness of its own had
  *  sent one worker: only that worker's turn is read, and nothing new starts (agent-runtime#3311). */
 it.each([
-  { ended: 'finished', status: 'completed' },
-  { ended: 'still runs', status: 'running' },
+  { ended: 'finished', status: 'completed', passes: 'while the run is down' },
+  { ended: 'still runs', status: 'running', passes: 'while the run is down' },
+  { ended: 'finished', status: 'completed', passes: 'while the journal is read' },
+  // Too late for a read window. The root never starts, and its settlement must say what is unread.
+  { ended: 'finished', status: 'completed', passes: 'before the root starts' },
 ])(
-  'after its deadline a resumed run reads the turn below a manager that $ended',
-  async ({ status }) => {
+  'after its deadline a resumed run reads the turn below a manager that $ended ($passes)',
+  async ({ status, passes }) => {
     const directory = await mkdtemp(join(tmpdir(), 'nested-read-window-'))
     const stateFile = join(directory, 'provider.json')
     const provider = durableRetainedProvider(stateFile)
@@ -772,7 +778,7 @@ it.each([
         undefined,
         leaf(),
       )
-    const deadlineMs = 4_000
+    const deadlineMs = 6_000
     const common = {
       runId: 'root',
       budget: { maxIterations: 6, maxTokens: 60, deadlineMs },
@@ -824,9 +830,31 @@ it.each([
         for (const session of Object.values(environment.sessions)) session.status = status
       await writeFile(stateFile, JSON.stringify(state))
       const deadlineAt = startedAt + deadlineMs
-      await new Promise((resolve) => setTimeout(resolve, deadlineAt + 500 - Date.now()))
+      const pastDeadline = () =>
+        new Promise((resolve) => setTimeout(resolve, deadlineAt + 500 - Date.now()))
+      if (passes === 'while the run is down') await pastDeadline()
+      else expect(Date.now(), 'the run is resumed in time').toBeLessThan(deadlineAt)
 
       const restarted = createFileRunContext(join(directory, 'run'), { withDriver: true })
+      let slow = passes !== 'while the run is down'
+      const resumedJournal: SpawnJournal = {
+        beginTree: restarted.journal.beginTree.bind(restarted.journal),
+        loadTree: async (root) => {
+          const events = await restarted.journal.loadTree(root)
+          if (slow && passes === 'while the journal is read') {
+            slow = false
+            await pastDeadline()
+          }
+          return events
+        },
+        appendEvent: async (root, event) => {
+          await restarted.journal.appendEvent(root, event)
+          if (slow && passes === 'before the root starts' && event.kind === 'admission-granted') {
+            slow = false
+            await pastDeadline()
+          }
+        },
+      }
       let refusal: unknown
       const result = await createSupervisor<string, unknown>().run(
         {
@@ -843,6 +871,7 @@ it.each([
         {
           ...restarted,
           ...common,
+          journal: resumedJournal,
           resume: true,
           recoverExecutor: registerRetainedExecutorPreparation(leaf(), ({ spawned }) =>
             spawned.ownedTreeRoot === undefined
@@ -860,23 +889,181 @@ it.each([
       )
       const below = (await restarted.journal.loadTree('root/root:s0')) ?? []
       const seen = JSON.stringify({ result, below })
-      if (status === 'completed') {
+      const read = status === 'completed' && passes !== 'before the root starts'
+      expect(slow, 'the deadline passed at the point this case names').toBe(false)
+      if (read) {
         expect(result.kind, `the finished turn is read back: ${seen}`).toBe('winner')
         expect(JSON.stringify(result)).toContain('durable result')
         const reported = result.kind === 'winner' ? result.resultAfterDeadline : undefined
-        expect(Date.parse(reported ?? '')).toBeGreaterThanOrEqual(deadlineAt)
+        expect(Date.parse(reported ?? ''), 'the report names the passed deadline').toBeGreaterThan(
+          deadlineAt - 1,
+        )
         expect(Date.parse(reported ?? '')).toBeLessThan(Date.now())
       } else expect(result, seen).toMatchObject({ kind: 'no-winner', reason: 'deadline' })
-      expect(refusal, 'no new worker').toMatchObject({ ok: false, reason: 'scope-aborted' })
+      if (passes === 'before the root starts') {
+        const said = result.kind === 'no-winner' ? result.finalCheckError?.message : undefined
+        expect(said, 'a root that never started names the unread turn').toMatch(
+          /may hold a finished result .* the last turn of root:s0:s0/,
+        )
+        expect(refusal, 'the root never started').toBeUndefined()
+      } else
+        expect(refusal, 'no new worker').toMatchObject({ ok: false, reason: 'scope-aborted' })
       expect(turns, 'no new manager turn').toBe(1)
       expect(creates, 'no new environment').toHaveLength(1)
       expect(below.filter((event) => event.kind === 'execution-input')).toHaveLength(1)
-      expect(below.filter((event) => event.kind === 'execution-result')).toHaveLength(
-        status === 'completed' ? 1 : 0,
-      )
+      expect(below.filter((event) => event.kind === 'execution-result')).toHaveLength(read ? 1 : 0)
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
   },
   30_000,
 )
+
+/** A manager with a provider turn of its own. The run is resumed before its deadline and goes on
+ *  with that turn, which never answers. The deadline then ends it as a plain timeout. */
+it('claims no unread result for a manager that was resumed in time and then timed out', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nested-plain-timeout-'))
+  const proxy = await coordinationProxy()
+  const base = durableRetainedProvider(join(directory, 'provider.json'))
+  const runId = 'timed-out-manager'
+  const deadlineMs = 8_000
+  const roles = new Map<string, string>()
+  const director = testAgentProfile('director', {
+    harness: 'claude-code',
+    tools: runtimeToolDeclarations('submit_result'),
+  })
+  const dispatched: string[] = []
+  let resumed = false
+  let watchedAt: number | undefined
+  const wrap = (
+    environment: AgentEnvironment,
+    spawnDirector?: () => Promise<unknown>,
+  ): AgentEnvironment => ({
+    ...environment,
+    async dispatch(turn) {
+      const role = roles.get(environment.id) ?? ''
+      dispatched.push(role)
+      const session = await environment.dispatch!(turn)
+      if (role === 'root' && !resumed) await spawnDirector?.()
+      return session
+    },
+    session(id, options) {
+      const session = environment.session!(id, options)
+      if (!resumed) return session
+      const silent = () => {
+        if (roles.get(environment.id) === 'director') watchedAt ??= Date.now()
+        return new Promise<never>(() => {})
+      }
+      return {
+        ...session,
+        async *events() {
+          yield await silent()
+        },
+        result: silent,
+      }
+    },
+  })
+  const provider: AgentEnvironmentProvider = {
+    ...base,
+    capabilities: async () => ({
+      ...(await base.capabilities()),
+      create: { runtimeAttachments: { mcp: true } },
+    }),
+    async create(input) {
+      const environment = await base.create(input)
+      roles.set(environment.id, typeof input.profile === 'string' ? '' : (input.profile.name ?? ''))
+      const attachment = input.runtimeAttachments?.mcp?.['agent-runtime-coordination']
+      if (attachment?.transport !== 'http') throw new Error('missing coordination attachment')
+      return wrap(environment, () =>
+        jsonRpc(
+          attachment.url,
+          'tools/call',
+          { name: 'spawn_worker', arguments: { profile: director, task: 'Find the answer.' } },
+          { Authorization: `Bearer ${input.env?.AGENT_RUNTIME_COORDINATION_TOKEN}` },
+        ),
+      )
+    },
+    async get(id) {
+      const environment = await base.get!(id)
+      return environment ? wrap(environment) : null
+    },
+  }
+  const context = createFileRunContext(join(directory, 'run'))
+  const run = (journal: SpawnJournal) => {
+    const backend = { backend: 'provider' as const, provider }
+    return supervise(
+      testAgentProfile('root', {
+        harness: 'claude-code',
+        tools: runtimeToolDeclarations('spawn_worker', 'submit_result'),
+      }),
+      'Resolve this with one director.',
+      {
+        runId,
+        runDir: join(directory, 'run'),
+        journal,
+        blobs: context.blobs,
+        backend,
+        driverBackend: backend,
+        budget: { maxIterations: 20, maxTokens: 1_000, deadlineMs },
+        perWorker: { maxIterations: 6, maxTokens: 100 },
+        maxDepth: 3,
+        driverRetry: { enabled: false },
+        retainedAtSettlement: 'keep',
+        teardownConfirmMs: 0,
+        deliverable: { check: () => true },
+        resolveDeliverable: () => ({ check: () => true }),
+        continuation: testContinuation(),
+        coordination: {
+          authentication: {
+            signingKeys: { activeKeyId: 'test', keys: { test: 'test-secret-'.repeat(4) } },
+          },
+          publicUrl: (address) => {
+            proxy.forwardTo(address.port)
+            return `${proxy.url}/manager`
+          },
+        },
+      },
+    )
+  }
+  try {
+    const startedAt = Date.now()
+    // The process loses its storage right after the director's own turn was sent and recorded.
+    await expect(
+      run({
+        beginTree: context.journal.beginTree.bind(context.journal),
+        loadTree: context.journal.loadTree.bind(context.journal),
+        appendEvent: async (root, event) => {
+          await context.journal.appendEvent(root, event)
+          if (
+            root !== runId &&
+            event.kind === 'execution-admitted' &&
+            event.admission.phase === 'dispatched'
+          )
+            throw new Error('the storage is gone')
+        },
+      }),
+    ).rejects.toThrow('the storage is gone')
+
+    resumed = true
+    const result = await run(createFileRunContext(join(directory, 'run')).journal)
+    const events = (await context.journal.loadTree(runId)) ?? []
+    const seen = JSON.stringify({ result, events })
+    expect(watchedAt, `the resumed manager went on with its turn: ${seen}`).toBeLessThan(
+      startedAt + deadlineMs,
+    )
+    expect(dispatched.filter((role) => role === 'director')).toHaveLength(1)
+    expect(result, seen).toMatchObject({ kind: 'no-winner', reason: 'deadline' })
+    const manager = events.find((event) => event.kind === 'spawned' && event.ownedTreeRoot)
+    const ends = events.filter(
+      (event) =>
+        event.id === manager?.id && (event.kind === 'reconciled' || event.kind === 'settled'),
+    )
+    expect(ends, seen).not.toHaveLength(0)
+    expect(JSON.stringify([result, ends]), 'a plain timeout claims no unread result').not.toContain(
+      'may hold a finished result',
+    )
+  } finally {
+    await proxy.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 40_000)

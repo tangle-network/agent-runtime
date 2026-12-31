@@ -10,7 +10,7 @@ import {
   ROOT_DEADLINE_REASON,
 } from './deadline'
 import { type FinalizerSettled, runTree } from './finalizer'
-import { describeUnreadTurns } from './finished-read-back'
+import { describeUnreadTurns, type ReadWindow } from './finished-read-back'
 import { runtimeOwnedScopeOwnerControl } from './materialization'
 import {
   bindScopeRetainedOwnerProvider,
@@ -167,6 +167,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         ...(opened.resumeFrom === undefined
           ? {}
           : { resumedAtMs: Date.parse(opened.runStartedAt) }),
+        ...(opened.readWindow === undefined ? {} : { readWindow: opened.readWindow }),
       })
     } finally {
       await closePlaces()
@@ -361,6 +362,8 @@ interface RootExecution {
 interface RootSettled<Out> {
   readonly actOutcome: { ok: true; out: Out } | { ok: false; error: unknown }
   readonly executionAborted: boolean
+  /** Whether the root's `act` was called: a deadline can pass before its workers are restored. */
+  readonly rootStarted: boolean
   /** Whether every spawned child was ALREADY down at settle. Read before the join barrier, whose
    *  own teardown turns healthy children `down` and misreported a crashed driver as `all-children-down`. */
   readonly allChildrenDownAtSettle: boolean
@@ -468,6 +471,7 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
   return {
     actOutcome,
     executionAborted,
+    rootStarted,
     allChildrenDownAtSettle,
     teardownUnconfirmed: join.teardownUnconfirmed,
   }
@@ -551,6 +555,7 @@ interface RootSettlement<Out> extends RootSettled<Out> {
   readonly runEpochMs: number
   /** When this process took the run over. Absent for a run it began. */
   readonly resumedAtMs?: number
+  readonly readWindow?: ReadWindow
   readonly tree: ReturnType<typeof runTree>
   readonly leakedReservations: ReturnType<BudgetPool['openReservations']>
 }
@@ -584,7 +589,7 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
         spentTotal: accounting.spentTotal,
         usage: accounting.usage,
         providerModel: accounting.providerModel,
-        ...(resumedPastDeadline(settled)
+        ...(onlyRead(settled)
           ? { resultAfterDeadline: new Date(settled.deadline.atMs).toISOString() }
           : {}),
         ...(teardownUnconfirmed.length > 0 ? { teardownUnconfirmed } : {}),
@@ -609,21 +614,26 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
   return noWinner(settled, { error: actOutcome.error })
 }
 
-/** Whether this process took the run over after its deadline, so it only read finished work. */
-function resumedPastDeadline({
-  deadline,
+/** Whether this process took the run over but could only read finished turns, because the deadline
+ *  passed before its root started. */
+function onlyRead({
+  readWindow,
   resumedAtMs,
-}: Pick<RootSettlement<unknown>, 'deadline' | 'resumedAtMs'>): boolean {
-  return resumedAtMs !== undefined && deadline.atMs > 0 && resumedAtMs >= deadline.atMs
+  rootStarted,
+}: Pick<RootSettlement<unknown>, 'readWindow' | 'resumedAtMs' | 'rootStarted'>): boolean {
+  return resumedAtMs !== undefined && (readWindow !== undefined || !rootStarted)
 }
 
-/** The turns an earlier process sent that this run ended without reading back. A run resumed before
- *  its deadline went on with them, so its later deadline is a plain timeout. */
+/** The turns an earlier process sent that this run ended without reading back. A root that started
+ *  before its deadline went on with them, so its later deadline is a plain timeout. */
 async function unreadAtDeadline(
-  settled: Pick<RootSettlement<unknown>, 'deadline' | 'journal' | 'opts' | 'resumedAtMs'>,
+  settled: Pick<
+    RootSettlement<unknown>,
+    'journal' | 'opts' | 'readWindow' | 'resumedAtMs' | 'rootStarted'
+  >,
 ): Promise<DriverRejection | undefined> {
   const { journal, opts, resumedAtMs } = settled
-  if (resumedAtMs === undefined || !resumedPastDeadline(settled)) return undefined
+  if (resumedAtMs === undefined || !onlyRead(settled)) return undefined
   const unread = await describeUnreadTurns(journal, opts.runId, resumedAtMs, ROOT_DEADLINE_REASON)
   return unread === undefined ? undefined : { error: new RuntimeRunStateError(unread) }
 }
