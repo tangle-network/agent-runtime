@@ -14,11 +14,7 @@ import type { HarnessTranscriptEvidence } from '../../harness-transcript'
 import type { RetainedRunEffect } from '../../retained-run-types'
 import type { DriverAttemptRecord, DriverAttemptStop } from '../driver-attempt-evidence'
 import type { GoodWhen, WorkJudgement } from '../judgement'
-import type {
-  EvidencePendingEvent,
-  RetainedPendingCause,
-  SpentKeyRefusal,
-} from '../retained-executor'
+import type { EvidencePendingEvent, RetainedPendingCause } from '../retained-executor'
 import type { Budget, BudgetViolation, Spend } from './accounting'
 import type {
   ExecutionBindingReceipt,
@@ -202,7 +198,10 @@ export type SpawnEvent =
        * when the node stays open because its tree still holds work in doubt; its recovery then
        * starts a new invocation. On a run's root, a recorded operator reopen does too.
        */
-      final?: { stop: DriverAttemptStop; refusal: SpentKeyRefusal }
+      final?: {
+        stop: DriverAttemptStop
+        refusal: { readonly code: string; readonly status: number; readonly error: string }
+      }
       /** The provider's answer to the stop Runtime requested, when the invocation had dispatched. */
       stop?: { executionId: string; effect: RetainedRunEffect; error?: string }
       seq: number

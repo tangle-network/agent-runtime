@@ -93,13 +93,6 @@ export interface GateRequest {
   readonly default?: { readonly choice: string; readonly at: string }
 }
 
-/** Which question of a gate a ledger row is about. */
-export interface RouteGateQuestion {
-  readonly visit: number
-  /** {@link GateRequest.digest}. Absent for a decision that Runtime 17 journaled. */
-  readonly digest?: string
-}
-
 /** The answer to one gate visit: route on a choice, or end the run. `by` names who decided and
  *  rides the decision's ledger row. `note` is that person's feedback: it is journaled with the
  *  decision, and a choice hands it to the next node as `/note`. */
@@ -249,8 +242,9 @@ export type RouteFlowEvent =
       readonly sourceWorkers?: readonly string[]
       /** A gate decision: who decided and what. `replayed` decisions are already journaled. */
       readonly gate?: GateDecisionRecord & { readonly replayed?: boolean }
-      /** On a row into a gate, what it asks; on a decision's row, what was decided. */
-      readonly question?: RouteGateQuestion
+      /** On a row into a gate, what it asks; on a decision's row, what was decided. Without a
+       *  digest for a decision that Runtime 17 journaled. */
+      readonly question?: Pick<GateRequest, 'visit' | 'digest'>
       /** Beside `gate`: the decision's number, and the worker whose result was routed last before. */
       readonly followed?: { readonly nth: number; readonly after: string }
       /** The seeded choice this traversal made: the edge's seed, the index drawn and the list's

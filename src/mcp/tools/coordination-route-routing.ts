@@ -19,11 +19,11 @@ import { resolveJsonPointer, textBytes, workerSettlement } from './coordination-
 import type { ContinuityMode } from './coordination-messages'
 import type { JournalReplay } from './coordination-replay'
 import type {
+  GateRequest,
   RouteDrawRecord,
   RouteFlow,
   RouteFlowEvent,
   RouteGate,
-  RouteGateQuestion,
   RouteMatch,
   RouteNodeBudget,
   RouteOnSettleEdge,
@@ -159,7 +159,7 @@ type RouteStep = {
     readonly drawn: ReturnType<typeof drawFor> | undefined
     /** What it asks the gate it reaches. */
     readonly asks?: {
-      readonly question: RouteGateQuestion
+      readonly question: Pick<GateRequest, 'visit' | 'digest'>
       readonly evidence: Record<string, unknown>
     }
   }
@@ -708,7 +708,7 @@ async function takeStep(
 function openGate(
   state: FlowState,
   id: string,
-  question: RouteGateQuestion,
+  question: Pick<GateRequest, 'visit' | 'digest'>,
   evidence: Record<string, unknown>,
 ): void {
   const run = (replayed: boolean): Promise<void> =>
@@ -731,7 +731,7 @@ function openGate(
 async function decide(
   state: FlowState,
   id: string,
-  question: RouteGateQuestion,
+  question: Pick<GateRequest, 'visit' | 'digest'>,
   evidence: Record<string, unknown>,
   replayed: boolean,
 ): Promise<void> {

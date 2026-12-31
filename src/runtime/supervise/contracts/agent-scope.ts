@@ -2,7 +2,6 @@ import type { HarnessTranscriptCapture } from '../../harness-transcript'
 import type { ReservationShortfall } from '../budget'
 import type { FinalizerSettled } from '../finalizer'
 import type { ExecutorProgress, WorkerProgress } from '../progress'
-import type { RecordedOrder } from '../recorded-order'
 import type { TraceSource } from '../trace-source'
 import type { Spend } from './accounting'
 import type { NodeExecutionIdentity } from './execution-identity'
@@ -266,7 +265,25 @@ export interface ResumedWork<Out> {
   readonly settled: ReadonlyArray<Settled<Out>>
   readonly view: TreeView
   /** The order in which the prior processes acted on this work: a replay repeats it. */
-  readonly order?: RecordedOrder
+  readonly order?: {
+    /** Every settled worker, in the order its result was acted on. */
+    readonly workers: ReadonlyArray<NodeId>
+    /** Every gate decision, by its number `nth` in the order the flow followed them. `after` names
+     *  the worker whose result was the last one routed before it. Runtime 17 followed a decision at
+     *  the gate itself, before any other result, and wrote neither. */
+    readonly decisions: ReadonlyArray<{
+      readonly gate: string
+      readonly visit: number
+      readonly nth: number
+      readonly after?: NodeId
+    }>
+    /** Every question a gate was asked. Runtime 17 left only its decisions, without a digest. */
+    readonly questions: ReadonlyArray<{
+      readonly gate: string
+      readonly visit: number
+      readonly digest?: string
+    }>
+  }
   /**
    * Keyed assignments from the prior journal: `SpawnOpts.key` → what the journal proves about it.
    * `completed`/`down` carry the rehydrated settlement; `in-doubt` means the spawn was journaled

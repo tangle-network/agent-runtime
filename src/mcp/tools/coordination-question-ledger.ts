@@ -9,7 +9,6 @@ import type {
   QuestionEscalationRecord,
   QuestionInput,
   QuestionRecord,
-  SilentQuestionDecision,
 } from './coordination-questions'
 
 const statusAfter = (decision: QuestionDecision): QuestionRecord['status'] =>
@@ -85,7 +84,7 @@ export function createQuestionLedger({
   /** Record a decision that sends the worker nothing, so a restarted manager still knows it. */
   const recordDecision = async (
     questionId: string,
-    decision: SilentQuestionDecision,
+    decision: Exclude<QuestionDecision, { readonly kind: 'answer' }>,
   ): Promise<QuestionRecord> => {
     await bus.publish({ type: 'question-decision', questionId, decision }, { queue: false })
     return decideQuestion(questionId, decision)

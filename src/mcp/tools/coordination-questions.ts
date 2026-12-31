@@ -39,9 +39,6 @@ export type QuestionDecision =
       readonly reason: string
     }
 
-/** A decision that sends the asker nothing. An answer is recorded by its delivery instead. */
-export type SilentQuestionDecision = Exclude<QuestionDecision, { readonly kind: 'answer' }>
-
 export interface QuestionRecord extends Question {
   readonly status: 'open' | 'answered' | 'deferred' | 'escalated'
   readonly decision?: QuestionDecision
