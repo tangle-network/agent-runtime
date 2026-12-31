@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { FileObserverJournal } from '../../src/durable/observer-journal'
 import { projectPursuit } from '../../src/durable/observer-projection'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
+import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
 import { createExecutor, createSupervisor, resolveSandboxClient } from '../../src/runtime'
 import { driverChild } from '../../src/runtime/supervise/driver-executor'
 import { finalizeBestDelivered } from '../../src/runtime/supervise/finalizer'
@@ -487,6 +488,7 @@ describe('pursuit projection usage and totals', () => {
     const context = createFileRunContext(runDir, { withDriver: true })
     let answered: Settled<unknown> | null = null
     let next: ReturnType<Scope<unknown>['spawn']> | undefined
+    let told: unknown
     try {
       const result = await createSupervisor<unknown, unknown>().run(
         {
@@ -507,6 +509,15 @@ describe('pursuit projection usage and totals', () => {
               label: 'next',
               budget: { maxUsd: 1 },
             })
+            const { tools } = createCoordinationTools({
+              scope,
+              blobs: context.blobs,
+              makeWorkerAgent: () => httpLeaf('counted', url),
+              perWorker: { maxIterations: 1 },
+            })
+            const tool = tools.find(({ name }) => name === 'spawn_worker')!
+            expect(JSON.stringify(tool.inputSchema)).toContain('This run has a dollar limit.')
+            told = await tool.handler({ profile: testAgentProfile('counted'), task: 'Count.' })
             if (answered?.kind !== 'done') return undefined
             const { kind: status, verdict, outRef } = answered
             return await finalizeBestDelivered(
@@ -530,6 +541,13 @@ describe('pursuit projection usage and totals', () => {
         ok: false,
         reason: 'budget-exhausted',
         shortfalls: [{ channel: 'usd', closedByUnknownSpend: true }],
+      })
+      // The manager reads the way out, which is no larger dollar limit.
+      expect(told).toMatchObject({
+        error: 'budget-exhausted',
+        reason: expect.stringMatching(
+          /usd is closed.*re-run without `maxUsd`, with `maxIterations`/,
+        ),
       })
     } finally {
       server.close()

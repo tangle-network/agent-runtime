@@ -40,7 +40,10 @@ export function spawnBudgetArg(opts: CoordinationToolsOptions) {
       'Optional per-spawn budget that merges over the per-worker default (per field). ' +
       'Only set the ceilings this sub-task needs raised; the conserved pool still fences, and a ' +
       'spawn is admitted only when what it asks fits in what is free now.' +
-      (usdCapped ? '' : ' This run has no dollar limit, so a budget takes no maxUsd.'),
+      (usdCapped
+        ? ' This run has a dollar limit. It closes for good once a worker finishes whose cost ' +
+          'nobody reported, and then no further worker starts.'
+        : ' This run has no dollar limit, so a budget takes no maxUsd.'),
     properties: {
       maxIterations: { type: 'number', minimum: 0 },
       maxTokens: { type: 'number', minimum: 0 },
@@ -144,9 +147,13 @@ export function spawnRefusalReason(
       if (shortfalls === undefined || shortfalls.length === 0) {
         return "the conserved pool refused this spawn (budget-exhausted): the run's remaining budget cannot cover this worker's budget"
       }
-      if (shortfalls.some((shortfall) => shortfall.closedByUnknownSpend === true)) {
-        const closed = shortfalls.find((shortfall) => shortfall.closedByUnknownSpend === true)!
-        return `the run pool refused this spawn: ${shortfallClause(closed)}; the caller must re-run with a measurable or larger root budget`
+      const closed = shortfalls.find((shortfall) => shortfall.closedByUnknownSpend === true)
+      if (closed !== undefined) {
+        const way =
+          closed.channel === 'usd'
+            ? 'without `maxUsd`, with `maxIterations` or `deadlineMs`, or `maxTokens` where the workers report tokens'
+            : 'with a measurable or larger root budget'
+        return `the run pool refused this spawn: ${shortfallClause(closed)}; the caller must re-run ${way}`
       }
       return `the run pool refused this spawn: ${shortfalls.map(shortfallClause).join('; ')}; or ask the caller for a larger root budget`
     }
