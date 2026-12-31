@@ -2,12 +2,15 @@ import { closesCursorSlot } from '../../durable/spawn-journal/event-index'
 import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
+import { NATIVE_STOP_UNCONFIRMED } from '../environment-close-answer'
 import { errMessage } from './error-message'
+import { journaledCustody } from './journaled-custody'
 import { isTerminalNodeStatus } from './node-status'
 import {
   closeRetainedSlots,
   hasRetriableTeardowns,
   nestedManagerScopeReaders,
+  NestedScopeNeverMountedError,
   RETAINED_RELEASE_TIMEOUT_MS,
   retainedReleasers,
   retainedSlotClosers,
@@ -21,7 +24,6 @@ import { appendEnvironmentTeardown } from './scope-settlement'
 import { releasedChildPayload, terminalDownEvent } from './terminal-record'
 import type {
   EnvironmentTeardownReceipt,
-  HeldEnvironment,
   HeldRelease,
   NodeId,
   RetainedExecutionState,
@@ -30,22 +32,24 @@ import type {
   SpawnJournal,
 } from './types'
 
-/** The machines that a manager's own tree admitted and never saw destroyed. */
-async function journaledEnvironments(
+/** Close a manager that never mounted its scope as unconfirmed, and name what its journal knows. */
+async function nameUnreachedMachines(
+  child: LiveChild,
   journal: SpawnJournal,
-  treeRoot: NodeId,
-): Promise<HeldEnvironment[]> {
-  const held = new Map<string, HeldEnvironment>()
-  const { trees } = await loadSpawnForest(journal, treeRoot)
-  for (const event of trees.flatMap((tree) => tree.events)) {
-    if (event.kind === 'execution-admitted' && event.admission.phase === 'environment') {
-      const { provider, environmentId } = event.admission
-      held.set(environmentId, { provider, environmentId })
-    } else if (event.kind === 'environment-teardown' && event.destroyed) {
-      held.delete(event.environmentId)
-    }
+  cause: NestedScopeNeverMountedError,
+): Promise<void> {
+  // Nothing in this process can reach those machines, now or on another sweep.
+  child.teardownPermanent = true
+  let gap = ''
+  try {
+    const custody = journaledCustody(await loadSpawnForest(journal, child.ownedTreeRoot!))
+    child.unaskedEnvironments = [...custody.held.values()].flat()
+    if (custody.unknown.size > 0)
+      gap = `; the journal cannot name the machine of ${[...custody.unknown].join(', ')}`
+  } catch (error) {
+    gap = `; its machines cannot be named, because its journal could not be read: ${errMessage(error)}`
   }
-  return [...held.values()]
+  child.teardownDetail = `${cause.message}; ${NATIVE_STOP_UNCONFIRMED}${gap}`
 }
 
 /** Release settled child environments and close their retained journal slots. */
@@ -194,18 +198,6 @@ export function bindChildTeardown<Out>(
           child,
         ): Promise<{ child: LiveChild; receipts: ReadonlyArray<EnvironmentTeardownReceipt> }> => {
           child.cleanupConfirmed = false
-          if (child.ownedTreeRoot !== undefined && child.readNestedScope?.() === undefined) {
-            // It ended before it took its workers back, so its executor knows of none: an empty
-            // answer from it is no release. Nothing here can reach them, now or on another sweep.
-            child.teardownPermanent = true
-            child.teardownDetail =
-              'the manager ended before it took its workers back; no machine was asked to stop'
-            child.unaskedEnvironments = await journaledEnvironments(
-              args.journal,
-              child.ownedTreeRoot,
-            ).catch(() => [])
-            return { child, receipts: [] }
-          }
           const bound = new AbortController()
           const timer = setTimeout(
             () =>
@@ -237,7 +229,9 @@ export function bindChildTeardown<Out>(
               }
             }
             return { child, receipts }
-          } catch {
+          } catch (error) {
+            if (error instanceof NestedScopeNeverMountedError)
+              await nameUnreachedMachines(child, args.journal, error)
             // The executor answered with no receipt at all. Nothing can be named, so the node
             // stays unconfirmed rather than being receipted as released.
             return { child, receipts: [] }

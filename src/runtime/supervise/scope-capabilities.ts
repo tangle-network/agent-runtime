@@ -310,6 +310,15 @@ export function unconfirmedTeardowns(scope: Scope<unknown>): ReadonlyArray<Uncon
   ]
 }
 
+/** A manager's executor was asked to release what it holds before it had mounted its scope: it
+ *  knows of no worker and no machine, which is not the same as holding none. */
+export class NestedScopeNeverMountedError extends Error {
+  constructor() {
+    super('the manager ended before it took its workers back, so no machine was asked to stop')
+    this.name = 'NestedScopeNeverMountedError'
+  }
+}
+
 /** @internal Let the settlement retry reach the scope a recursive executor owns. */
 export function registerNestedTeardownScope(
   executor: object,
