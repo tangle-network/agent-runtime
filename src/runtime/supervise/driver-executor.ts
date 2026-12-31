@@ -39,6 +39,7 @@ import {
   startScopeRecoveries,
   unconfirmedTeardowns,
 } from './scope'
+import { nestedTeardownScopes } from './scope-capabilities'
 import type { TraceSource } from './trace-source'
 import { attestNestedDriverTreeOwner, driverRuntime, nestedDriverTreeRoot } from './tree-key'
 import type {
@@ -531,12 +532,7 @@ export function withDriverExecutor(base: ExecutorRegistry): ExecutorRegistry {
           succeeded: true as const,
           value: ((_ignored, context) =>
             isDriverSpec(spec) && spec.leaf?.deliverable
-              ? attestNestedDriverTreeOwner(
-                  gateFactoryOnDeliverable(driverExecutorFactory, spec.leaf.deliverable)(
-                    spec,
-                    context,
-                  ),
-                )
+              ? checkedDriverExecutor(spec, spec.leaf.deliverable, context)
               : driverExecutorFactory(spec, context)) as ExecutorFactory<Out>,
         }
       }
@@ -548,6 +544,25 @@ export function withDriverExecutor(base: ExecutorRegistry): ExecutorRegistry {
       }
     },
   }
+}
+
+/** A driver whose result a check decides. The check's wrapper owns the same nested tree as the
+ *  driver inside it, so it answers for the same scope: without that, a settled worker's own machine
+ *  was never released. */
+function checkedDriverExecutor(
+  spec: AgentSpec,
+  deliverable: DeliverableSpec<unknown>,
+  context: ExecutorContext,
+): Executor<unknown> {
+  let readScope: () => Scope<unknown> | undefined = () => undefined
+  const factory: ExecutorFactory<unknown> = (ownSpec, ownContext) => {
+    const driver = driverExecutorFactory(ownSpec, ownContext)
+    readScope = nestedTeardownScopes.get(driver) ?? readScope
+    return driver
+  }
+  const checked = gateFactoryOnDeliverable(factory, deliverable)(spec, context)
+  registerNestedTeardownScope(checked, () => readScope())
+  return attestNestedDriverTreeOwner(checked)
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────
