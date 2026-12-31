@@ -1809,6 +1809,7 @@ describe('retained environments at root settlement', () => {
     expect(fleet.environments()).toHaveLength(1)
 
     restarted = true
+    const hookEvents: RuntimeHookEvent[] = []
     const result = await createSupervisor<unknown, unknown>().run(
       {
         name: 'root',
@@ -1833,6 +1834,7 @@ describe('retained environments at root settlement', () => {
           }),
         ),
         teardownConfirmMs: 5_000,
+        hooks: { onEvent: (event) => void hookEvents.push(event) },
       },
     )
     expect(result).toMatchObject({
@@ -1843,6 +1845,11 @@ describe('retained environments at root settlement', () => {
     if (!finishes) return
     // Runtime asked again for the worker's machine, below a manager that had been recovered.
     expect(result.teardownUnconfirmed).toBeUndefined()
+    // An observer reads the doubt that the settlement had.
+    expect(childPayloads(hookEvents, 'root:s0').at(-1)?.payload).toMatchObject({
+      status: 'done',
+      unprovenStop: expect.stringContaining('HTTP 503'),
+    })
   })
 
   it.each(['finishes', 'is cancelled'])(

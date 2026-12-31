@@ -342,6 +342,7 @@ export async function finalizeSettlement<Out>(
         outRef: settlement.outRef,
         score: settlement.verdict?.score,
         valid: settlement.verdict?.valid,
+        ...(unprovenStop === undefined ? {} : { unprovenStop }),
         spent: settlement.spent,
         budget,
         ...(subtree === undefined ? {} : { subtree }),
