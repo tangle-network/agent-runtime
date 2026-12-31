@@ -248,8 +248,8 @@ export interface UnconfirmedTeardown {
   readonly attempts?: number
   /** Why the last attempt did not confirm destruction. */
   readonly detail?: string
-  /** Nothing is left to release; only the stop of the node's agent is without proof. Never set
-   *  beside `environments` or `kept`. Its absence is no proof of a stop. */
+  /** The stop of the node's agent is without proof, and asking again cannot prove it. Any
+   *  `environments` or `kept` named beside it come first. Its absence is no proof of a stop. */
   readonly stopUnproven?: boolean
 }
 

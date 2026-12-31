@@ -8,22 +8,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
-import {
-  InMemoryResultBlobStore,
-  InMemorySpawnJournal,
-} from '../../src/durable/in-memory-spawn-stores'
 import { NATIVE_STOP_UNCONFIRMED } from '../../src/runtime/environment-close-answer'
 import type { BridgeSeam } from '../../src/runtime/supervise/bridge-config'
 import { bridgeExecutor } from '../../src/runtime/supervise/bridge-executor'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
-import { createFileRunContext } from '../../src/runtime/supervise/run-context'
-import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
+import { driverChild } from '../../src/runtime/supervise/driver-executor'
+import {
+  createFileRunContext,
+  createInMemoryRunContext,
+} from '../../src/runtime/supervise/run-context'
 import { supervise } from '../../src/runtime/supervise/supervise'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type {
   Agent,
   AgentSpec,
   Budget,
+  HeldEnvironment,
   Scope,
   Settled,
   UsageEvent,
@@ -110,12 +110,23 @@ async function runOpenTurn(
   return { executor, ended }
 }
 
-/** Supervise one Bridge worker until it settles. With `stopWhen` it is aborted at that moment. */
+interface WorkerCase {
+  /** Abort the worker at this moment. */
+  readonly stopWhen?: Promise<void>
+  readonly maxUsd?: number
+  /** An environment that the worker holds beside its Bridge run. */
+  readonly holds?: HeldEnvironment
+  /** How many managers stand between the root and the worker. */
+  readonly managers?: number
+}
+
+/** Supervise one Bridge worker, or the managers above it, until the root's child settles. */
 async function superviseWorker(
   bridgeUrl: string,
   workerProfile: AgentProfile,
-  { stopWhen, maxUsd }: { stopWhen?: Promise<void>; maxUsd?: number } = {},
+  { stopWhen, maxUsd, holds, managers = 0 }: WorkerCase = {},
 ) {
+  const context = createInMemoryRunContext({ withDriver: true })
   const worker = {
     name: 'bridge-worker',
     act: async () => undefined,
@@ -123,26 +134,45 @@ async function superviseWorker(
       profile: workerProfile,
       harness: null,
       executorFactory: (_spec, ctx) =>
-        bridgeExecutor(
-          { profile: workerProfile, harness: null },
-          {
-            signal: ctx.signal,
-            node: ctx.node,
-            seams: { bridge: { bridgeUrl, bridgeBearer: 'test' } },
-          },
+        Object.assign(
+          bridgeExecutor(
+            { profile: workerProfile, harness: null },
+            {
+              signal: ctx.signal,
+              node: ctx.node,
+              seams: { bridge: { bridgeUrl, bridgeBearer: 'test' } },
+            },
+          ),
+          holds === undefined ? {} : { heldEnvironments: () => [holds] },
         ),
     },
   } as Agent<unknown, unknown> & { executorSpec: AgentSpec }
-  const budget: Budget = {
+  let child: Agent<unknown, unknown> = worker
+  let budget: Budget = {
     maxIterations: 4,
     maxTokens: 1_000,
     ...(maxUsd === undefined ? {} : { maxUsd }),
+  }
+  for (let level = 1; level <= managers; level += 1) {
+    const name = `manager-${level}`
+    const below = { agent: child, budget }
+    const act = async (_task: unknown, scope: Scope<unknown>) => {
+      const spawned = scope.spawn(below.agent, 'work', {
+        label: below.agent.name,
+        budget: below.budget,
+      })
+      if (!spawned.ok) throw new Error(spawned.reason)
+      await scope.next()
+      return 'led'
+    }
+    child = driverChild(testAgentProfile(name), { name, act }, context.journal)
+    budget = { maxIterations: 4 + level, maxTokens: 1_000 * (level + 1), maxUsd: level / 10 }
   }
   let settled: Settled<unknown> | undefined
   const root: Agent<unknown, unknown> = {
     name: 'root',
     async act(_task, scope: Scope<unknown>) {
-      const spawned = scope.spawn(worker, 'work', { label: 'bridge-worker', budget })
+      const spawned = scope.spawn(child, 'work', { label: child.name, budget })
       if (!spawned.ok) throw new Error(spawned.reason)
       if (stopWhen !== undefined) {
         await stopWhen
@@ -160,9 +190,7 @@ async function superviseWorker(
     },
     teardownConfirmMs: 5_000,
     runId: 'unknown-bridge-ending',
-    journal: new InMemorySpawnJournal(),
-    blobs: new InMemoryResultBlobStore(),
-    executors: createExecutorRegistry(),
+    ...context,
   })
   return { settled, unconfirmed: result.teardownUnconfirmed ?? [] }
 }
@@ -269,6 +297,31 @@ describe('a Bridge run that ended as unknown', () => {
     const { journal } = createFileRunContext(runDir, { withDriver: true })
     const events = (await journal.loadTree('unproven-lead')) ?? []
     expect(events.filter((event) => event.kind === 'teardown-unconfirmed')).toMatchObject([row])
+  })
+
+  it('leaves two managers their answers when the row below names an environment', async () => {
+    const turns: FakeBridgeTurn[] = []
+    bridge = await startFakeBridge(
+      (body, res) => {
+        turns.push(body)
+        streamTurn(res, body, 'RESULT=42')
+      },
+      () => 'unknown',
+    )
+    const holds = { provider: 'files', environmentId: 'kept-1', keptFor: 'evidence' } as const
+    const { settled, unconfirmed } = await superviseWorker(bridge.url, planProfile, {
+      maxUsd: CROSSED_BY_ONE_TURN,
+      holds,
+      managers: 2,
+    })
+    expect(settled).toMatchObject({ kind: 'done', out: 'led' })
+    expect(unconfirmed.map((row) => row.label)).toEqual(['manager-2', 'manager-1', 'bridge-worker'])
+    for (const row of unconfirmed) {
+      expect(row).toMatchObject({ status: 'done', stopUnproven: true })
+      expect(row.kept).toContainEqual(holds)
+      expect(row.detail).toMatch(/^Look after the environments named here first\. The stop of/u)
+      expect(row.detail).toContain(unproven(turns[0]?.run_id))
+    }
   })
 
   it('answers every cancel with unknown', async () => {

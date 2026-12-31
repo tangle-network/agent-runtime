@@ -167,19 +167,26 @@ export function unconfirmedTeardownOf(child: LiveChild, releasing: boolean): Unc
     // The read is contractually non-throwing; one that throws names nothing rather than failing
     // the barrier that reports the leak.
   }
+  const { teardownDetail } = child
+  const stopUnproven = child.stopUnproven === true
+  // One row, one order: what still exists comes before what nobody can ask again.
+  const environmentsFirst = stopUnproven && environments.length + kept.length > 0
   return Object.freeze({
     id: child.id,
     label: child.label,
     runtime: child.runtime,
     status: child.status,
-    // A row that names an environment has something left to decide, so it never says otherwise.
-    ...(child.stopUnproven === true && environments.length + kept.length === 0
-      ? { stopUnproven: true }
-      : {}),
+    ...(stopUnproven ? { stopUnproven } : {}),
     ...(environments.length === 0 ? {} : { environments: Object.freeze(environments) }),
     ...(kept.length === 0 ? {} : { kept: Object.freeze(kept) }),
     ...(child.teardownAttempts > 0 ? { attempts: child.teardownAttempts } : {}),
-    ...(child.teardownDetail === undefined ? {} : { detail: child.teardownDetail }),
+    ...(teardownDetail === undefined
+      ? {}
+      : {
+          detail: environmentsFirst
+            ? `Look after the environments named here first. The stop of an agent is unproven: ${teardownDetail}`
+            : teardownDetail,
+        }),
   })
 }
 
