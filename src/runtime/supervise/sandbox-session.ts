@@ -34,6 +34,7 @@ import type { Inbox, InboxLease } from './inbox'
 import { concreteProfileModel } from './model-policy'
 import type { ExecutorProgress } from './progress'
 import {
+  beginBoxTurn,
   cancelSandboxSession,
   creditSandboxCall,
   newSandboxSessionRun,
@@ -88,7 +89,7 @@ export interface SteerableSandboxArgs {
   readonly taskToPrompt: (task: unknown) => string
   readonly options?: SandboxSteeringOptions
   readonly loopCtx?: Partial<Omit<ExecCtx, 'sandboxClient' | 'signal'>>
-  /** Inherited `TRACE_ID` / `PARENT_SPAN_ID`, merged into `CreateSandboxOptions.env` so the
+  /** Inherited `TRACEPARENT`, merged into `CreateSandboxOptions.env` so the
    *  worker's spans join the supervisor's trace. Absent when the run records no spans. */
   readonly traceEnv?: Record<string, string>
   readonly contentRef: (prefix: string, value: unknown) => string
@@ -303,6 +304,7 @@ async function* runSandboxTurn(
   let events: AsyncIterable<SandboxEvent>
   let sawLlmCall = false
   const outcomeTracker = createAgentRunOutcomeTracker()
+  beginBoxTurn(run)
   try {
     if (!run.handle) {
       const opened = await lineage.start(spec, prompt, turnController.signal, promptOptions)

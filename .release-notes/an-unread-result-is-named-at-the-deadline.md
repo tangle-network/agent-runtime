@@ -1,0 +1,3 @@
+type: patch
+---
+A run that is resumed after its deadline now reads back every turn that finished while it was down: the root's own, a manager's, a worker's that holds a Runtime tool such as `submit_result`, and those of the workers below a manager. It gets one window of `finished-result-read-seconds` (120 by default) for the whole tree, in which no new turn, worker or environment starts. A run that wins this way names its passed deadline in `resultAfterDeadline`. When a result still cannot be read, or a manager's own time box had passed, the settlement names each agent whose last turn has no recorded result; a run that ended on its deadline says so in `finalCheckError`.

@@ -60,6 +60,13 @@ export interface ScopeArgs {
   /** Journal/blob root key the supervisor `beginTree`'d. */
   readonly root: NodeId
   readonly rootDeadlineAtMs?: number
+  /** Open while a run that was resumed after its deadline reads finished turns back. */
+  readonly readWindow?: {
+    /** The recorded deadline. It has passed, so nothing new starts. */
+    readonly passedAtMs: number
+    /** When the root, its managers and their open turns are stopped: one instant for the tree. */
+    readonly untilMs: number
+  }
   /** The reservation pool for this scope: the root total or one nested allocated partition. */
   readonly pool: BudgetPool
   /** Append-only spawn journal; this scope writes `spawned` + `settled` records. */
@@ -192,6 +199,8 @@ export interface ChildAdmission {
   /** When Runtime stops this child for time, whatever it does: the run's deadline, or its own time
    *  box when check-ins are off. Absent when nothing does. */
   stopAtMs?: number
+  /** The end of the open read window this child was recovered in, also for its cleanup. */
+  readUntilMs?: number
   /** The admission gate this child currently waits on; absent once admitted. Mirrored onto the
    *  live tree so a manager can see WHY a queued worker has not started. */
   gate?: 'budget' | 'slot' | 'seat'

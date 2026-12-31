@@ -5,7 +5,7 @@ import {
   assertProvenClose,
   unprovenCloseOf,
 } from '../environment-close-answer'
-import { describeRetainedNativeStops, stopRetainedNativeExecution } from '../retained-native-stop'
+import { describeRetainedNativeStops } from '../retained-native-stop'
 import { runAbortable } from './abortable'
 import { type EnvironmentRelease, scopeEnvironmentPlace } from './environment-places'
 import { errMessage } from './error-message'
@@ -24,7 +24,7 @@ import {
   unusableEnvironmentIds,
 } from './retained-owner-evidence'
 import { stagedModelSelection } from './retained-owner-model-selection'
-import { retentionHoldRefusal, unsettledOwnerRuns } from './retained-owner-release'
+import { retentionHoldRefusal, stopOwnerRun, unsettledOwnerRuns } from './retained-owner-release'
 import { type OwnerState, owners } from './retained-owner-state'
 import { scopeRetainedOwnerTurnEnded } from './retained-owner-turn-lifecycle'
 import type { Scope, SpawnEvent } from './types'
@@ -199,7 +199,7 @@ export async function releaseRetiredScopeOwnerEnvironments(
     const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(30_000)])
     const stops = await Promise.all(
       unsettledOwnerRuns(owned, args.nodeId, provider.name, environmentId).map((controlRef) =>
-        stopRetainedNativeExecution({ provider, controlRef, signal, now: args.now }),
+        stopOwnerRun(state, provider, controlRef, signal),
       ),
     )
     if (stops.some(({ effect }) => effect !== 'cancelled' && effect !== 'not_live'))
@@ -251,7 +251,9 @@ async function retireCheckpointed(
     event.environmentId === environmentId
   if (owned.some(unusable)) return undefined
   const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(30_000)])
-  const teardown = (row: Pick<EnvironmentTeardown, 'destroyed' | 'detail' | 'modelSelection'>) =>
+  const teardown = (
+    row: Pick<EnvironmentTeardown, 'destroyed' | 'detail' | 'modelSelection' | 'stopUnproven'>,
+  ) =>
     args.journal.appendEvent(args.rootId, {
       kind: 'environment-teardown',
       id: args.nodeId,
@@ -295,7 +297,21 @@ async function retireCheckpointed(
       signal,
       'seat change retirement timed out',
     )
-    assertProvenClose(name, answer)
+    try {
+      assertProvenClose(name, answer)
+    } catch (error) {
+      // The next process finds no environment here, and must not read that as gone. One record says
+      // so, however often a provider that builds the environment again answers the same.
+      const recorded = owned.some(
+        (event) =>
+          event.kind === 'environment-teardown' &&
+          event.stopUnproven === true &&
+          event.environmentId === environmentId,
+      )
+      if (!recorded)
+        await teardown({ destroyed: false, detail: errMessage(error), stopUnproven: true })
+      throw error
+    }
   }
   await teardown({
     destroyed: true,

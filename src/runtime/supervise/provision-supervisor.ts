@@ -351,16 +351,14 @@ export async function provisionSupervisor(
       if (workerStatus === 'running') {
         throw new Error(`Runtime supervisor worker '${workerId}' did not reach a terminal state`)
       }
-      // An unproven stop is named in the journal; nothing of it is left to release.
-      const unreleased = runResult?.teardownUnconfirmed?.filter((node) => !node.stopUnproven) ?? []
-      if (unreleased.length > 0) {
-        const environments = unreleased.flatMap((node) =>
+      if (runResult?.teardownUnconfirmed?.length) {
+        const environments = runResult.teardownUnconfirmed.flatMap((node) =>
           (node.environments ?? []).map(
             (environment) => `${environment.provider}:${environment.environmentId}`,
           ),
         )
         throw new Error(
-          `Runtime supervisor cleanup could not confirm ${unreleased.length} resource(s) released${
+          `Runtime supervisor cleanup could not confirm ${runResult.teardownUnconfirmed.length} resource(s) released${
             environments.length > 0 ? `; environments still held: ${environments.join(', ')}` : ''
           }`,
         )

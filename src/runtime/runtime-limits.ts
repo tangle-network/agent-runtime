@@ -82,15 +82,28 @@ export const RUNTIME_LIMITS = Object.freeze([
     1800,
     'How long a running turn may go without output from its model while no tool call, subagent or ' +
       'question is open. Applies only where the stream reports a tool call when the call starts, ' +
-      'so a long quiet tool is never cut. Reached: the exact execution is stopped, and after the ' +
-      'provider confirms the stop the turn goes on in the same session: a worker continues, up to ' +
-      '`same-cause-attempts` silent turns in a row without text or a tool call, and a manager is ' +
-      'driven again. A worker that writes a little in every silent turn starts the count again, so ' +
+      'so a quiet tool is not a silent model. Reached: the exact execution is stopped, and ' +
+      'after the provider confirms the stop the turn goes on in the same session: a worker ' +
+      'continues, up to `same-cause-attempts` silent turns in a row without text or a tool ' +
+      'call, and a manager is driven again. A worker that writes a little in every silent turn starts the count again, so ' +
       "only the run's deadline or a cancel ends it. An execution that had already " +
       'ended is settled by its result, never run again. When a Bridge run ended and its result ' +
       'cannot be read, a worker stays pending and a manager is driven again. A stop the provider ' +
       'does not confirm is asked for again. A Bridge ' +
       "backend's `modelSilenceMs` takes precedence.",
+  ),
+  spec(
+    'open-tool-silence-seconds',
+    'seconds',
+    'silence',
+    21_600,
+    'How long a running turn may send nothing while a tool call is open that ends by its own ' +
+      'work: a command, a file, search or web tool of the harness itself. It catches a tool ' +
+      'that hangs while its harness lives on. Any event starts it again, except the pings a ' +
+      'Sandbox sends on a timer. A turn with anything else open is never cut: a subagent, a ' +
+      'question, a tool of the coordinator or of another MCP server, or a tool Runtime does not ' +
+      'know. Applies where `model-silence-seconds` does, and reached it does the same: the ' +
+      'exact execution is stopped and the turn goes on in the same session.',
   ),
   spec(
     'retained-status-read-seconds',

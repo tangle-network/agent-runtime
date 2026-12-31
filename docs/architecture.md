@@ -439,7 +439,7 @@ A per-request tier (a higher rate past a prompt size) is not applied, because a 
 An estimate rides `usdKnown: false`, so it does not satisfy a dollar cap.
 A `maxUsd` limit follows one rule (`ledgerDollarStop` in `src/runtime/supervise/budget-ledger.ts`): once its dollars are used up or can't be known, nothing below it starts new paid work, at any depth. No hire starts, a waiting one included; no manager starts a further turn, with or without a `maxUsd` of its own; and no analyst lens runs, a free one included, because Runtime cannot tell. Cost counts as soon as it is reported, also below a lead that is still running.
 Finished work is never lost for it. A worker, a lead or a manager whose finished turn has no known cost keeps its result: the cost stays marked unknown and closes the limit. A turn that broke off has no result to keep, and ends as the failure it is. A failed subscription turn that reported no use closes nothing.
-What is already running goes on to its end, so a team can pass a limit by the work in flight when it closed: at most one turn for each manager, and the rest of each running worker and lens. Give each worker its own `maxUsd` to bound its part; a worker whose cost arrives only at the end counts only then. A turn that waits for a machine reads the limit again before it asks for one and once more before it is sent, and a failed worker is counted before the cleanup that frees its machine.
+What is already running goes on to its end, so a team can pass a limit by the work in flight when it closed: at most one turn for each manager, and the rest of each running worker and lens. Give each worker its own `maxUsd` to bound its part; a worker whose cost arrives only at the end counts only then. A turn that waits for a machine reads the limit again before it asks for one and once more before it is sent, and a finished, failed or cancelled worker is counted before the cleanup that frees its machine. An interactive worker's cost is unknown from its start, so under a dollar limit no further worker or manager turn starts after it: hire interactive workers last, or without a dollar limit.
 A restart that loses a worker without a `maxUsd` of its own leaves that worker's cost unknown, so every limit above it stays closed for good. A `maxUsd` for each worker avoids this: then the lost worker counts as its whole share.
 `scope.budget.usdStop`, the refusal of a hire, `DriverAttemptRecord.dollarLimit` and a manager's own error name the limit that closed.
 A subscription seat has no billed dollars, so a limit counts the catalog price of its turns. When the catalog has no price for the model, its first turn under any limit is refused before it is sent. When a turn has a priced model but no exact price, because its cache split, its division into requests or a part of its count is missing, the limit counts the highest price its reported tokens can have. Reports keep `usdKnown: false` and never show that price as a cost; the refusal text names its part. The limit closes for good only when a finished turn reported no tokens at all or its model has no price.
@@ -719,8 +719,8 @@ within-run column splits into in-flight and across-round).
      REAL: grounded steer in the depth loop (strategy.ts), steer_agent down-leg
 
   ② ACROSS-ROUND (between rounds of a loop)
-     harvest this run's traces ──▶ corpus ──▶ render as SKILLS ──▶ inject into next round's profile.systemPrompt
-     → creates/grows the profile's SKILLS from its own experience
+     harvest this run's traces ──▶ corpus ──▶ render as LESSONS ──▶ add to next round's profile instructions
+     → grows the profile's INSTRUCTIONS from its own experience; a whole procedure belongs in resources.skills
      REAL: harvestCorpus (harvest-corpus.ts), renderCorpusToInstructions (personify/corpus.ts)
 
   ③ ACROSS-GENERATION (the flywheel)

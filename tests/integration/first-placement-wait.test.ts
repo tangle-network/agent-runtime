@@ -9,44 +9,30 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { createInMemoryRunContext } from '../../src/runtime/supervise/run-context'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Agent, Settled } from '../../src/runtime/supervise/types'
 import { zeroSpend } from '../../src/runtime/util'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
+import { fastClock, SPEED } from '../helpers/fast-clock'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
-const SPEED = 100
 const MINUTE = 60_000
 /** The bound every wait but the first placement keeps in these runs. */
 const WINDOW = 2 * MINUTE
 
-function fastClock(): () => number {
-  const RealDate = Date
-  const start = RealDate.now()
-  const now = () => Math.round(start + (RealDate.now() - start) * SPEED)
-  const realTimeout = globalThis.setTimeout
-  vi.stubGlobal(
-    'Date',
-    class extends RealDate {
-      constructor(...args: [] | [number | string]) {
-        if (args.length === 0) super(now())
-        else super(args[0])
-      }
-      static override now = now
-    },
-  )
-  vi.stubGlobal('setTimeout', (run: (...args: unknown[]) => void, ms = 0, ...args: unknown[]) =>
-    realTimeout(run, ms / SPEED, ...args),
-  )
-  return now
-}
-afterEach(() => vi.unstubAllGlobals())
-
-/** A provider service that has no room for `queued` until `roomAfter`, and rate limits one read. */
-async function service(roomAfter: number, now: () => number) {
+/**
+ * A provider service that has no room for `queued` until `roomAfter`, and rate limits one read. Its
+ * `first` answers to `queued` go before that: a refusal for room, none at all, or a machine that
+ * never gets ready.
+ */
+async function service(
+  roomAfter: number,
+  now: () => number,
+  first: ReadonlyArray<'no room' | 'silence' | 'never ready'> = [],
+) {
   const directory = await mkdtemp(join(tmpdir(), 'first-placement-'))
   const asked: Array<{ at: number; key: string }> = []
   const opened = now()
@@ -59,7 +45,10 @@ async function service(roomAfter: number, now: () => number) {
         .end(JSON.stringify({ code }))
     if (url.pathname === '/create' && name === 'queued') {
       asked.push({ at: now(), key: url.searchParams.get('key')! })
-      if (now() - opened < roomAfter) return void answer(503, 'CAPACITY_EXHAUSTED')
+      const planned = first[asked.length - 1]
+      if (planned === 'silence') return
+      if (planned === 'no room' || now() - opened < roomAfter)
+        return void answer(503, 'CAPACITY_EXHAUSTED')
     }
     if (url.pathname === '/result' && name === 'limited') return void answer(429, 'RATE_LIMITED')
     answer(200, 'OK')
@@ -91,9 +80,7 @@ async function service(roomAfter: number, now: () => number) {
         ...session,
         result: async () => {
           await ask('result', { name })
-          const cost = name === 'priced' ? { cost: 2 } : {}
-          const usage = { inputTokens: 3, outputTokens: 2, ...cost }
-          return { ...(await session.result()), usage }
+          return { ...(await session.result()), usage: { inputTokens: 3, outputTokens: 2 } }
         },
       }
     },
@@ -104,6 +91,11 @@ async function service(roomAfter: number, now: () => number) {
     create: async (input) => {
       const name = typeof input.profile === 'string' ? input.profile : (input.profile.name ?? '')
       await ask('create', { name, key: input.idempotencyKey ?? '' })
+      if (name === 'queued' && first[asked.length - 1] === 'never ready')
+        // As the Tangle provider says it, around the time limit of its own wait.
+        throw new Error('sandbox queued did not reach running: Timed out', {
+          cause: Object.assign(new Error('Timed out'), { name: 'TimeoutError' }),
+        })
       const environment = await base.create(input)
       names.set(environment.id, name)
       return wrap(name, environment)
@@ -190,6 +182,43 @@ it.each([
   60_000,
 )
 
+it.each([
+  { first: ['no room', 'silence', 'silence'], ends: 'done', asks: 4, says: '' },
+  { first: ['silence', 'silence'], ends: 'down', asks: 2, says: '' },
+  { first: ['no room', 'never ready'], ends: 'down', asks: 2, says: 'did not reach running' },
+] as const)(
+  'a first placement that waits without limit ends $ends after $first',
+  async ({ first, ends, asks, says }) => {
+    const { provider, asked } = await service(0, fastClock(), first)
+    let settled: Settled<unknown> | null = null
+    await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          expect(
+            scope.spawn(worker('queued', provider, 'until-placed'), 'task', { budget }).ok,
+          ).toBe(true)
+          settled = await scope.next()
+          return 'finished'
+        },
+      },
+      'task',
+      {
+        ...createInMemoryRunContext(),
+        runId: `first-placement-silence-${ends}`,
+        budget: { maxIterations: 4, maxTokens: 100 },
+      },
+    )
+    // Runtime's own limit ends each silent create. Only a refusal for room says what it waits for,
+    // and a machine that was made and never got ready is no such silence.
+    expect(settled, JSON.stringify(asked)).toMatchObject({ kind: ends })
+    expect(JSON.stringify(settled)).toContain(says)
+    expect(asked).toHaveLength(asks)
+    expect(new Set(asked.map(({ key }) => key)).size).toBe(1)
+  },
+  60_000,
+)
+
 it.each(['worker', 'run'] as const)(
   'cancelling the %s ends a first placement that waits without limit',
   async (cancelled) => {
@@ -247,9 +276,7 @@ it.each([
     const crowded: AgentEnvironmentProvider = {
       ...provider,
       create: async (input) => {
-        const name = typeof input.profile === 'string' ? input.profile : input.profile.name
-        if (name !== 'queued') await vi.waitUntil(() => refused, { timeout: 5_000 * SPEED })
-        else if (!paid) {
+        if (!paid) {
           refused = true
           throw Object.assign(new Error('CAPACITY_EXHAUSTED'), {
             code: 'CAPACITY_EXHAUSTED',
@@ -259,20 +286,39 @@ it.each([
         return provider.create(input)
       },
     }
+    // Its bill is a receipt. A bare `cost` in a provider's usage is not one, and closes any limit.
+    const priced: Agent<unknown, unknown> = Object.assign(
+      { name: 'priced', act: async () => 'unused' },
+      {
+        executorSpec: {
+          profile: testAgentProfile('priced'),
+          harness: null,
+          executor: {
+            runtime: 'priced-test-worker',
+            async *execute() {
+              await vi.waitUntil(() => refused, { timeout: 5_000 * SPEED })
+              yield { kind: 'iteration' as const }
+              yield {
+                kind: 'cost' as const,
+                usd: 2,
+                usdKnown: true as const,
+                provenance: 'provider-receipt' as const,
+              }
+            },
+            resultArtifact: () => ({ outRef: 'priced', out: 'paid', spent: zeroSpend() }),
+            teardown: async () => ({ destroyed: true }),
+          },
+        },
+      },
+    )
     let settled: Settled<unknown> | undefined
     const result = await createSupervisor<unknown, unknown>().run(
       {
         name: 'root',
         async act(_task, scope) {
-          const each = { maxIterations: 1, maxTokens: 10 }
-          for (const name of ['queued', 'priced'])
-            expect(
-              scope.spawn(worker(name, crowded, 'until-placed'), 'task', {
-                key: name,
-                label: name,
-                budget: each,
-              }).ok,
-            ).toBe(true)
+          const workers = { queued: worker('queued', crowded, 'until-placed'), priced }
+          for (const [name, agent] of Object.entries(workers))
+            expect(scope.spawn(agent, 'task', { key: name, label: name, budget }).ok).toBe(true)
           for (let next = await scope.next(); next !== null; next = await scope.next()) {
             if (next.handle.label === 'priced') paid = true
             else settled = next
@@ -294,7 +340,8 @@ it.each([
     // No environment is asked for once the limit is closed, and the unsent turn costs nothing.
     expect(asked).toHaveLength(creates)
     expect(result.spentTotal).toMatchObject({ usd: 2 })
-    expect(result.spentTotal.usdKnown).toBe(queued === 'done' ? false : undefined)
+    // The receipt is the whole bill, unless the queued worker ran too: its use names no cost.
+    expect(result.spentTotal.usdKnown).toBe(queued === 'down')
   },
   60_000,
 )

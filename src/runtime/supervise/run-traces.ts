@@ -35,9 +35,11 @@ export function rootStreamToolSpans(
   traceId: string,
 ): ToolSpan[] {
   const spans: ToolSpan[] = []
-  // Open calls by attempt and call id, or by tool name for a harness that sends no call id.
+  // Open calls by call id, or by attempt and tool name for a harness that sends no call id. An
+  // attempt that recovers a turn records only the result of a call an earlier attempt recorded.
   const open = new Map<string, ToolSpan>()
-  const keyOf = (attempt: number, name: string, id?: string) => JSON.stringify([attempt, name, id])
+  const keyOf = (attempt: number, name: string, id?: string) =>
+    JSON.stringify(id === undefined ? [name, attempt] : [name, id])
   let prose: { span: ToolSpan; text: string; kind: string; attempt: number } | undefined
   const at = (record: RootStreamRecord) => {
     const ms = Date.parse(record.at)

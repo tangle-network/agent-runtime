@@ -1,5 +1,5 @@
 import type { SpawnForest } from '../../durable/spawn-journal/spawn-forest'
-import type { HeldEnvironment, NodeId } from './types'
+import type { HeldEnvironment, NodeId, UnconfirmedTeardown } from './types'
 
 /** What a journal proves about the machines its nodes were admitted to. */
 export interface JournaledCustody {
@@ -100,4 +100,73 @@ export function journaledCustody(forest: SpawnForest): JournaledCustody {
     held,
     unknown,
   }
+}
+
+/** A stop that no record of the run proves. */
+export interface UnprovenStop {
+  /** What the result of a later process names. */
+  readonly row: UnconfirmedTeardown
+  /** The environment whose close left the agent unproven, and the tree that records it. A Bridge
+   *  agent has none. */
+  readonly environment?: {
+    readonly provider: string
+    readonly id: string
+    readonly treeRoot: NodeId
+  }
+  /** When the first record said so. */
+  readonly since: number
+}
+
+/**
+ * The stops that earlier processes of a run could not prove. Their nodes have ended, so nothing in
+ * a later process would name them, and a lookup of their environments finds nothing.
+ */
+export function unprovenStops(forest: SpawnForest): UnprovenStop[] {
+  const nodes = new Map(forest.nodes.map((node) => [node.id, node]))
+  const stops = new Map<string, UnprovenStop>()
+  const keyOf = ({ provider, environmentId }: HeldEnvironment) =>
+    JSON.stringify([provider, environmentId])
+  // Such an environment has a record of its own, which a later close with proof ends. A row that
+  // names it, of its worker or of a manager above, only repeats it.
+  const closed = new Set(
+    forest.events.flatMap(({ event }) =>
+      event.kind === 'environment-teardown' && event.stopUnproven === true ? [keyOf(event)] : [],
+    ),
+  )
+  // A nested node's closes are in the tree of its manager, its confirmation in the root's. Only the
+  // clock orders two trees. Inside one the records do: a later process may have an earlier clock.
+  const latest = new Map<NodeId, number>()
+  const events = forest.events
+    .map(({ event, treeRoot }) => {
+      const at = Math.max(latest.get(treeRoot) ?? 0, Date.parse(event.at))
+      latest.set(treeRoot, at)
+      return { event, treeRoot, at }
+    })
+    .sort((a, b) => a.at - b.at)
+  for (const { event, treeRoot, at } of events) {
+    if (event.kind === 'teardown-confirmed')
+      for (const [key, stop] of stops) if (stop.row.id === event.id) stops.delete(key)
+    if (event.kind === 'teardown-pending' || event.kind === 'teardown-unconfirmed') {
+      if (event.stopUnproven !== true) continue
+      if (event.environments?.some((ref) => closed.has(keyOf(ref)))) continue
+      const { id, label, runtime, status, detail } = event
+      const row = { id, label, runtime, status, stopUnproven: true }
+      stops.set(id, { row: detail === undefined ? row : { ...row, detail }, since: at })
+    }
+    if (event.kind !== 'environment-teardown') continue
+    const { id, provider, environmentId, detail } = event
+    const key = keyOf(event)
+    if (event.destroyed) stops.delete(key)
+    const node = nodes.get(id)
+    if (event.stopUnproven !== true || node === undefined) continue
+    const { label, runtime, status } = node
+    const environments = [{ provider, environmentId }]
+    const row = { id, label, runtime, status, environments, stopUnproven: true }
+    stops.set(key, {
+      row: detail === undefined ? row : { ...row, detail },
+      environment: { provider, id: environmentId, treeRoot },
+      since: stops.get(key)?.since ?? at,
+    })
+  }
+  return [...stops.values()]
 }

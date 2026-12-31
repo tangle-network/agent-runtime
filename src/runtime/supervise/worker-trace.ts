@@ -1,19 +1,17 @@
 /**
- * Trace context handed to a spawned worker so one supervised tree spans machines. `traceContextToEnv`
- * writes W3C `TRACEPARENT` and the legacy `TRACE_ID` / `PARENT_SPAN_ID` pair; readers take
- * `TRACEPARENT` first. The legacy pair stays so a child on the previous package still joins.
- * `PARENT_SPAN_ID` is the spawning node's span (`parentId`): at depth 0 the run root, otherwise the
- * driver child, and the only span that exists when the child's `ExecutorContext` is built. With
- * `SuperviseOptions.otel` unset, {@link workerTraceEnv} is empty and spawn environments stay
- * byte-identical. `Scope` stamps registry children. `supervise({ backend })` must pass the same seam
- * into `workerFromBackend` or the front door stamps nothing. Precedence is ambient `process.env`,
- * then this stamp, then `CliSeam.env`. A seam that sets the legacy pair gets `TRACEPARENT` rebuilt
- * from those ids. Ambient ids do not win; join an outer trace with `SupervisorSpanOptions.traceId`
+ * Trace context handed to a spawned worker so one supervised tree spans machines: W3C `TRACEPARENT`
+ * in the worker's environment, or the `traceparent` header for a bridge worker. Its span is the
+ * spawning node's (`parentId`): at depth 0 the run root, otherwise the driver child, and the only
+ * span that exists when the child's `ExecutorContext` is built. With `SuperviseOptions.otel` unset,
+ * {@link workerTraceEnv} is empty and spawn environments stay byte-identical. `Scope` stamps
+ * registry children. `supervise({ backend })` must pass the same seam into `workerFromBackend` or
+ * the front door stamps nothing. Precedence is ambient `process.env`, then this stamp, then
+ * `CliSeam.env`. Ambient ids do not win; join an outer trace with `SupervisorSpanOptions.traceId`
  * and `parentSpanId`. `cli`, `sandbox`, and `bridge` propagate. `router`, `router-tools`,
  * `cli-worktree`, `cli-in-place`, and `provider` have no worker environment channel and do not.
  */
 
-import { type TraceContext, traceContextToEnv } from '../../mcp/trace-propagation'
+import { toW3CSpanId, toW3CTraceId } from '@tangle-network/agent-trace-contract'
 import type { ExecutorConfig } from './runtime'
 
 /**
@@ -36,10 +34,8 @@ export const WORKER_TRACE_PROPAGATION = {
   provider: false,
 } as const satisfies Record<ExecutorConfig['backend'], boolean>
 
-export type { TraceContext }
-
 /**
- * Seam key the `Scope` seeds a {@link TraceContext} under on each child's `ExecutorContext.seams`.
+ * Seam key the `Scope` seeds a worker's trace context under on each child's `ExecutorContext.seams`.
  * Single-sourced here so the scope and every backend agree on it without a circular import — the
  * same arrangement `nestedScopeSeamKey` uses.
  */
@@ -50,7 +46,12 @@ export const workerTraceSeamKey = 'worker-trace'
  * this run records no spans, so nothing is stamped. Supplied by
  * `SupervisorSpanRecorder.workerTrace` and threaded to the scope as `SupervisorOpts.workerTrace`.
  */
-export type WorkerTraceResolver = (spawningNodeId: string) => TraceContext | undefined
+export type WorkerTraceResolver = (
+  spawningNodeId: string,
+) => { traceId: string; parentSpanId: string } | undefined
+
+/** The trace and span a worker's own spans hang under. */
+export type TraceContext = NonNullable<ReturnType<WorkerTraceResolver>>
 
 /**
  * What the two readers below need off an `ExecutorContext` — its seam bag, and nothing else.
@@ -71,36 +72,24 @@ export function readWorkerTraceContext(ctx: WorkerTraceSeamCarrier): TraceContex
   if (seam === undefined || seam === null || typeof seam !== 'object') return undefined
   const { traceId, parentSpanId } = seam as { traceId?: unknown; parentSpanId?: unknown }
   if (typeof traceId !== 'string' || traceId.length === 0) return undefined
-  return {
-    traceId,
-    ...(typeof parentSpanId === 'string' && parentSpanId.length > 0 ? { parentSpanId } : {}),
-  }
+  if (typeof parentSpanId !== 'string' || parentSpanId.length === 0) return undefined
+  return { traceId, parentSpanId }
 }
 
 /**
- * The trace env to merge into a worker's environment — `TRACEPARENT` plus the older
- * `TRACE_ID` / `PARENT_SPAN_ID` pair (see `trace-propagation.ts`) — EMPTY when the run
- * records no spans, which is what keeps the untraced path byte-identical. Merge it BELOW the
- * caller's own seam env so a deliberately-set id wins (see the precedence note above).
+ * `TRACEPARENT` for a worker's environment, or nothing when the run records no spans, which keeps
+ * the untraced path byte-identical. The ids are normalized as every emitted span normalizes them.
+ * Merge it BELOW the caller's own seam env so a deliberately set id wins.
  */
 export function workerTraceEnv(ctx: WorkerTraceSeamCarrier): Record<string, string> {
   const traceContext = readWorkerTraceContext(ctx)
-  return traceContext ? traceContextToEnv(traceContext) : {}
+  if (!traceContext) return {}
+  const { traceId, parentSpanId } = traceContext
+  return { TRACEPARENT: `00-${toW3CTraceId(traceId)}-${toW3CSpanId(parentSpanId)}-01` }
 }
 
-/**
- * The trace request headers for a worker dispatched over the cli-bridge HTTP transport — W3C
- * `traceparent` plus the legacy `x-trace-id` / `x-parent-span-id` pair the bridge also reads —
- * EMPTY when the run records no spans, which keeps the untraced request byte-identical. Derived
- * from the same dual-write the env channel uses ({@link workerTraceEnv}), so the header and env
- * spellings can never name different traces. `traceparent` is present only when a parent span id
- * exists (the W3C grammar requires one); the legacy pair still carries a lone trace id.
- */
+/** The same context as {@link workerTraceEnv}, as request headers for a cli-bridge worker. */
 export function workerTraceHeaders(ctx: WorkerTraceSeamCarrier): Record<string, string> {
-  const env = workerTraceEnv(ctx)
-  return {
-    ...(env.TRACEPARENT !== undefined ? { traceparent: env.TRACEPARENT } : {}),
-    ...(env.TRACE_ID !== undefined ? { 'x-trace-id': env.TRACE_ID } : {}),
-    ...(env.PARENT_SPAN_ID !== undefined ? { 'x-parent-span-id': env.PARENT_SPAN_ID } : {}),
-  }
+  const { TRACEPARENT: traceparent } = workerTraceEnv(ctx)
+  return traceparent === undefined ? {} : { traceparent }
 }

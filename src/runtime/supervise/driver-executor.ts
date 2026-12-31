@@ -455,16 +455,20 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
       if (cleanupFailure !== undefined) throw cleanupFailure
       const unconfirmed = unconfirmedDescendants().filter(cleanupFailed)
       if (unconfirmed.length === 0) return { destroyed: true }
-      const names = unconfirmed.map((node) => node.id).join(', ')
-      const detail = `Nested executor cleanup is unconfirmed: ${names}`
-      // This manager's own agent, or one below it, may still run; its answer stands all the same.
-      return unconfirmed.every((node) => node.stopUnproven === true)
-        ? {
-            destroyed: false,
-            detail: `${detail}; ${unconfirmed.map((node) => node.detail).join('; ')}`,
-            stopUnproven: true,
-          }
-        : { destroyed: false, detail }
+      // A child manager's reason already names what is below it, and each has a row of its own.
+      const { nodeId } = seam
+      const reasons = unconfirmed
+        .filter(
+          ({ id }) =>
+            !unconfirmed.some((above) => above.id !== nodeId && id.startsWith(`${above.id}:`)),
+        )
+        .map(({ id, detail }) => (detail === undefined ? id : `${id} (${detail})`))
+      return {
+        destroyed: false,
+        detail: `Nested executor cleanup is unconfirmed: ${reasons.join(', ')}`,
+        // This manager's own agent, or one below it, may still run; its answer stands all the same.
+        stopUnproven: unconfirmed.every((node) => node.stopUnproven === true),
+      }
     },
     heldEnvironments() {
       // Kept descendants stay marked `keptFor`, so the parent scope keeps them out of what a

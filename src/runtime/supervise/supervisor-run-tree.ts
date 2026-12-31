@@ -1,13 +1,16 @@
 import { appendSpawnEvents } from '../../durable/spawn-journal/journal-store'
-import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
+import { loadSpawnForest, type SpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { RuntimeRunStateError } from '../../errors'
+import { restoreUnprovenClose } from '../environment-close-answer'
 import { RunCancellationReason } from './abortable'
 import { type BudgetPool, createBudgetPool } from './budget'
 import { environmentsLeftOpen, type RunEnvironmentPlaces } from './environment-places'
+import { openReadWindow, type ReadWindow } from './finished-read-back'
+import { type UnprovenStop, unprovenStops } from './journaled-custody'
 import { newExecutionAttemptId } from './materialization'
 import { prepareScopeResume, type ScopeResumeState } from './recover-executors'
 import { ownerWorkspaceRetentionFailures } from './retained-owner-evidence'
-import { appendEnvironmentTeardown } from './scope-settlement'
+import { appendEnvironmentTeardown, recordUnprovenCloses } from './scope-settlement'
 import {
   assertResumeContract,
   changesRootProfile,
@@ -30,6 +33,8 @@ export interface OpenedRunTree {
   /** The instant terminal wall-clock `ms` measures from. A resumed run anchors to the ORIGINAL
    *  root instant (the same anchor the absolute deadline uses), so its duration spans processes. */
   readonly runEpochMs: number
+  /** Open when the run was resumed after its deadline and a turn may still be read back. */
+  readonly readWindow?: ReadWindow
 }
 
 export async function openRunTree(opts: SupervisorOpts, now: () => number): Promise<OpenedRunTree> {
@@ -98,7 +103,17 @@ async function resumeRunTree(
   const pool = createBudgetPool(opts.budget, runEpochMs, poolRestore)
   await recordRootSegment(opts, events, runStartedAt, false)
   await recordRootReentered(opts, resumeFrom, runStartedAt)
-  return { rootAttemptId, runStartedAt, prior: events, resumeFrom, pool, runEpochMs }
+  const { deadlineMs } = pool.readout()
+  const readWindow = await openReadWindow(opts.journal, opts.runId, deadlineMs, now())
+  return {
+    rootAttemptId,
+    runStartedAt,
+    prior: events,
+    resumeFrom,
+    pool,
+    runEpochMs,
+    ...(readWindow === undefined ? {} : { readWindow }),
+  }
 }
 
 async function beginRunTree(
@@ -161,30 +176,63 @@ async function beginRunTree(
   }
 }
 
+/** Take over what the journal says about the environments and agents of earlier processes, before
+ *  this one asks a provider for any of them. */
+export async function restoreEnvironments(
+  places: RunEnvironmentPlaces | undefined,
+  opts: SupervisorOpts,
+  now: () => number,
+): Promise<ReadonlyArray<UnprovenStop>> {
+  const forest = await loadSpawnForest(opts.journal, opts.runId)
+  const stops = unprovenStops(forest)
+  for (const { environment, row, since } of stops)
+    if (environment !== undefined && row.detail !== undefined)
+      restoreUnprovenClose(environment, row.detail, since)
+  if (places !== undefined) restoreEnvironmentPlaces(places, forest, stops, opts, now)
+  return stops
+}
+
 /**
  * Hold a place for every worker environment the journal does not prove gone, before this process
  * admits anything. A recovered node takes its own over. One whose node ended is looked up and
  * deleted when its place is wanted, unless its workspace is still the only copy of its work.
  */
-export async function restoreEnvironmentPlaces(
+function restoreEnvironmentPlaces(
   places: RunEnvironmentPlaces,
+  forest: SpawnForest,
+  stops: ReadonlyArray<UnprovenStop>,
   opts: SupervisorOpts,
   now: () => number,
-): Promise<void> {
+): void {
   const { journal, blobs } = opts
-  places.restore(
-    environmentsLeftOpen(await loadSpawnForest(journal, opts.runId)),
-    async ({ nodeId, treeRoot }, place) => {
-      const events = (await journal.loadTree(treeRoot)) ?? []
-      const evidence = await ownerWorkspaceRetentionFailures(events, {
-        rootId: treeRoot,
-        nodeId,
-        journal,
-        blobs,
-        priorEvents: events,
-        now,
-      })
-      return place.releaseLeft(
+  const left = environmentsLeftOpen(forest)
+  // A worker whose turn is only streamed journals no admission. The record of its close names it.
+  for (const { environment, row } of stops) {
+    if (environment === undefined || row.id === opts.runId) continue
+    const { provider, id, treeRoot } = environment
+    const known = left.some((node) =>
+      [...node.environments.values()].some(
+        (open) => open.environmentId === id && open.provider === provider,
+      ),
+    )
+    if (known) continue
+    const environments = new Map([[id, { key: id, provider, environmentId: id }]])
+    left.push({ nodeId: row.id, treeRoot, ended: true, environments })
+  }
+  places.restore(left, async (node, place) => {
+    const { nodeId, treeRoot } = node
+    const at = () => new Date(now()).toISOString()
+    const events = (await journal.loadTree(treeRoot)) ?? []
+    const evidence = await ownerWorkspaceRetentionFailures(events, {
+      rootId: treeRoot,
+      nodeId,
+      journal,
+      blobs,
+      priorEvents: events,
+      now,
+    })
+    try {
+      return await place.releaseLeft(
         async (environmentId) => evidence.get(environmentId),
         (receipt) =>
           appendEnvironmentTeardown(
@@ -192,9 +240,14 @@ export async function restoreEnvironmentPlaces(
             treeRoot,
             nodeId,
             { ...receipt, destroyed: true, detail: 'left open by an earlier process' },
-            new Date(now()).toISOString(),
+            at(),
           ),
       )
-    },
-  )
+    } finally {
+      // Whatever the try came to: one environment may only need time while another was closed
+      // without proof, and the journal is all that the next process has.
+      const left = { id: nodeId, readHeldEnvironments: () => place.environments }
+      await recordUnprovenCloses({ journal, root: treeRoot }, left, at())
+    }
+  })
 }

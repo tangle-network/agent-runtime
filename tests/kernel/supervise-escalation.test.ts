@@ -197,8 +197,8 @@ describe('supervise delivers parent questions, not just callback configuration',
     // The specialist's next drive carries the root's answer.
     expect(childTasks.slice(1).join('\n')).toContain('Use source B.')
     // Under the id the specialist was given, not the one its root knows the question by.
-    const own = (asked[0]?.question as QuestionRecord).id
-    expect((answered[0]?.question as QuestionRecord).id).not.toBe(own)
+    const own = (asked[0]!.question as QuestionRecord).id
+    expect((answered[0]!.question as QuestionRecord).id).not.toBe(own)
     expect(childTasks.slice(1).join('\n')).toMatch(
       new RegExp(`your question \\(${own}\\)|"questionId":"${own}"`),
     )

@@ -264,6 +264,7 @@ export class ProviderTurnSettlement {
     // commits. Preserve that native failure; only the independent submission check accepts work.
     if (file?.accepted && !this.commitStarted) {
       yield* this.usage.settleTurn()
+      yield* this.usage.settleUnpricedWork()
       await this.readLiveTranscript()
       const settled: ExecutorResult<unknown> = {
         out: file.accepted,
@@ -316,29 +317,46 @@ export class ProviderTurnSettlement {
     }
   }
 
-  /** Stop the harness when required, then settle its environment's custody. */
-  async release(): Promise<void> {
-    const { args } = this
-    await args.scope.state.fileOutput?.settled()
-    await this.stopEndedHarness()
-    // A keyed turn that ended over budget keeps its environment for a re-spawn with more budget.
-    const held =
+  /** A keyed turn that ended over budget keeps its environment for a re-spawn with more budget. */
+  private held(): boolean {
+    const { retention } = this.args
+    return (
       this.retained &&
       this.settled !== undefined &&
       !this.failed &&
       this.unavailable === undefined &&
       this.formatError === undefined &&
-      args.retention?.preserveEnvironment !== true &&
-      args.retention?.holdOnSettle?.(this.settled.spent) === true
-    if (held) args.scope.state.holdingForContinuation = true
-    if (
+      retention?.preserveEnvironment !== true &&
+      retention?.holdOnSettle?.(this.settled.spent) === true
+    )
+  }
+
+  private destroys(held: boolean): boolean {
+    const { args } = this
+    return (
       (!this.retained || (this.settled !== undefined && !this.failed)) &&
       !(this.retained && args.retention?.preserveEnvironment) &&
       // A refused turn keeps its environment: the executor continues in it.
       !((this.unavailable !== undefined || this.formatError !== undefined) && !this.failed) &&
       !held &&
       (args.options.destroyOnSettle ?? true)
-    ) {
+    )
+  }
+
+  /** A release that destroys frees the place a hire waits for, and that hire reads the dollar limit
+   *  at once. So the stream says before it that this turn's cost is unknown. */
+  *reportUnknownCost(): Iterable<UsageEvent> {
+    if (this.destroys(this.held())) yield* this.usage.reportUnknownCost(this.started)
+  }
+
+  /** Stop the harness when required, then settle its environment's custody. */
+  async release(): Promise<void> {
+    const { args } = this
+    await args.scope.state.fileOutput?.settled()
+    await this.stopEndedHarness()
+    const held = this.held()
+    if (held) args.scope.state.holdingForContinuation = true
+    if (this.destroys(held)) {
       const cleanup = await destroyExecutorEnvironment(this.args.scope)
       if (cleanup.destroyed) return
       const error = new Error(cleanup.detail ?? 'provider environment teardown was not confirmed')

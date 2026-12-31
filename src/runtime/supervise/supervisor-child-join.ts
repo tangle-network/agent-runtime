@@ -2,6 +2,7 @@ import { RuntimeRunStateError } from '../../errors'
 import { armDeadlineTimer } from './deadline'
 import {
   hasRetriableTeardowns,
+  releaseFinishedManagersAgain,
   releaseRetainedEnvironments,
   retryUnconfirmedTeardowns,
   unconfirmedTeardowns,
@@ -67,6 +68,7 @@ export function unconfirmedRecord(node: UnconfirmedTeardown) {
     ...(node.kept === undefined ? {} : { kept: node.kept }),
     ...(node.attempts === undefined ? {} : { attempts: node.attempts }),
     ...(node.detail === undefined ? {} : { detail: node.detail }),
+    ...(node.stopUnproven === undefined ? {} : { stopUnproven: node.stopUnproven }),
   }
 }
 
@@ -80,8 +82,9 @@ export function unconfirmedRecord(node: UnconfirmedTeardown) {
  * fourteen attempts. A request still running is awaited by later passes and never sent twice,
  * including a settlement request that missed its acknowledgement window, and it never holds up
  * another child's retry. Under `release`, a retained environment whose release
- * failed is released again; otherwise it is kept for a resume and not retried. The window is wall
- * clock, like the timers that pace it, so an injected `now` cannot stall it.
+ * failed is released again; otherwise it is kept for a resume and not retried, unless it is below
+ * a finished manager, which no resume enters again. The window is wall clock, like the timers that
+ * pace it, so an injected `now` cannot stall it.
  */
 export async function confirmSettledTeardowns(
   scope: Scope<unknown>,
@@ -91,6 +94,9 @@ export async function confirmSettledTeardowns(
 ): Promise<ReadonlyArray<UnconfirmedTeardown>> {
   const closesAt = opensAt + windowMs
   const maxDelayMs = windowMs / 10
+  const releaseAgain: (scope: Scope<unknown>) => Promise<unknown> = release
+    ? releaseRetainedEnvironments
+    : releaseFinishedManagersAgain
   let delayMs = windowMs / 300
   let releasing: Promise<unknown> | undefined
   let failure: { error: unknown } | undefined
@@ -99,11 +105,9 @@ export async function confirmSettledTeardowns(
     await pausable(Math.min(delayMs, closesAt - Date.now())).elapsed
     delayMs = Math.min(delayMs * 2, maxDelayMs)
     // One release in flight at a time: each one journals its receipts.
-    if (release && releasing === undefined) {
-      releasing = releaseRetainedEnvironments(scope).finally(() => {
-        releasing = undefined
-      })
-    }
+    releasing ??= releaseAgain(scope).finally(() => {
+      releasing = undefined
+    })
     const pass = Promise.all([releasing, retryUnconfirmedTeardowns(scope)]).catch(
       (error: unknown) => {
         failure ??= { error }

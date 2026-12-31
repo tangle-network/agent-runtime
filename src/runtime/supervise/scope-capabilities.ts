@@ -1,4 +1,5 @@
 import { ValidationError } from '../../errors'
+import { unprovenCloseOf } from '../environment-close-answer'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import type { DriverRetryHistory } from './driver-retry-history'
 import type { TeamProgress } from './progress'
@@ -12,6 +13,7 @@ import type { LiveChild } from './scope-contract'
 import type { ScopeOwnerMeter } from './scope-owner-meter'
 import type {
   HeldEnvironment,
+  NodeId,
   ProviderModelExecutionEvidence,
   Scope,
   SpawnEvent,
@@ -73,23 +75,17 @@ export const teardownRetriers = new WeakMap<object, () => Promise<void>>()
 export const teardownRetriable = new WeakMap<object, (release: boolean) => boolean>()
 /** The retained owner environments a scope's last release could not confirm destroyed. */
 const ownerUnconfirmedByScope = new WeakMap<object, ReadonlyArray<UnconfirmedTeardown>>()
-/** The stops of a scope owner's own agents that nothing proved. They are final: nothing is left to
- *  release or to ask. */
+/** The closes of a scope owner's own agents that failed or proved no stop. Runtime does not ask
+ *  again. */
 const ownerStopsUnproven = new WeakMap<object, UnconfirmedTeardown>()
 /** @internal Name an owner whose agent may have outlived its turn, beside what that turn made. */
 export function noteOwnerStopUnproven(
   scope: Scope<unknown>,
-  owner: Pick<UnconfirmedTeardown, 'id' | 'runtime'>,
-  detail: string,
+  owner: Pick<UnconfirmedTeardown, 'id' | 'runtime' | 'environments' | 'detail' | 'stopUnproven'>,
 ): void {
-  const earlier = ownerStopsUnproven.get(scope)?.detail
-  ownerStopsUnproven.set(scope, {
-    ...owner,
-    label: 'scope owner',
-    status: 'done',
-    detail: earlier === undefined ? detail : `${earlier}; ${detail}`,
-    stopUnproven: true,
-  })
+  const earlier = ownerStopsUnproven.get(scope)
+  const row = { ...owner, label: 'scope owner', status: 'done' as const }
+  ownerStopsUnproven.set(scope, teardownRow(earlier ? joinedRow(earlier, row) : row))
 }
 /** The scope a recursive executor owns, so the settlement retry reaches its descendants. */
 export const nestedTeardownScopes = new WeakMap<object, () => Scope<unknown> | undefined>()
@@ -97,8 +93,8 @@ export const nestedTeardownScopes = new WeakMap<object, () => Scope<unknown> | u
 export const nestedManagerScopeReaders = new WeakMap<object, () => Scope<unknown>[]>()
 /** A manager scope's release of its own environment, started once and joined by later callers. */
 const managerEnvironmentReleases = new WeakMap<object, Promise<void>>()
-/** Scopes whose settlement released retained environments: none of their retained children is
- *  kept for a resume any longer. */
+/** Scopes that no resume enters again, because their run released what it retained or their manager
+ *  finished: none of their retained children is kept for a resume any longer. */
 export const releasingScopes = new WeakSet<object>()
 export const admissionSeals = new WeakMap<object, () => void>()
 /** A nested owner's existing allocation and permit, suspended across a seat wait. */
@@ -173,7 +169,7 @@ export function unconfirmedTeardownOf(child: LiveChild, releasing: boolean): Unc
     // The read is contractually non-throwing; one that throws names nothing rather than failing
     // the barrier that reports the leak.
   }
-  return Object.freeze({
+  return teardownRow({
     id: child.id,
     label: child.label,
     runtime: child.runtime,
@@ -184,6 +180,66 @@ export function unconfirmedTeardownOf(child: LiveChild, releasing: boolean): Unc
     ...(child.teardownAttempts > 0 ? { attempts: child.teardownAttempts } : {}),
     ...(child.teardownDetail === undefined ? {} : { detail: child.teardownDetail }),
   })
+}
+
+const ENVIRONMENTS_FIRST =
+  'Look after the environments named here first. The stop of an agent is unproven: '
+
+/** One row, one order: what still exists comes before what nobody can ask again. */
+function teardownRow(row: UnconfirmedTeardown): UnconfirmedTeardown {
+  if (row.detail === undefined) return Object.freeze(row)
+  // A reason taken from another row brings that row's order along.
+  const reason = row.detail.replaceAll(ENVIRONMENTS_FIRST, '')
+  const named = (row.environments?.length ?? 0) + (row.kept?.length ?? 0)
+  return Object.freeze({
+    ...row,
+    detail: row.stopUnproven === true && named > 0 ? `${ENVIRONMENTS_FIRST}${reason}` : reason,
+  })
+}
+
+/** @internal One row per node, with everything its rows name. A cloud root has one row for its
+ *  environments and one more for each checkpoint that could not be deleted. */
+export function oneRowPerNode(
+  rows: ReadonlyArray<UnconfirmedTeardown>,
+): Map<NodeId, UnconfirmedTeardown> {
+  const byId = new Map<NodeId, UnconfirmedTeardown>()
+  for (const row of rows) {
+    const earlier = byId.get(row.id)
+    byId.set(row.id, teardownRow(earlier === undefined ? row : joinedRow(earlier, row)))
+  }
+  return byId
+}
+
+function joinedRow(first: UnconfirmedTeardown, second: UnconfirmedTeardown): UnconfirmedTeardown {
+  const same = (a: HeldEnvironment) => (b: HeldEnvironment) =>
+    a.provider === b.provider && a.environmentId === b.environmentId
+  const union = (a: readonly HeldEnvironment[] = [], b: readonly HeldEnvironment[] = []) => [
+    ...a,
+    ...b.filter((ref) => !a.some(same(ref))),
+  ]
+  const kept = union(first.kept, second.kept)
+  // A sweeper never deletes an environment that either row keeps.
+  const environments = union(first.environments, second.environments).filter(
+    (ref) => !kept.some(same(ref)),
+  )
+  const attempts = first.attempts ?? second.attempts
+  // A resumed run finds its own reasons again in the row that the journal kept.
+  const reasons = [first.detail, second.detail].flatMap((detail) =>
+    detail === undefined ? [] : [detail.replaceAll(ENVIRONMENTS_FIRST, '')],
+  )
+  const whole = reasons.find((reason) => reasons.every((part) => reason.includes(part)))
+  const detail = whole ?? reasons.join('; ')
+  return {
+    id: first.id,
+    label: first.label,
+    runtime: first.runtime,
+    status: first.status,
+    ...(attempts === undefined ? {} : { attempts }),
+    ...(first.stopUnproven === true || second.stopUnproven === true ? { stopUnproven: true } : {}),
+    ...(environments.length === 0 ? {} : { environments }),
+    ...(kept.length === 0 ? {} : { kept }),
+    ...(detail === '' ? {} : { detail }),
+  }
 }
 
 /** Ten minutes: a manager that is alive decides within a turn or two; one that crashed, or a host
@@ -231,16 +287,17 @@ export async function releaseRetainedEnvironments(
 }
 
 /** Release a scope's retained children and its own owner, and with `nested` its nested managers'
- *  trees, all at once. */
-async function releaseScope(scope: Scope<unknown>, nested: boolean): Promise<void> {
+ *  trees, all at once. `again` leaves out an owner that no other try can release. */
+async function releaseScope(scope: Scope<unknown>, nested: boolean, again = false): Promise<void> {
   await Promise.all([
     retainedReleasers.get(scope)?.(),
     // A nested manager whose own teardown confirmed is not among the children the sweep reaches,
     // and it still holds the environment it kept between its turns.
     nested && releaseNestedManagerEnvironments(scope),
-    releaseScopeRetainedOwnerEnvironment(scope).then((unconfirmed) => {
-      ownerUnconfirmedByScope.set(scope, unconfirmed)
-    }),
+    (!again || retainedOwnerReleaseRetriable(scope)) &&
+      releaseScopeRetainedOwnerEnvironment(scope).then((unconfirmed) => {
+        ownerUnconfirmedByScope.set(scope, unconfirmed)
+      }),
   ])
   await scopeSeatAccountingUpdates.get(scope)?.()
 }
@@ -280,9 +337,44 @@ export async function releaseFinishedManager(nested: Scope<unknown>): Promise<vo
  * last end-of-turn capture, so it runs beside the settlement; later calls join it.
  */
 export function releaseManagerEnvironment(scope: Scope<unknown>): Promise<void> {
+  releasingScopes.add(scope)
   const release = managerEnvironmentReleases.get(scope) ?? releaseScope(scope, false)
   managerEnvironmentReleases.set(scope, release)
   return release
+}
+
+/** @internal Whether a finished manager's own machine is gone. Its release goes on after the manager
+ *  has settled. A manager that never had a provider has no machine. */
+export const ownerMachineReleased = (scope: Scope<unknown>): boolean =>
+  owners.get(scope)?.provider === undefined || ownerUnconfirmedByScope.get(scope)?.length === 0
+
+/** @internal Whether a finished manager's own agent is confirmed to have stopped. Its machine can
+ *  remain, for example under a retention hold of its provider. */
+export function ownerStopped(scope: Scope<unknown>): boolean {
+  if (ownerMachineReleased(scope)) return true
+  const { provider, stoppedIn } = owners.get(scope)!
+  const proven = (id: string) => unprovenCloseOf({ provider: provider!.name, id }) === undefined
+  return stoppedIn?.every(proven) === true
+}
+
+/** @internal The end of the release that a finished manager's settlement started. */
+export const managerEnvironmentReleased = async (scope: Scope<unknown>): Promise<void> =>
+  managerEnvironmentReleases.get(scope)?.catch(() => undefined)
+
+/** The finished managers below this scope that hold something another try could release, also
+ *  those under a manager that broke off. */
+const finishedManagersHolding = (scope: Scope<unknown>): Scope<unknown>[] =>
+  nestedManagerScopes(scope).flatMap((nested) => {
+    if (!releasingScopes.has(nested)) return finishedManagersHolding(nested)
+    return hasRetriableTeardowns(nested, true) ? [nested] : []
+  })
+
+/** @internal At the end of a run that keeps the rest for a resume: ask again for what its finished
+ *  managers hold, because the resume does not go back into them. */
+export async function releaseFinishedManagersAgain(scope: Scope<unknown>): Promise<void> {
+  await Promise.all(
+    finishedManagersHolding(scope).map((nested) => releaseScope(nested, true, true)),
+  )
 }
 
 /**
@@ -294,7 +386,7 @@ export function releaseManagerEnvironment(scope: Scope<unknown>): Promise<void> 
 export async function settleManagerWork(scope: Scope<unknown>): Promise<void> {
   await Promise.all(nestedManagerScopes(scope).map((nested) => settleManagerWork(nested)))
   await scopeRetainedOwnerSettled(scope)
-  await managerEnvironmentReleases.get(scope)?.catch(() => undefined)
+  await managerEnvironmentReleased(scope)
 }
 
 /**
@@ -337,7 +429,18 @@ export function unconfirmedTeardowns(scope: Scope<unknown>): ReadonlyArray<Uncon
     ...nestedManagerScopes(scope)
       .flatMap(unconfirmedTeardowns)
       .filter((node) => !reported.has(node.id)),
-  ]
+  ].map(withUnprovenClose)
+}
+
+/** A row that names an environment whose last close left its agent unproven says so, whoever asked
+ *  for that close: a manager above keeps its answer over it. */
+function withUnprovenClose(row: UnconfirmedTeardown): UnconfirmedTeardown {
+  const unproven = row.environments?.some(
+    ({ provider, environmentId }) => unprovenCloseOf({ provider, id: environmentId }) !== undefined,
+  )
+  return row.stopUnproven === true || unproven !== true
+    ? row
+    : teardownRow({ ...row, stopUnproven: true })
 }
 
 /** A manager's executor was asked to release what it holds before it had mounted its scope: it
@@ -368,7 +471,8 @@ export function registerNestedTeardownScope(
  * retry reaches every level of the tree.
  *
  * A retained-pending child is skipped: its executor answers `destroyed: false` by construction
- * while a resume may still reconcile it, and `releaseRetainedEnvironments` owns its release. An
+ * while a resume may still reconcile it, and `releaseRetainedEnvironments` owns its release. A
+ * manager that broke off is asked only while something can be asked again below it. An
  * attempt still in flight from an earlier pass is awaited, never duplicated. Never rejects.
  */
 export async function retryUnconfirmedTeardowns(scope: Scope<unknown>): Promise<void> {
@@ -380,12 +484,12 @@ export async function retryUnconfirmedTeardowns(scope: Scope<unknown>): Promise<
  * @internal Whether another retry can still change this scope's unconfirmed set. With `release`
  * the run releases retained environments at settlement, so a retained child or owner whose
  * release failed can still be released again; without it those are kept for a resume, and only
- * an ordinary unconfirmed teardown counts.
+ * an ordinary unconfirmed teardown counts, and what a finished manager still holds.
  */
 export function hasRetriableTeardowns(scope: Scope<unknown>, release: boolean): boolean {
   return (
     (teardownRetriable.get(scope)?.(release) ?? false) ||
-    (release && hasRetriableOwnerRelease(scope))
+    (release ? hasRetriableOwnerRelease(scope) : finishedManagersHolding(scope).length > 0)
   )
 }
 

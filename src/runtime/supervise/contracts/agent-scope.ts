@@ -2,7 +2,6 @@ import type { HarnessTranscriptCapture } from '../../harness-transcript'
 import type { ReservationShortfall } from '../budget'
 import type { FinalizerSettled } from '../finalizer'
 import type { ExecutorProgress, WorkerProgress } from '../progress'
-import type { RecordedOrder } from '../recorded-order'
 import type { TraceSource } from '../trace-source'
 import type { Spend } from './accounting'
 import type { NodeExecutionIdentity } from './execution-identity'
@@ -248,7 +247,11 @@ export interface UnconfirmedTeardown {
   readonly attempts?: number
   /** Why the last attempt did not confirm destruction. */
   readonly detail?: string
-  /** Nothing is left to release; only the stop of the node's agent is without proof. */
+  /** The stop of the node's agent is without proof. Any `environments` or `kept` named beside it
+   *  come first: a later close of one may still prove the stop. Without them nothing can be asked
+   *  again. Its absence is no proof of a stop.
+   *  A resumed run names it again from the journal, which has it once the earlier run ended. If
+   *  that process died before, only an agent whose environment was closed is on record. */
   readonly stopUnproven?: boolean
 }
 
@@ -262,7 +265,25 @@ export interface ResumedWork<Out> {
   readonly settled: ReadonlyArray<Settled<Out>>
   readonly view: TreeView
   /** The order in which the prior processes acted on this work: a replay repeats it. */
-  readonly order?: RecordedOrder
+  readonly order?: {
+    /** Every settled worker, in the order its result was acted on. */
+    readonly workers: ReadonlyArray<NodeId>
+    /** Every gate decision, by its number `nth` in the order the flow followed them. `after` names
+     *  the worker whose result was the last one routed before it. Runtime 17 followed a decision at
+     *  the gate itself, before any other result, and wrote neither. */
+    readonly decisions: ReadonlyArray<{
+      readonly gate: string
+      readonly visit: number
+      readonly nth: number
+      readonly after?: NodeId
+    }>
+    /** Every question a gate was asked. Runtime 17 left only its decisions, without a digest. */
+    readonly questions: ReadonlyArray<{
+      readonly gate: string
+      readonly visit: number
+      readonly digest?: string
+    }>
+  }
   /**
    * Keyed assignments from the prior journal: `SpawnOpts.key` → what the journal proves about it.
    * `completed`/`down` carry the rehydrated settlement; `in-doubt` means the spawn was journaled

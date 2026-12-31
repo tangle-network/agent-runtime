@@ -156,6 +156,10 @@ export type Settled<Out> =
       harnessTranscript?: HarnessTranscriptEvidence
       /** Present when the measured spend exceeded this child's reservation. */
       budgetViolation?: BudgetViolation
+      /** Why this child's environment was not confirmed closed when it settled: its close failed,
+       *  nothing proved that its agent had stopped, or it is kept as evidence. The result stands.
+       *  A later close may still succeed; the run's `teardownUnconfirmed` names what is left. */
+      unprovenStop?: string
       /** Present when this child led workers of its own: a bounded account of its team. */
       subtree?: SubtreeSummary
       /** Epoch ms parsed from the durable settlement record when available. */

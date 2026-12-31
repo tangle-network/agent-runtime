@@ -1,26 +1,8 @@
 import { keyConflictReason } from '../../mcp/tools/coordination-budget'
-import type { NodeId, SpawnEvent } from './types'
+import type { NodeId, ResumedWork, SpawnEvent } from './types'
 
 /** The order in which earlier processes acted on what one journal tree holds. */
-export interface RecordedOrder {
-  /** Every settled worker, in the order its result was acted on. */
-  readonly workers: ReadonlyArray<NodeId>
-  /** Every gate decision, by its number `nth` in the order the flow followed them. `after` names the
-   *  worker whose result was the last one routed before it. Runtime 17 followed a decision at the
-   *  gate itself, before any other result, and wrote neither. */
-  readonly decisions: ReadonlyArray<{
-    readonly gate: string
-    readonly visit: number
-    readonly nth: number
-    readonly after?: NodeId
-  }>
-  /** Every question a gate was asked. Runtime 17 left only its decisions, without a digest. */
-  readonly questions: ReadonlyArray<{
-    readonly gate: string
-    readonly visit: number
-    readonly digest?: string
-  }>
-}
+export type RecordedOrder = NonNullable<ResumedWork<unknown>['order']>
 
 type EdgeEvent = Extract<SpawnEvent, { kind: 'edge' }>
 

@@ -325,11 +325,9 @@ export function partialProvisionIdentity(
 }
 
 /** The refusal that spent a create key, as the journal holds it. */
-export interface SpentKeyRefusal {
-  readonly code: string
-  readonly status: number
-  readonly error: string
-}
+export type SpentKeyRefusal = NonNullable<
+  Extract<SpawnEvent, { kind: 'execution-abandoned' }>['final']
+>['refusal']
 
 /** The recordable form of the refusal in `error`'s cause chain that spent its create key. */
 export function spentKeyRefusalOf(error: unknown): SpentKeyRefusal | undefined {

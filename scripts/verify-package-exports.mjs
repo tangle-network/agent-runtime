@@ -519,7 +519,6 @@ try {
           'createAgentImprovementActivationResult',
           'executeAgentImprovementActivation',
           'executeAgentCandidateExperimentCell',
-          'parseCandidateProfileMaterialization',
           'prepareAgentImprovementProfileActivation',
           'proposeAgentImprovement',
           'proposeAgentProfileImprovement',

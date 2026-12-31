@@ -5,9 +5,10 @@ import { retainedSessionReplaced } from '../retained-run-binding'
 import { cloneTokenUsage, isAsyncIterable } from '../util'
 import { runAbortable, signalAbortError } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
-import { successfulShutdownGrace, unprovenStopOf } from './deadline'
+import { CHILD_DEADLINE_REASON, isDeadlineAbortReason, successfulShutdownGrace } from './deadline'
 import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
+import { describeUnreadTurns } from './finished-read-back'
 import { notJudgedBeforeSettlement, type WorkJudgement } from './judgement'
 import { runtimeOwnedExecutorProviderEvidence } from './materialization'
 import { addResourceSpend, resourceTelemetry, withBudgetResources } from './resources'
@@ -64,6 +65,19 @@ export async function runChild<C>(
   startedAt?: number,
 ): Promise<PreSeqSettled> {
   if (priorSpent !== undefined) live.spent = detachedSnapshot(priorSpent, 'prior committed usage')
+  const resumedAtMs = now()
+  const describeUnread = async (error: unknown): Promise<string | undefined> => {
+    if (!recovering || live.ownedTreeRoot === undefined)
+      return live.admission.readBack?.describe(error)
+    // A manager that started again went on with its open turns: a deadline is then a plain timeout.
+    // In a read window it only read them, because the deadline had passed before it started.
+    const reading = admission.readUntilMs !== undefined
+    const { signal } = childAbort
+    const reason = signal.aborted || !reading ? signal.reason : CHILD_DEADLINE_REASON
+    return (reading || !attempt.started) && isDeadlineAbortReason(reason)
+      ? describeUnreadTurns(journal, live.ownedTreeRoot, resumedAtMs, reason, error)
+      : undefined
+  }
   const attempt = new ChildExecutionAttempt(
     live,
     executor,
@@ -122,7 +136,13 @@ export async function runChild<C>(
     attempt.commitTerminalSpend(terminalSpend)
     return await settleExecuted(attempt, artifact)
   } catch (cause) {
-    return await settleThrown(attempt, cause, executionEvidence, closeRetainedWrites)
+    return await settleThrown(
+      attempt,
+      cause,
+      executionEvidence,
+      closeRetainedWrites,
+      describeUnread,
+    )
   } finally {
     live.readPendingSpend = undefined
     await live.events.settle().catch(() => undefined)
@@ -152,7 +172,9 @@ async function foldExecutorStream<C>(
     stream,
     async (running, event) => {
       live.spent = running
-      if (event.kind === 'tokens') attempt.observeTokens(running)
+      // Dollars too: the stream can free its machine before it ends, and a hire that waits for that
+      // place reads the dollar limit at once.
+      if (event.kind !== 'progress') attempt.observeSpend(running)
       live.lastActivityAt = now()
       const mark = event.kind === 'progress' ? event.progress : undefined
       if (mark?.kind !== 'awaiting-result' && live.lastActivityAt - publishedAt < 1_000) return
@@ -227,14 +249,13 @@ async function settleExecuted<C>(
     )
   }
   // A turn that ended over its budget keeps its environment for a same-key continuation; the
-  // scope releases it at its hold ceiling, on cancel_worker, or at the join barrier.
+  // scope releases it at its hold ceiling, on cancel_worker, or at the join barrier. Any other is
+  // closed here. The completed work stands: the attempt has recorded a close without proof.
   const held = executor.heldForContinuation?.()
   if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
-  else
-    await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch((error: unknown) => {
-      // The completed work stands. The attempt has recorded the stop as unconfirmed.
-      if (unprovenStopOf(error) === undefined) throw error
-    })
+  else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch(() => undefined)
+  // A recovered manager started pending. It has finished, so nothing of it waits for a resume.
+  live.recoveryPending = false
   return doneRecord(
     artifact,
     live.judgement,
@@ -252,9 +273,13 @@ async function settleThrown<C>(
   cause: unknown,
   executionEvidence: ExecutionEvidence,
   closeRetainedWrites: () => Promise<void>,
+  describeUnread: (error: unknown) => Promise<string | undefined>,
 ): Promise<PreSeqSettled> {
   const { live, executor, childAbort } = attempt
   let err = cause
+  // A cut stream frees its machine before that copy is settled, and says nothing more about its
+  // cost. A hire that waits for the place reads the dollar limit at once.
+  if (live.acceptedResult === undefined && !refusedBeforeItRan(err)) attempt.countBeforeCleanup()
   // An abort reaches here while a streaming executor still ends its turn: it stops the harness
   // and copies the session after the abort. Everything below reads that transcript or tears the
   // executor down, so wait (bounded) for the copy first.
@@ -264,7 +289,6 @@ async function settleThrown<C>(
     live.acceptedResult !== undefined &&
     attempt.reconciliationError === undefined &&
     (isAbortError(err) ||
-      (attempt.teardownFailure !== undefined && err === attempt.teardownFailure) ||
       (childAbort.signal.aborted && err === childAbort.signal.reason))
   ) {
     // Provider release and cancellation cannot revoke an already committed terminal result.
@@ -285,7 +309,7 @@ async function settleThrown<C>(
   if (live.ownedTreeRoot !== undefined && !(err instanceof RetainedExecutionPendingError))
     live.recoveryPending &&= !refusedBeforeItRan(err)
   if (err instanceof RetainedExecutionPendingError || live.recoveryPending) {
-    return await settleRetainedPending(attempt, err)
+    return await settleRetainedPending(attempt, err, describeUnread)
   }
   return await settleCrashed(attempt, err, executionEvidence)
 }
@@ -328,6 +352,7 @@ async function settleAccepted<C>(
 async function settleRetainedPending<C>(
   attempt: ChildExecutionAttempt<C>,
   err: unknown,
+  describeUnread: (error: unknown) => Promise<string | undefined>,
 ): Promise<PreSeqSettled> {
   const { live, executor, opts, now } = attempt
   live.recoveryPending = true
@@ -371,7 +396,7 @@ async function settleRetainedPending<C>(
   live.budgetViolation = undefined
   return {
     ...downRecord(
-      live.admission.readBack?.describe(err) ?? errMessage(err),
+      (await describeUnread(err)) ?? errMessage(err),
       true,
       trace,
       executor.metered?.(),

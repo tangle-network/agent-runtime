@@ -105,6 +105,15 @@ function abortStop(signal: AbortSignal): 'deadline' | 'aborted' {
   return isDeadlineAbortReason(signal.reason) ? 'deadline' : 'aborted'
 }
 
+/** Whether the run or its manager was stopped. A call, because the compiler would carry the
+ *  answer of a direct read over an await. */
+function wasStopped({
+  signal,
+  stopSignal,
+}: Pick<DriverRetryRun, 'signal' | 'stopSignal'>): boolean {
+  return signal.aborted || stopSignal?.aborted === true
+}
+
 /** A reservation can return at most its face value. When even a full refund
  *  leaves no room, waiting for settlement cannot buy another drive. */
 function budgetCannotRefill(budget: DriverBudgetReadout): boolean {
@@ -412,8 +421,7 @@ export class DriverRetryLoop {
       run.stopPause !== undefined &&
       PAUSED_STOPS.has(stop) &&
       !(stop === 'budget-exhausted' && budgetCannotRefill(run.budget())) &&
-      !run.signal.aborted &&
-      run.stopSignal?.aborted !== true
+      !wasStopped(run)
     )
   }
 
@@ -1203,23 +1211,27 @@ export class DriverRetryLoop {
 
   // Context transitions started by this loop (`DriverRetryRun.contextTransition`).
   private contextTransitions = 0
-  // The attempt whose overflow started the current conversation, until that conversation serves a
-  // turn: a second overflow before then is the same refusal, and stops.
+  // The attempt whose failure started the current conversation, until that conversation serves a
+  // turn: one that cannot continue before then would be replaced for ever, so the loop stops.
   private unservedTransition: number | undefined
+  // Times the current conversation could not be reopened since it last served a turn. Counted apart
+  // from `sameIdle`, which the workers' spend resets.
+  private unopened = 0
 
   /** A drive completed: the conversation it ran in served a turn. */
   servedTurn(): void {
     this.unservedTransition = undefined
+    this.unopened = 0
   }
 
   /**
-   * Read a failed drive for a confirmed context overflow; true when it was answered here. A
+   * Read a failed drive for a conversation that cannot continue; true when it was answered here. A
    * verified handoff makes the next drive a new conversation, with no failure charged and no wait.
-   * A handoff that does not verify stops the loop `terminal-error`, and a second overflow before
-   * the new conversation served a turn stops it `repeated-failure`, each with the transition on
-   * the record and without a root pause. Anything else, an overflow after an abort or a spent
-   * budget included, is left to `afterFailure`, as is the overflow that reaches an authored
-   * `maxCauseFailures`.
+   * A handoff that does not verify stops the loop `terminal-error`, and a new conversation that
+   * cannot continue before it served a turn stops it `repeated-failure`, each with the transition
+   * on the record and without a root pause. Anything else, such a failure after an abort or a spent
+   * budget included, is left to `afterFailure`, as is the one that reaches an authored
+   * `maxCauseFailures`, and the first time a conversation is not reopened.
    */
   async afterContextOverflow(
     error: unknown,
@@ -1230,19 +1242,24 @@ export class DriverRetryLoop {
     const { run, limits } = this
     const after = run.progress()
     const progressed = madeProgress(before, after)
-    // A failed drive that still moved the run was served by its conversation.
-    if (progressed) this.unservedTransition = undefined
     const refused = error instanceof ContextTransitionRefusedError ? error : undefined
     const overflow = refused?.overflow ?? contextOverflowOf(error)
+    const unopened = overflow?.kind === 'not-reopened'
+    // A failed drive that still moved the run was served by its conversation, unless that never
+    // opened: then its workers moved it.
+    if (progressed && !unopened) this.unservedTransition = undefined
     if (
       overflow === undefined ||
       run.contextTransition === undefined ||
       !limits.retryEnabled ||
-      run.signal.aborted ||
-      run.stopSignal?.aborted === true ||
+      wasStopped(run) ||
       budgetStop(run.budget(), limits.now()) !== undefined
     )
       return false
+    if (unopened && this.unservedTransition === undefined) {
+      this.unopened += 1
+      if (this.unopened === 1) return false
+    }
     const classification = classifyDriverFailure(error, run.signal, run.stopSignal)
     // An authored `maxCauseFailures` counts an overflow under its cause as `afterFailure` reads
     // it, across transitions, progress and earlier processes. The overflow that reaches the bound
@@ -1286,15 +1303,16 @@ export class DriverRetryLoop {
     try {
       verdict = await run.contextTransition(overflow)
     } catch (verification) {
-      // A cancel during verification ends the run as a cancel does.
-      if (run.signal.aborted) return false
       verdict = { refused: `the handoff could not be verified: ${errMessage(verification)}` }
     }
+    // A cancel or a stop during verification ends the run as such, and starts no conversation.
+    if (wasStopped(run)) return false
     if ('refused' in verdict)
       return stop({ outcome: 'refused', transition, overflow, reason: verdict.refused })
     charge()
     this.contextTransitions += 1
     this.unservedTransition = attempt
+    this.unopened = 0
     await this.emit({
       ...record,
       contextTransition: {

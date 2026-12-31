@@ -31,7 +31,6 @@ import type {
   RouteDraw,
   RouteDrawRecord,
   RouteGate,
-  RouteGateQuestion,
   RouteWhen,
 } from '../../mcp/tools/coordination-route-contracts'
 import { composeRuntimeHooks, type RuntimeHooks } from '../../runtime-hooks'
@@ -350,8 +349,9 @@ export interface EdgeTraversal {
   readonly map?: { readonly phase: 'expand' | 'item' | 'join'; readonly index?: number }
   /** Present on a gate's decision row (`gate:<id>`, `traversal` = visit): who decided, and what. */
   readonly gate?: GateDecisionRecord
-  /** On a row into a gate, what it asks; on a `gate:<id>` row, what was decided or is not used. */
-  readonly question?: RouteGateQuestion
+  /** On a row into a gate, what it asks; on a `gate:<id>` row, what was decided or is not used.
+   *  Without a digest for a decision that Runtime 17 journaled. */
+  readonly question?: Pick<GateRequest, 'visit' | 'digest'>
   /** Beside `gate`: the decision's number, and the worker whose result was routed last before. */
   readonly followed?: { readonly nth: number; readonly after: string }
   /** Present on a routes row whose edge draws: the seed, which firing of the edge drew, the index

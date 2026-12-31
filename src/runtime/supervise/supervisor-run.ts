@@ -10,6 +10,7 @@ import {
   ROOT_DEADLINE_REASON,
 } from './deadline'
 import { type FinalizerSettled, runTree } from './finalizer'
+import { describeUnreadTurns, type ReadWindow } from './finished-read-back'
 import { runtimeOwnedScopeOwnerControl } from './materialization'
 import {
   bindScopeRetainedOwnerProvider,
@@ -45,7 +46,7 @@ import {
   type SupervisorRunIntake,
 } from './supervisor-run-intake'
 import { joinRunChildren, type RunJoin } from './supervisor-run-join'
-import { type OpenedRunTree, openRunTree, restoreEnvironmentPlaces } from './supervisor-run-tree'
+import { type OpenedRunTree, openRunTree, restoreEnvironments } from './supervisor-run-tree'
 import type {
   Agent,
   RootHandle,
@@ -88,8 +89,10 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
       intake.environmentPlaces?.close(!ended || intake.persistence.failed || keepsRetained(opts))
     try {
       const opened = await openRunTree(opts, now)
-      if (intake.environmentPlaces !== undefined && opened.resumeFrom !== undefined)
-        await restoreEnvironmentPlaces(intake.environmentPlaces, opts, now)
+      const unprovenStops =
+        opened.resumeFrom === undefined
+          ? []
+          : await restoreEnvironments(intake.environmentPlaces, opts, now)
       const cascade = rootCascade(intake.controller, opts)
       // The breaker counts `down` settlements via a journal decorator, so it sees every child
       // failure without intercepting `scope.next()`. Tripping aborts the same controller.
@@ -116,7 +119,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         })
       }
 
-      const deadline = armRootDeadline(opened.pool, opts, now, rootResultAccepted, cascade, () =>
+      const deadline = armRootDeadline(opened, opts, now, rootResultAccepted, cascade, () =>
         lastReportedActivityAt(root.progress?.()),
       )
       const decide = async () => {
@@ -125,6 +128,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
           scope: openScope,
           intake,
           opened,
+          unprovenStops,
           cascade,
           deadline,
           now,
@@ -163,6 +167,10 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         deadline,
         now,
         runEpochMs: opened.runEpochMs,
+        ...(opened.resumeFrom === undefined
+          ? {}
+          : { resumedAtMs: Date.parse(opened.runStartedAt) }),
+        ...(opened.readWindow === undefined ? {} : { readWindow: opened.readWindow }),
       })
     } finally {
       await closePlaces()
@@ -273,6 +281,7 @@ function createRootScope<Out>(
     ...(intake.budgetStopHoldMs === undefined ? {} : { budgetStopHoldMs: intake.budgetStopHoldMs }),
     ...(opts.judgeWorker === undefined ? {} : { judgeWorker: opts.judgeWorker }),
     signal: intake.controller.signal,
+    ...(opened.readWindow === undefined ? {} : { readWindow: opened.readWindow }),
     runCancelled,
     now,
     hooks: opts.hooks,
@@ -308,7 +317,7 @@ interface RootDeadline {
 /** A root whose result was already accepted gets a bounded grace at the deadline to return it;
  *  cascading now would discard accepted work. Children carry the cutoff on their own timers. */
 function armRootDeadline(
-  pool: BudgetPool,
+  { pool, readWindow }: Pick<OpenedRunTree, 'pool' | 'readWindow'>,
   opts: SupervisorOpts,
   now: () => number,
   rootResultAccepted: (() => boolean) | undefined,
@@ -334,11 +343,12 @@ function armRootDeadline(
     }
     deadline.exceeded = cascade.abort(ROOT_DEADLINE_REASON)
   }
-  if (deadline.atMs > 0 && now() >= deadline.atMs) reachRootDeadline()
+  const stopsAtMs = readWindow?.untilMs ?? deadline.atMs
+  if (stopsAtMs > 0 && now() >= stopsAtMs) reachRootDeadline()
   const clearRootDeadline =
     opts.budget.deadlineMs === undefined
       ? undefined
-      : armDeadlineTimer(Math.max(0, deadline.atMs - now()), reachRootDeadline)
+      : armDeadlineTimer(Math.max(0, stopsAtMs - now()), reachRootDeadline)
   return deadline
 }
 
@@ -347,6 +357,7 @@ interface RootExecution {
   readonly scope: Scope<unknown>
   readonly intake: SupervisorRunIntake<unknown>
   readonly opened: OpenedRunTree
+  readonly unprovenStops: RunJoin['unprovenStops']
   readonly cascade: RootCascade
   readonly deadline: RootDeadline
   readonly now: () => number
@@ -355,6 +366,8 @@ interface RootExecution {
 interface RootSettled<Out> {
   readonly actOutcome: { ok: true; out: Out } | { ok: false; error: unknown }
   readonly executionAborted: boolean
+  /** Whether the root's `act` was called: a deadline can pass before its workers are restored. */
+  readonly rootStarted: boolean
   /** Whether every spawned child was ALREADY down at settle. Read before the join barrier, whose
    *  own teardown turns healthy children `down` and misreported a crashed driver as `all-children-down`. */
   readonly allChildrenDownAtSettle: boolean
@@ -379,6 +392,7 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
     persistence,
     retainedAtSettlement: keepsRetained(opts) ? 'keep' : 'release',
     resumeFrom: root.opened.resumeFrom,
+    unprovenStops: root.unprovenStops,
     teardownUnconfirmed: [],
     teardownSeq: 0,
   }
@@ -425,9 +439,13 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
     // turn when it stops speaking; 7 of 17 lead runs tore children down at zero
     // tokens). `drainLiveChildren` returns at once when nothing is live.
     if (!parked) {
-      const settleGraceMs = !controller.signal.aborted
-        ? boundedSettleGrace(opts.childSettleGraceMs, deadline.atMs, now)
-        : 0
+      // In a read window the children that still read get the rest of it, whatever grace is set.
+      const { readWindow } = root.opened
+      const settleGraceMs = controller.signal.aborted
+        ? 0
+        : readWindow !== undefined
+          ? Math.max(0, readWindow.untilMs - now())
+          : boundedSettleGrace(opts.childSettleGraceMs, deadline.atMs, now)
       try {
         await joinRunChildren(join, settleGraceMs)
       } catch (error) {
@@ -458,6 +476,7 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
   return {
     actOutcome,
     executionAborted,
+    rootStarted,
     allChildrenDownAtSettle,
     teardownUnconfirmed: join.teardownUnconfirmed,
   }
@@ -539,6 +558,9 @@ interface RootSettlement<Out> extends RootSettled<Out> {
   readonly deadline: RootDeadline
   readonly now: () => number
   readonly runEpochMs: number
+  /** When this process took the run over. Absent for a run it began. */
+  readonly resumedAtMs?: number
+  readonly readWindow?: ReadWindow
   readonly tree: ReturnType<typeof runTree>
   readonly leakedReservations: ReturnType<BudgetPool['openReservations']>
 }
@@ -572,6 +594,9 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
         spentTotal: accounting.spentTotal,
         usage: accounting.usage,
         providerModel: accounting.providerModel,
+        ...(onlyRead(settled)
+          ? { resultAfterDeadline: new Date(settled.deadline.atMs).toISOString() }
+          : {}),
         ...(teardownUnconfirmed.length > 0 ? { teardownUnconfirmed } : {}),
         ...(accounting.gaps.length > 0 ? { spendGaps: accounting.gaps } : {}),
         fleetYield: accounting.fleetYield,
@@ -592,6 +617,30 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
   // act() rejected: lifecycle state decides first (breaker, then abort, then budget exhaustion);
   // only otherwise is the rejection itself the reason, whatever became of the children.
   return noWinner(settled, { error: actOutcome.error })
+}
+
+/** Whether this process took the run over but could only read finished turns, because the deadline
+ *  passed before its root started. */
+function onlyRead({
+  readWindow,
+  resumedAtMs,
+  rootStarted,
+}: Pick<RootSettlement<unknown>, 'readWindow' | 'resumedAtMs' | 'rootStarted'>): boolean {
+  return resumedAtMs !== undefined && (readWindow !== undefined || !rootStarted)
+}
+
+/** The turns an earlier process sent that this run ended without reading back. A root that started
+ *  before its deadline went on with them, so its later deadline is a plain timeout. */
+async function unreadAtDeadline(
+  settled: Pick<
+    RootSettlement<unknown>,
+    'journal' | 'opts' | 'readWindow' | 'resumedAtMs' | 'rootStarted'
+  >,
+): Promise<DriverRejection | undefined> {
+  const { journal, opts, resumedAtMs } = settled
+  if (resumedAtMs === undefined || !onlyRead(settled)) return undefined
+  const unread = await describeUnreadTurns(journal, opts.runId, resumedAtMs, ROOT_DEADLINE_REASON)
+  return unread === undefined ? undefined : { error: new RuntimeRunStateError(unread) }
 }
 
 /** A no-winner still carries `spentTotal`, summed off the SAME journal the winner path reads. */
@@ -645,12 +694,12 @@ async function noWinner<Out>(
   const driverThrew =
     rejection !== undefined && lifecycle === 'all-children-down' && !settled.breaker.tripped()
   if (lifecycle !== undefined && !driverThrew) {
+    const finalCheck =
+      settled.finalCheck ?? (lifecycle === 'deadline' ? await unreadAtDeadline(settled) : undefined)
     return {
       ...common,
       reason: lifecycle,
-      ...(settled.finalCheck === undefined
-        ? {}
-        : { finalCheckError: describeRejection(settled.finalCheck.error) }),
+      ...(finalCheck === undefined ? {} : { finalCheckError: describeRejection(finalCheck.error) }),
     }
   }
   // The driver threw and nothing above explains it: the driver is the fault (the only `error` arm).

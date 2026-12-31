@@ -28,7 +28,12 @@ import { relayParkedMessages } from './parked-messages'
 import { composeReentryTask, type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
 import { verifyScopeContextHandoff } from './retained-owner-context-handoff'
 import { giveBackScopeRetainedOwnerEnvironment } from './retained-owner-seat-switch'
-import { owners, scopeOwnerTurnDispatched } from './retained-owner-state'
+import {
+  owners,
+  readWindows,
+  scopeOwnerTurnBudget,
+  scopeOwnerTurnDispatched,
+} from './retained-owner-state'
 import { abandonScopeRetainedOwnerInvocation } from './retained-scope-owner'
 import { readRootStream } from './root-stream'
 import { applyRunCancellationAsync } from './run-cancellation'
@@ -173,7 +178,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
   let driverFailed = true
   let parked = false
   try {
-    await runDriverWithRetry({
+    const turns = runDriverWithRetry({
       ...(reentered === undefined ? {} : { reentered }),
       modelEvents: () => loop.modelEvents,
       ...(retryHistory === undefined ? {} : { retryHistory }),
@@ -194,7 +199,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
       },
       progress: () => readManagerProgress(loop),
       budget: () => {
-        const { usdStop, ...rest } = scope.budget
+        const { usdStop, ...rest } = scopeOwnerTurnBudget(scope)
         const budget = usdStop && !scopeOwnerTurnDispatched(scope) ? { ...rest, usdStop } : rest
         // Exhaustion higher in the tree cannot be repaired by a local refund.
         const available = scopeOwnerMeter(scope).remainingTokens()
@@ -208,7 +213,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
       signal: scope.signal,
       stopSignal: session.state.stopController.signal,
       sleep: (ms, signal) => sleepScopeWait(scope, ms, signal, 'paused-root'),
-      ...rootStopPause(config, session),
+      ...(readWindows.has(scope) ? {} : rootStopPause(config, session)),
       money: scopeMoney(scope),
       nested: (config.nodeContextSeed?.depth ?? 0) > 0,
       deadlineExtension: scopeDeadlineExtension(scope),
@@ -218,7 +223,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
           authoredSeatStages(config.profile) !== undefined),
       resolvePending: (failure, failures, finalStop) =>
         abandonScopeRetainedOwnerInvocation(scope, failure, failures, finalStop),
-      // A conversation refused as too long continues as a new one in its environment.
+      // A conversation that cannot continue is replaced by a new one in its environment.
       contextTransition: () =>
         verifyScopeContextHandoff(scope, {
           task: session.state.task,
@@ -252,6 +257,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
         reportScopeOwnerMachine(scope, { state: 'refused', refusal, nextAttemptAt }),
       onBarrenPause: (pause) => recordScopeOwnerBarrenPause(loop.session.state.scope, pause),
     })
+    await (readWindows.has(scope) ? finishReadWindow(loop, turns) : turns)
     driverFailed = false
   } catch (error) {
     parked = isRunParked(error, scope)
@@ -265,6 +271,43 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
     }
   }
   return loop.candidate
+}
+
+/**
+ * End a manager whose deadline passed while no supervisor ran. The retry loop read its own last
+ * turn, if one was sent, and refused any other. Its workers' finished turns are read back
+ * meanwhile, so wait for those and judge what there is; without any, the loop's own end stands.
+ */
+async function finishReadWindow(loop: ManagerTurnLoop, turns: Promise<void>): Promise<void> {
+  const { config, session } = loop
+  const { mcp, controls } = session
+  const { scope, stopController } = session.state
+  let ended: { readonly error: unknown } | undefined
+  try {
+    await turns
+  } catch (error) {
+    if (scope.signal.aborted || isRunParked(error, scope)) throw error
+    ended = { error }
+  }
+  const signal = AbortSignal.any([scope.signal, stopController.signal])
+  const { heartbeatMs, debounceMs } = config.wakePolicy
+  while (scope.view.inFlight > 0 && !mcp.isStopped() && !mcp.submittedResult()) {
+    const wake = await controls.awaitWake({
+      signal,
+      heartbeatMs,
+      debounceMs,
+      quietWhileProgressing: true,
+    })
+    if (wake === undefined) break
+  }
+  // After a cancel or the window's end the run settles without this manager's check.
+  scope.signal.throwIfAborted()
+  await mcp.drainResolved()
+  if (mcp.submittedResult() || loop.candidate !== undefined) return
+  if (!loop.contractDeclared && ended === undefined) return
+  // Kept without a contract too: the manager's settlement does not finalize a second time.
+  loop.candidate = await loop.finalize()
+  if (loop.candidate === undefined && ended !== undefined) throw ended.error
 }
 
 /** Root-only. A nested manager keeps its stops. One steer ends one pause and stays queued. */

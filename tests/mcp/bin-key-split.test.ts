@@ -183,6 +183,8 @@ describe('agent-runtime-mcp bin: one key per product', () => {
         MCP_SUPERVISOR_ROUTER_BASE_URL: router.url,
         MCP_SUPERVISOR_MODEL: 'test-brain',
         MCP_SUPERVISOR_INSTRUCTIONS: 'Every worker uses harness=opencode.',
+        // Named the delegation queue's file until 18.0. Callers still set it.
+        AGENT_RUNTIME_DELEGATION_STATE_FILE: join(repoRoot, 'no-such-folder', 'state.json'),
       },
     })
     child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk.toString('utf8')))
@@ -197,7 +199,7 @@ describe('agent-runtime-mcp bin: one key per product', () => {
     const toolNames = ((listed.result as { tools: Array<{ name: string }> }).tools ?? []).map(
       (tool) => tool.name,
     )
-    expect(toolNames, stderr.join('')).toContain('delegate')
+    expect(toolNames, stderr.join('')).toEqual(['delegate'])
 
     // The worker box create is the proof; the refused create's retries need not finish.
     void call('tools/call', {
@@ -229,6 +231,8 @@ describe('agent-runtime-mcp bin: one key per product', () => {
       expect(req.body).not.toContain(ROUTER_KEY)
     }
     for (const req of routerSeen) expect(JSON.stringify(req)).not.toContain(SANDBOX_KEY)
+    const notices = stderr.join('').match(/DELEGATION_STATE_FILE has no effect/g)
+    expect(notices, stderr.join('')).toHaveLength(1)
   }, 60_000)
 
   it('falls back to TANGLE_API_KEY for the Sandbox client when no sandbox key is set', async () => {

@@ -1,6 +1,6 @@
 ---
 name: be-ambitious
-description: Set the bar before build, research or improvement work: best known result, target, check.
+description: "Set the bar before build, research or improvement work: best known result, target, check."
 ---
 
 # Be ambitious

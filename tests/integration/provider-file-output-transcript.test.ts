@@ -388,3 +388,126 @@ it.each([true, false])(
     }
   },
 )
+
+// The estimate is reported as the turn settles. The check that follows throws, and the accepted
+// file settles the same turn once more.
+it('counts a price estimate once when an accepted file outlives a check that throws', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'provider-file-output-estimate-'))
+  try {
+    const base = durableRetainedProvider(join(directory, 'provider.json'))
+    let executor: ReturnType<ReturnType<typeof providerAsExecutor>> | undefined
+    const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
+      ...environment,
+      session: (...args) => {
+        const session = environment.session!(...args)
+        return {
+          ...session,
+          async *events(options) {
+            await executor!.withFileOutput!({ summary: 'done' }, async (prepared, onAccepted) => {
+              onAccepted()
+              return prepared
+            })
+            yield* session.events(options)
+            yield {
+              type: 'usage',
+              data: { usageMode: 'delta', estimatedCostUsd: 0.25 },
+              usage: { inputTokens: 3, outputTokens: 2 },
+            }
+            yield { type: 'result', data: { finalText: 'report written', success: true } }
+          },
+        }
+      },
+      retainFileOutput: async (request: AgentRetainedFileOutputRequest) => ({
+        status: 'published',
+        publication: {
+          controlRef: request.controlRef,
+          policy: request.policy,
+          source: {
+            environmentId: environment.id,
+            createdAt: new Date(0).toISOString(),
+            filesystemIncarnationId: 'workspace-1',
+            workspaceSnapshot: 'snapshot-1',
+          },
+          file: {
+            path: request.policy.path,
+            kind: 'regular',
+            sha256: `sha256:${createHash('sha256').update('report').digest('hex')}`,
+            byteLength: 6,
+          },
+          providerReference: { snapshot: 'snapshot-1' },
+          preserved: true,
+        },
+      }),
+    })
+    const provider: AgentEnvironmentProvider = {
+      ...base,
+      async capabilities() {
+        const capabilities = await base.capabilities()
+        return {
+          ...capabilities,
+          workspace: { ...capabilities.workspace, retainFileOutput: true },
+        }
+      },
+      create: async (input) => wrap(await base.create(input)),
+      get: async (id) => {
+        const environment = await base.get!(id)
+        return environment && wrap(environment)
+      },
+    }
+    let checks = 0
+    const createExecutor = providerAsExecutor(provider, {
+      validator: {
+        validate: async () => {
+          checks += 1
+          throw new Error('the check broke')
+        },
+      },
+    })
+    const context = createFileRunContext(join(directory, 'run'))
+    const result = await createSupervisor().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          const agent = {
+            name: 'reporter',
+            act: async () => 'unused',
+            executorSpec: {
+              profile: testAgentProfile('reporter', {
+                outputFile: { name: 'report', path: 'report.txt' },
+              }),
+              harness: null,
+              executorFactory: (...args: Parameters<typeof createExecutor>) => {
+                executor = createExecutor(...args)
+                return executor
+              },
+            },
+          }
+          const budget = { maxIterations: 1, maxTokens: 100 }
+          expect(scope.spawn(agent, 'write the report', { budget }).ok).toBe(true)
+          await scope.next()
+          return 'finished'
+        },
+      },
+      null,
+      {
+        ...context,
+        runId: 'estimate',
+        rootIdentity: {
+          profileDigest: canonicalCandidateDigest({ name: 'root' }),
+          taskDigest: canonicalCandidateDigest(null),
+        },
+        budget: { maxIterations: 2, maxTokens: 200 },
+      },
+    )
+    const events = (await context.journal.loadTree('estimate')) ?? []
+    const stored = events.flatMap((event) =>
+      event.kind === 'execution-result' ? [event.spent] : [],
+    )
+    const once = { usd: 0.25, usdEstimated: 0.25, usdKnown: false }
+    expect(checks).toBe(1)
+    expect(stored, 'the stored result').toMatchObject([once])
+    expect(result.spentTotal, 'the ledger').toMatchObject({ usd: 0.25 })
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

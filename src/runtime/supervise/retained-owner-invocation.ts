@@ -3,13 +3,12 @@ import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { taskToTurnInput } from '../environment-provider/provider-turn-input'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
-import { stopRetainedNativeExecution } from '../retained-native-stop'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { addSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import {
-  DriverAttemptsExhaustedError,
   type DriverAttemptStop,
+  DriverAttemptsExhaustedError,
   spentCreateKey,
 } from './driver-attempt-evidence'
 import { driverWorkInDoubt } from './driver-in-doubt'
@@ -32,7 +31,13 @@ import {
   unusableEnvironmentIds,
 } from './retained-owner-evidence'
 import { nextNativeModelSelection } from './retained-owner-model-selection'
-import { type OwnerRegistration, type OwnerState, owners } from './retained-owner-state'
+import { stopOwnerRun } from './retained-owner-release'
+import {
+  type OwnerRegistration,
+  type OwnerState,
+  owners,
+  readWindows,
+} from './retained-owner-state'
 import { preemptRotationCaptures } from './retained-owner-turn-lifecycle'
 import {
   ownerMaterializationStates,
@@ -106,7 +111,13 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
         return state.priorSession
       },
       get newSession() {
-        return state.freshSessions === true && state.priorSession !== undefined
+        if (state.priorSession === undefined) return false
+        // A replay after a restart or a lost connection keeps the session its intent names: a
+        // context transition starts one that no setting repeats.
+        const intent = admissions.find((admission) => admission.phase === 'intent')
+        return intent === undefined
+          ? state.freshSessions === true
+          : intent.sessionId !== state.priorSession.sessionId
       },
       // Kept alive for a later deliberate invocation; the scope releases it when the manager ends.
       preserveEnvironment: true,
@@ -302,12 +313,8 @@ async function releaseDeadRetainedExecution(
     .find((event) => event.kind === 'execution-admitted' && event.admission.phase === 'dispatched')
   if (dispatched?.kind !== 'execution-admitted' || dispatched.admission.phase !== 'dispatched')
     return
-  await stopRetainedNativeExecution({
-    provider: state.provider,
-    controlRef: dispatched.admission.controlRef,
-    signal: AbortSignal.any([scope.signal, AbortSignal.timeout(ABANDON_STOP_TIMEOUT_MS)]),
-    now: state.args.now,
-  })
+  const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(ABANDON_STOP_TIMEOUT_MS)])
+  await stopOwnerRun(state, state.provider, dispatched.admission.controlRef, signal)
 }
 
 /**
@@ -390,12 +397,12 @@ export async function abandonScopeRetainedOwnerInvocation(
   const stop =
     dispatched === undefined || state.provider === undefined
       ? undefined
-      : await stopRetainedNativeExecution({
-          provider: state.provider,
-          controlRef: dispatched.controlRef,
-          signal: AbortSignal.any([scope.signal, AbortSignal.timeout(ABANDON_STOP_TIMEOUT_MS)]),
-          now: args.now,
-        })
+      : await stopOwnerRun(
+          state,
+          state.provider,
+          dispatched.controlRef,
+          AbortSignal.any([scope.signal, AbortSignal.timeout(ABANDON_STOP_TIMEOUT_MS)]),
+        )
   scope.signal.throwIfAborted()
   const stopped = stop?.effect === 'cancelled' || stop?.effect === 'not_live'
   // Sandbox refused this invocation's create key because no box exists for it: nothing was
@@ -629,6 +636,9 @@ export async function prepareScopeRetainedOwnerTask(
     else state.restore = restore
     return original
   }
+  // The recorded turn turned out to be lost, so this would be a new one.
+  if (readWindows.has(scope))
+    throw new ValidationError('the deadline has passed: a finished turn is read, none is started')
   const restore = restoreFor(-1)
   if (restore === undefined) delete state.restore
   else state.restore = restore

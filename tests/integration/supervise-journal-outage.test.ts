@@ -93,6 +93,7 @@ describe.skipIf(process.platform !== 'linux')(
       ['dispatch', 'finished-after'],
       ['dispatch', 'time-box'],
       ['result', 'finished-before'],
+      ['root-result', 'finished-before'],
     ])(
       'reads a finished result back once after its deadline (%s, %s)',
       async (fault, late) => {
@@ -100,7 +101,15 @@ describe.skipIf(process.platform !== 'linux')(
         expect(receipt, `retained ${directory}`).toMatchObject({
           ...recovered,
           // The run's deadline had stopped its root, whose check accepts what the worker finished.
-          ...(late === 'time-box' ? {} : { second: { ...recovered.second, kind: 'winner' } }),
+          ...(late === 'time-box'
+            ? {}
+            : {
+                second: {
+                  ...recovered.second,
+                  kind: 'winner',
+                  resultAfterDeadline: receipt.deadlineAt,
+                },
+              }),
         })
         roots.push(directory)
       },
@@ -111,6 +120,9 @@ describe.skipIf(process.platform !== 'linux')(
       ['dispatch', 'running'],
       ['result', 'unreadable'],
       ['result', 'cancelled'],
+      ['root-dispatch', 'root-turn'],
+      ['root-result', 'watched'],
+      ['root-result', 'silent'],
     ])(
       'stops at the deadline without a new turn when no result can be read (%s, %s)',
       async (fault, late) => {
@@ -129,19 +141,15 @@ describe.skipIf(process.platform !== 'linux')(
       150_000,
     )
 
-    it.concurrent(
-      'asks for a finished result when a worker told at its time box stays silent',
-      async () => {
-        const { directory, receipt } = await outage('dispatch', 'check-in')
-        expect(receipt, `retained ${directory}`).toMatchObject({
-          passed: true,
-          second: { status: 'settled' },
-          finalCreates: 1,
-          finalStarts: 1,
-        })
-        roots.push(directory)
-      },
-      150_000,
-    )
+    it.concurrent('asks for a finished result when a worker told at its time box stays silent', async () => {
+      const { directory, receipt } = await outage('dispatch', 'check-in')
+      expect(receipt, `retained ${directory}`).toMatchObject({
+        passed: true,
+        second: { status: 'settled' },
+        finalCreates: 1,
+        finalStarts: 1,
+      })
+      roots.push(directory)
+    }, 150_000)
   },
 )

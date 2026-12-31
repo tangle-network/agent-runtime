@@ -7,7 +7,7 @@ A dollar limit (`maxUsd`) now follows one rule: once its dollars are used up or 
 - A manager whose finished turn has no known cost keeps its answer. Before, the run ended `driver-failed`. A turn that broke off still ends as its failure.
 - A subscription model without a catalog price is refused before its first turn under any dollar limit, not only under one of its own. The refusal says which setting asks for the price.
 - A subscription turn whose exact price is open, because its cache split, its requests or a part of its count is missing, no longer closes the limit. The limit counts the highest price the reported tokens can have, and the refusal names that part. Reports are unchanged: `usdKnown: false`, and only exact prices as dollars.
-- A turn that waits for a machine is not sent when the limit closed during the wait. A failed worker counts before the cleanup that frees its machine.
+- A turn that waits for a machine is not sent when the limit closed during the wait. What a worker used, known or not, counts before the cleanup that frees its machine, also when it was cancelled or its provider reported no use at all, so the hire that waited for that place is refused. A worker that reports an unknown cost while it runs, as an interactive one does, closes the limit at that moment.
 - A restart that loses a worker without its own `maxUsd` closes every limit above it for good. Give each worker a `maxUsd`.
 - `scope.budget.usdStop`, `DriverAttemptRecord.dollarLimit`, the refusal of a hire (`dollarLimit`) and the manager's error name the limit that closed. A team can pass a limit only by the work that was running when it closed.
 

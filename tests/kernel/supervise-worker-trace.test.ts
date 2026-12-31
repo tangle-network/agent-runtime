@@ -4,8 +4,7 @@
  * `otel-spans.ts` makes the supervisor's own tree readable by a trace viewer but stops at the
  * process boundary: a worker in a child process or on a remote box opens its OWN trace root, and
  * the viewer shows two unrelated trees for one run. These cases pin the wire that closes it — the
- * `TRACE_ID` / `PARENT_SPAN_ID` env convention this package already reads
- * (`readTraceContextFromEnv`) — and the three properties that make it safe to leave in:
+ * environment a worker starts with — and the three properties that make it safe to leave in:
  *
  *   1. a spawned worker really observes the run's trace id and the SPAWNING node's span id,
  *   2. at depth 2 that is the MIDDLE node's span, not the root's (a flat wire would look identical
@@ -19,7 +18,6 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { deriveHexId } from '@tangle-network/agent-trace-contract'
 import type { CreateSandboxOptions, SandboxEvent, SandboxInstance } from '@tangle-network/sandbox'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -48,7 +46,8 @@ import { runtimeToolDeclarations, testAgentProfile } from './test-agent-profile'
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
-/** What the spawned worker reports about the trace context it inherited. */
+/** What the spawned worker reports about the trace context it inherited. The first two are the
+ *  names Runtime wrote beside `TRACEPARENT` before 18.0. */
 interface InheritedEnv {
   TRACE_ID: string | null
   PARENT_SPAN_ID: string | null
@@ -224,6 +223,9 @@ describe('a spawned worker inherits the run trace and the spawning node span', (
     // run root", and a worker filed under the root loses the whole middle of the tree.
     const { exporter, spans } = recordingExporter()
     const recorder = recorderWith(exporter)
+    // The pair of an outer trace must not reach the worker beside its new TRACEPARENT.
+    process.env.TRACE_ID = 'outer-trace'
+    process.env.PARENT_SPAN_ID = 'outer-span'
     const journal = new InMemorySpawnJournal()
     const mid = scriptedDriver(
       'mid',
@@ -252,22 +254,24 @@ describe('a spawned worker inherits the run trace and the spawning node span', (
     const midSpan = nodeSpan(spans, 'run:s0')
     expect(midSpan).toBeDefined()
     const env = inherited(result.out)
-    expect(env.TRACE_ID).toBe(recorder.traceId)
-    expect(env.PARENT_SPAN_ID).toBe(midSpan?.spanId)
-    expect(env.PARENT_SPAN_ID).not.toBe(recorder.rootSpanId)
+    expect(env).toEqual({
+      TRACE_ID: null,
+      PARENT_SPAN_ID: null,
+      TRACEPARENT: `00-${recorder.traceId}-${midSpan?.spanId}-01`,
+    })
+    expect(midSpan?.spanId).not.toBe(recorder.rootSpanId)
   })
 
-  it("lets a caller's own TRACE_ID / PARENT_SPAN_ID win over the stamped pair", async () => {
+  it("lets a caller's own TRACEPARENT win over the stamped one", async () => {
     // A seam env is a deliberate declaration about this worker; the supervisor never overrides it.
+    const callerOwned = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`
     const { exporter } = recordingExporter()
     const recorder = recorderWith(exporter)
     const result = await createSupervisor<unknown, unknown>().run(
       scriptedDriver('root', () => [{ label: 'w', agent: resolvedLeaf('w') }]),
       'task',
       supervisorOpts({
-        executors: registryOf(
-          printerFactory({ TRACE_ID: 'caller-owned-trace', PARENT_SPAN_ID: 'caller-owned-span' }),
-        ),
+        executors: registryOf(printerFactory({ TRACEPARENT: callerOwned })),
         hooks: recorder.hooks,
         workerTrace: recorder.workerTrace,
       }),
@@ -275,18 +279,7 @@ describe('a spawned worker inherits the run trace and the spawning node span', (
     await recorder.finish({ result })
     if (result.kind !== 'winner') throw new Error('expected a winner')
 
-    const env = inherited(result.out)
-    expect(env.TRACE_ID).toBe('caller-owned-trace')
-    expect(env.PARENT_SPAN_ID).toBe('caller-owned-span')
-    expect(env.TRACE_ID).not.toBe(recorder.traceId)
-    // The W3C wire follows the caller too: the merged TRACEPARENT is rebuilt from the CALLER's
-    // ids (the same deriveHexId dual-write every emitter uses), never left as the recorder's —
-    // or a standard reader would join the recorder's trace while the legacy pair names the
-    // caller's.
-    expect(env.TRACEPARENT).toBe(
-      `00-${deriveHexId('caller-owned-trace', 16)}-${deriveHexId('caller-owned-span', 8)}-01`,
-    )
-    expect(env.TRACEPARENT).not.toContain(recorder.traceId)
+    expect(inherited(result.out).TRACEPARENT).toBe(callerOwned)
   })
 })
 
@@ -438,11 +431,7 @@ describe('supervise({ backend, otel }) stamps its workers too', () => {
     const env = created[0]?.env
     const root = spans.find((s) => s.name === 'supervisor.run')
     expect(root).toBeDefined()
-    expect(env.TRACE_ID).toBe(root?.traceId)
-    expect(env.PARENT_SPAN_ID).toBe(root?.spanId)
-    // The dual-write reaches the front-door wire too: the W3C TRACEPARENT the ecosystem reads
-    // carries the SAME run trace id and root span id, not just the legacy pair.
-    expect(env.TRACEPARENT).toBe(`00-${root?.traceId}-${root?.spanId}-01`)
+    expect(env).toEqual({ TRACEPARENT: `00-${root?.traceId}-${root?.spanId}-01` })
   })
 
   it('stamps nothing when the front door configures no telemetry', async () => {

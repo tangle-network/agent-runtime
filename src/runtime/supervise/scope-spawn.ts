@@ -173,6 +173,8 @@ class ScopeSpawner<Out> {
     const reuse = this.resolveKeyedReuse(request)
     if ('ok' in reuse) return reuse
     if (recovery) this.assertRecoveryMatches(request, recovery)
+    // A read window only reads what was already sent. Claiming a recovered worker starts nothing.
+    else if (args.readWindow !== undefined) return { ok: false, reason: 'scope-aborted' }
     if (args.maxDepth !== undefined && args.depth >= args.maxDepth) {
       return { ok: false, reason: 'depth-exceeded' }
     }
@@ -374,6 +376,7 @@ class ScopeSpawner<Out> {
     const traceRoots = traceRootWriter(args.blobs, id)
     const retention = createChildRetention({
       args,
+      ticket,
       controller,
       id,
       ordinal: child.ordinal,
@@ -679,9 +682,10 @@ class ScopeSpawner<Out> {
     const { args } = this.deps
     const controller = new AbortController()
     const { recovery } = child
-    // A recovered manager is stopped at its deadline without asking. When the deadline passed while
-    // the run was down, every worker below it goes with it unasked: its tree is restored only after
-    // this deadline is enforced. In a live run a recovered leaf below it is asked (agent-runtime#3311).
+    child.admission.readUntilMs = args.readWindow?.untilMs
+    // A recovered manager is stopped at its deadline without asking, and its settlement names what
+    // nobody read (`describeUnreadTurns`). When the run's deadline passed while the run was down,
+    // it gets the read window instead (`stopsAt`), in which it restores and asks its own workers.
     if (
       recovery !== undefined &&
       recovery.spawned.ownedTreeRoot === undefined &&
@@ -707,6 +711,17 @@ class ScopeSpawner<Out> {
     return controller
   }
 
+  /** When a deadline stops this child. A recovered manager that runs on the run's deadline is
+   *  stopped at the end of an open read window; a time box of its own stays where it was. */
+  private stopsAt(child: AdmittedChild, deadlineAtMs: number): number {
+    const { readWindow } = this.deps.args
+    return readWindow !== undefined &&
+      child.recovery?.spawned.ownedTreeRoot !== undefined &&
+      deadlineAtMs >= readWindow.passedAtMs
+      ? readWindow.untilMs
+      : deadlineAtMs
+  }
+
   /** Stop a child: a deadline first asks for a finished result, and a cancellation never waits. */
   private stopChild(child: AdmittedChild, controller: AbortController, reason: unknown): void {
     const { readBack } = child.admission
@@ -725,13 +740,15 @@ class ScopeSpawner<Out> {
     if (deadlineAtMs === undefined || child.admission.readBack?.decided !== undefined) return
     child.admission.rearmDeadline = (later) => this.armDeadline(child, controller, cleanup, later)
     const { args, now } = this.deps
-    const rootDeadline = args.rootDeadlineAtMs ?? args.pool.readout().deadlineMs
+    const rootDeadline =
+      args.readWindow?.passedAtMs ?? args.rootDeadlineAtMs ?? args.pool.readout().deadlineMs
     const timeBox = !(rootDeadline > 0 && deadlineAtMs >= rootDeadline)
     // A child that is told at its time box goes on after it while it progresses.
     const goesOn = timeBox && args.deadlineCheckIn !== false
-    child.admission.stopAtMs = goesOn ? rootDeadline || undefined : deadlineAtMs
+    const stopsAtMs = this.stopsAt(child, deadlineAtMs)
+    child.admission.stopAtMs = goesOn ? rootDeadline || undefined : stopsAtMs
     let clearCheckIn: (() => void) | undefined
-    const remainingMs = Math.max(0, deadlineAtMs - now())
+    const remainingMs = Math.max(0, stopsAtMs - now())
     // A tool-free leaf hands in by finishing its answer. A reminder on a retained
     // session can queue a second response and corrupt the first JSON value.
     const { permissions, tools } = child.spec.profile
@@ -739,7 +756,8 @@ class ScopeSpawner<Out> {
       permissions?.['*'] === 'deny' &&
       Object.values(permissions).every((rule) => rule === 'deny') &&
       !Object.values(tools ?? {}).some(Boolean)
-    const leadMs = answerOnly ? 0 : deadlineHandInLeadMs(remainingMs)
+    const handsIn = !answerOnly && stopsAtMs === deadlineAtMs
+    const leadMs = handsIn ? deadlineHandInLeadMs(remainingMs) : 0
     const clearHandIn =
       leadMs > 0
         ? armDeadlineTimer(remainingMs - leadMs, () => {
@@ -830,7 +848,8 @@ class ScopeSpawner<Out> {
       seq,
       at: new Date(now()).toISOString(),
     })
-    if (child.admission.deadlineAtMs !== undefined && now() >= child.admission.deadlineAtMs)
+    const { deadlineAtMs } = child.admission
+    if (deadlineAtMs !== undefined && now() >= this.stopsAt(child, deadlineAtMs))
       this.stopChild(child, controller, CHILD_DEADLINE_REASON)
     // An execution that still runs is not reattached past its deadline.
     await child.admission.readBack?.decided

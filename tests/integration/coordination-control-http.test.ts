@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import {
   InMemoryResultBlobStore,
@@ -16,6 +16,7 @@ import {
 } from '../../src/durable/in-memory-spawn-stores'
 import type { CoordinationTools, MakeWorkerAgent } from '../../src/mcp/tools/coordination-contracts'
 import { runSettledCommand } from '../../src/mcp/worktree-harness'
+import { startRetainedRun } from '../../src/runtime/retained-run-start'
 import type { CoordinationHttpAudit } from '../../src/runtime/supervise/coordination-http'
 import {
   type CoordinationControlAccess,
@@ -25,6 +26,11 @@ import {
 import { driverChild, withDriverExecutor } from '../../src/runtime/supervise/driver-executor'
 import { executorObservation } from '../../src/runtime/supervise/executor-observation'
 import { connectRemoteSupervisorControl } from '../../src/runtime/supervise/remote-supervisor'
+import {
+  bindScopeRetainedOwnerProvider,
+  prepareScopeRetainedOwnerTask,
+  scopeRetainedOwnerContext,
+} from '../../src/runtime/supervise/retained-scope-owner'
 import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type {
@@ -35,6 +41,7 @@ import type {
   ExecutorResult,
   Scope,
 } from '../../src/runtime/supervise/types'
+import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
 async function rpc(
@@ -675,6 +682,76 @@ it('applies an operator operation once across lost answers, clients and Runtime 
   )
 })
 
+it('stores that a cancelled manager stopped, although nobody reads the receipt again', async () => {
+  await withControl(async ({ mcp, controls, access, scope, directory, journal }) => {
+    const base = durableRetainedProvider(join(directory, 'provider.json'))
+    const atWork = Promise.withResolvers<void>()
+    const answers = Promise.withResolvers<void>()
+    let silent = false
+    const provider: typeof base = {
+      ...base,
+      get: async (...args) => {
+        if (silent) await answers.promise
+        return base.get!(...args)
+      },
+    }
+    const profile = testAgentProfile('lead')
+    const lead = scope.spawn(
+      driverChild(
+        profile,
+        {
+          name: 'lead',
+          async act(task, own) {
+            bindScopeRetainedOwnerProvider(own, provider)
+            await prepareScopeRetainedOwnerTask(own, task)
+            const owner = scopeRetainedOwnerContext(own)!
+            await startRetainedRun({
+              provider,
+              environment: { profile, idempotencyKey: owner.executionId },
+              turn: { prompt: 'Lead until stopped.', turnId: 'lead-turn' },
+              identity: { executionId: owner.executionId, sessionId: 'lead-session' },
+              journalRoot: directory,
+              onAdmission: owner.onAdmission,
+            })
+            atWork.resolve()
+            return await new Promise<never>(() => {})
+          },
+        },
+        journal,
+      ),
+      'Lead until stopped.',
+      { budget: { maxIterations: 6, maxTokens: 1000 }, label: 'lead' },
+    )
+    if (!lead.ok) throw new Error(lead.reason)
+    await atWork.promise
+    silent = true
+    const workerId = lead.handle.id
+    const { operations, close } = await connectOperator(access, workerId)
+    await operations.apply({ kind: 'cancel', operationId: 'stop-1', workerId })
+    await close()
+    const stored = () =>
+      mcp
+        .history()
+        .flatMap(({ event }) => (event.type === 'operation' ? [event.operation.state] : []))
+        .at(-1)
+    const settled = async () => {
+      await controls.drainResolved()
+      return controls.settled().length
+    }
+    await expect.poll(settled, { timeout: 5_000 }).toBe(1)
+    expect(stored()).toBe('requested')
+    answers.resolve()
+    await expect.poll(stored, { timeout: 5_000 }).toBe('applied')
+    const reopened = await reopenRuntime({ mcp, scope, directory }, workerId)
+    try {
+      const receipt = await reopened.operations.receipt('stop-1')
+      expect(receipt).toMatchObject({ state: 'applied', outcome: 'cancelled' })
+    } finally {
+      await reopened.close()
+    }
+  })
+})
+
 it.each([
   ['a steer with no operation id', 'steer'],
   ['a steer from the process that hosts the run', 'host'],
@@ -763,6 +840,81 @@ it.each([
       }
     },
     { inbox: true, hold: { placed: placed.promise, ended: ended.promise } },
+  )
+})
+
+/** The last tool answer that crossed the socket, as the server sent it. */
+function lastAnswer(): () => Record<string, unknown> {
+  const send = globalThis.fetch
+  let last: Record<string, unknown> = {}
+  const recorded = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...request) => {
+    const response = await send(...request)
+    const body = await response
+      .clone()
+      .json()
+      .catch(() => undefined)
+    const text: unknown = body?.result?.content?.[0]?.text
+    if (typeof text === 'string') last = JSON.parse(text)
+    return response
+  })
+  onTestFinished(() => recorded.mockRestore())
+  return () => last
+}
+
+/**
+ * The client reads each answer through a schema of its own, which drops a field it does not list.
+ * `held` was dropped so, and an operator could not tell a message that will arrive from one to send
+ * again. Every answer is compared whole with what the server sent: the fields need no list here.
+ */
+it('hands an operator every field the control server sends', async () => {
+  const sent = lastAnswer()
+  const placed = Promise.withResolvers<void>()
+  await withControl(
+    async ({ mcp, access, scope, directory }) => {
+      const workerId = await spawnProcess(mcp)
+      const refusals = () =>
+        scope.view.nodes.find(({ id }) => id === workerId)?.machineWait?.refusals
+      await expect.poll(refusals).toBe(1)
+      const { operator, operations, close } = await connectOperator(access, workerId)
+      const observed = async () => {
+        expect(await operator.tree()).toEqual(sent().tree)
+        const { agent, events } = await operator.observe(workerId)
+        expect({ ...agent, events }).toEqual(sent())
+      }
+      try {
+        await observed()
+        const held = await operator.steer(workerId, 'Read the second table first.')
+        expect(sent()).toMatchObject({ outcome: 'not-started', held: true })
+        expect(held).toEqual(sent())
+
+        placed.resolve()
+        await expect.poll(() => inboxOf(directory), { timeout: 5000 }).toHaveLength(1)
+        await observed()
+        const delivered = await operator.steer(workerId, 'Stop after it.')
+        expect(sent()).toMatchObject({ delivered: true })
+        expect(delivered).toEqual(sent())
+
+        const cancel = { kind: 'cancel', operationId: 'stop-1', workerId } as const
+        expect({ operation: await operations.apply(cancel) }).toEqual(sent())
+        await expect
+          .poll(() => operations.receipt('stop-1'), { timeout: 5000 })
+          .toMatchObject({ state: 'applied' })
+        expect({ operation: await operations.receipt('stop-1') }).toEqual(sent())
+        const late = await operator.cancel(workerId)
+        expect(sent()).toMatchObject({ error: 'not-live' })
+        expect(late).toEqual(sent())
+        await observed()
+
+        const another = await spawnProcess(mcp)
+        const cancelled = await operator.cancel(another)
+        expect(sent()).toMatchObject({ cancelled: true })
+        expect(cancelled).toEqual(sent())
+      } finally {
+        placed.resolve()
+        await close()
+      }
+    },
+    { inbox: true, hold: { placed: placed.promise, ended: Promise.resolve() } },
   )
 })
 

@@ -534,10 +534,8 @@ export function buildRuntimeEventOtelSpans(
 }
 
 /**
- * Sink-neutral node in a reconstructed loop span tree. The root node's
- * `parentSpanId` is `undefined` — sinks decide how to parent it (the OTEL
- * mapper attaches the inherited delegation span; the delegation journal
- * leaves it as the tree root).
+ * Node in a reconstructed loop span tree. The root node's `parentSpanId` is
+ * `undefined`: {@link buildLoopOtelSpans} attaches the caller's span.
  */
 interface LoopSpanNode {
   spanId: string
@@ -611,14 +609,12 @@ const LOOP_SPAN_KIND: Record<LoopSpanNode['kind'], SpanKind> = {
 }
 
 /**
- * Sink-neutral core behind {@link buildLoopOtelSpans}: reconstruct the
+ * Core behind {@link buildLoopOtelSpans}: reconstruct the
  * loop → round → branch span tree from one run's ordered `LoopTraceEvent`
- * stream. Consumed by the OTEL mapper above and by the MCP delegation
- * journal's compact trace tee — one topology reconstruction, two sinks.
- * Tolerates partial streams (a run that never reached `loop.ended` closes
+ * stream. Tolerates partial streams (a run that never reached `loop.ended` closes
  * at the last observed event's timestamp).
  */
-export function buildLoopSpanNodes(
+function buildLoopSpanNodes(
   events: ReadonlyArray<{ kind: string; runId: string; timestamp: number; payload: object }>,
   redact?: (value: unknown) => unknown,
 ): LoopSpanNode[] {

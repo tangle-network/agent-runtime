@@ -63,7 +63,7 @@ export function externalSupervisorAgent(build: ExternalManagerBuild): Agent<unkn
       return live.inbox?.(message) ?? false
     },
     resultAccepted: () => Boolean(live.coordinator?.submittedResult()),
-    // A run resumed past its deadline never starts `act`, so its accepted result is only on record.
+    // A run resumed past its deadline may not start `act`: then an accepted result is on record.
     ...settledResult(deps, () =>
       live.coordinator === undefined
         ? acceptedSubmission(deps.priorCoordination?.records)
@@ -209,7 +209,7 @@ async function settleManagerOutput(
     }
     if (exhaustedBudgetChannels(scope.budget, Date.now()) === undefined) throw unacceptedEnd(scope)
   } else {
-    const finalized = await finalize()
+    const finalized = candidate === undefined ? await finalize() : candidate
     if (finalized !== undefined) {
       await mcp.finishAnalysis({ status: 'done', output: finalized })
       return finalized

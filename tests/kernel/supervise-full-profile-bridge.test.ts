@@ -28,8 +28,8 @@ import { withRuntimeLimits } from '../../src/runtime/runtime-limits'
 import type { BridgeSeam } from '../../src/runtime/supervise/bridge-config'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
 import { LEAF_CONTINUATION_TASK } from '../../src/runtime/supervise/leaf-continuation'
-import { cancelRun, readRunCancellation } from '../../src/runtime/supervise/run-cancellation'
 import { RetainedExecutionPendingError } from '../../src/runtime/supervise/retained-executor'
+import { cancelRun, readRunCancellation } from '../../src/runtime/supervise/run-cancellation'
 import { createExecutor, type ExecutorConfig } from '../../src/runtime/supervise/runtime'
 import { createRootHandle } from '../../src/runtime/supervise/supervisor'
 import type { NodeId, SpawnEvent, SpawnJournal } from '../../src/runtime/supervise/types'
@@ -1663,6 +1663,60 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     expect(attempts.map((attempt) => attempt.stop ?? attempt.classification)).toEqual(['completed'])
     expect(chats).toHaveLength(1)
     expect(cancels).toEqual([])
+  })
+
+  it.each([
+    ['continues when the end of an open command never comes', 'bash', 2],
+    ['waits for a quiet subagent', 'task', 1],
+  ] as const)('a worker %s', async (_, tool, turns) => {
+    const chats: BridgeRequest[] = []
+    const cancels: string[] = []
+    let texts = 0
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    server = createBridgeServer(
+      async (req, res) => {
+        const cancelled = cancelledRunId(req.url)
+        if (cancelled !== undefined) {
+          cancels.push(cancelled)
+          respondWithTerminalCancellation(res, cancelled)
+          return
+        }
+        const body = await readJson(req)
+        chats.push(body)
+        if (chats.length > 1) return respondWithBridgeStream(res, body, successStream('done after'))
+        const call = { index: 0, id: 'call-1', type: 'function' }
+        startBridgeStream(res, body, {
+          tool_calls: [{ ...call, function: { name: tool, arguments: '{"a":1}' } }],
+        })
+        // The model writes for longer than the limit beside its open call, and then all is quiet.
+        while (texts < 5) {
+          await wait(300)
+          texts += 1
+          const frame = { choices: [{ delta: { content: `${texts}` } }] }
+          res.write(numberSseDataFrames(`data: ${JSON.stringify(frame)}\n\n`, texts))
+        }
+        await wait(2_500)
+        if (!res.closed) respondWithBridgeStream(res, body, successStream('done'), false, texts + 1)
+      },
+      { toolCallSpans: true },
+    )
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    const { signal } = new AbortController()
+    const executor = createExecutor({
+      backend: 'bridge',
+      bridgeUrl: `http://127.0.0.1:${port}`,
+      bridgeBearer: 'test-token',
+    })({ profile: codexTestProfile('worker'), harness: null }, { signal })
+    const limits = { 'model-silence-seconds': 'unlimited', 'open-tool-silence-seconds': 1 } as const
+    await withRuntimeLimits(limits, async () => {
+      const events = executor.execute('Do the work.', signal) as AsyncIterable<unknown>
+      for await (const _event of events);
+    })
+    expect(texts).toBe(5)
+    expect(chats).toHaveLength(turns)
+    expect(new Set(chats.map(({ session_id }) => session_id)).size).toBe(1)
+    expect(cancels).toEqual(turns === 2 ? [chats[0]?.run_id] : [])
   })
 
   it('refuses modelSilenceMs on an opencode route that does not declare toolCallSpans', async () => {

@@ -80,7 +80,7 @@ export function sandboxExecutorForPath(
     'sandbox',
     'sandboxExecutor',
   )
-  // The cross-MACHINE case this exists for: the box gets `TRACE_ID` / `PARENT_SPAN_ID` through
+  // The cross-MACHINE case this exists for: the box gets `TRACEPARENT` through
   // `CreateSandboxOptions.env`, so whatever the remote worker emits lands in this run's trace under
   // the spawning node's span. Empty when the run records no spans, and an empty record adds no
   // `env` key to the create options at all. Session lineage rides the same env when this process
@@ -254,7 +254,7 @@ interface StreamSandboxArgs {
   /** Forwarded to the composed loop, which scores each iteration against its LIVE box. */
   validator?: Validator<SandboxLeafOut>
   loopCtx?: Partial<Omit<ExecCtx, 'sandboxClient' | 'signal'>>
-  /** Inherited `TRACE_ID` / `PARENT_SPAN_ID` for the box; empty when tracing is off. */
+  /** Inherited `TRACEPARENT` for the box; empty when tracing is off. */
   traceEnv: Record<string, string>
   onArtifact: (a: ExecutorResult<unknown>) => void
 }

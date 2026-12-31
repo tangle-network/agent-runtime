@@ -21,7 +21,7 @@ import {
   harnessTranscriptArtifact,
 } from '../../src/runtime/harness-transcript'
 import { readHarnessTranscriptSessions } from '../../src/runtime/harness-transcript-sessions'
-import { withRuntimeLimits } from '../../src/runtime/runtime-limits'
+import { type RuntimeLimits, withRuntimeLimits } from '../../src/runtime/runtime-limits'
 import { LEAF_CONTINUATION_TASK } from '../../src/runtime/supervise/leaf-continuation'
 import { BUDGET_CONTINUATION_TASK } from '../../src/runtime/supervise/retained-executor'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
@@ -59,7 +59,19 @@ interface SilentTurn {
   /** The execution had ended by itself when its stop arrives, and this is what its readers get:
    *  its connections break, or they hang and only a new read is answered. */
   readonly endedBefore?: 'breaks' | 'hangs'
+  /** A tool it starts whose end is never reported. The model goes on writing `texts` times first. */
+  readonly hangs?: HungTool
 }
+
+interface HungTool {
+  readonly tool: string
+  /** Whether a question comes right after its start. */
+  readonly asks?: boolean
+  readonly texts?: number
+  readonly said?: () => void
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** One execution's session: its model goes silent, and it ends when Runtime asks it to stop. */
 function silentSession(turn: SilentTurn): (session: AgentSession) => Partial<AgentSession> {
@@ -85,6 +97,26 @@ function silentSession(turn: SilentTurn): (session: AgentSession) => Partial<Age
         yield part({ ...tool, state: { status: 'running', input: {} } })
         yield part({ ...tool, state: { status: 'completed', input: {}, output: 'ok' } })
         yield part({ id: 'part-2', type: 'text', text: 'Next I will' }, 'Next I will')
+      }
+      if (turn.hangs !== undefined) {
+        const { tool: toolName, asks = false, texts = 0, said } = turn.hangs
+        const open = { id: 'part-3', type: 'tool', tool: toolName, callID: 'call-2' }
+        yield part({ ...open, state: { status: 'running', input: {} } })
+        if (asks) {
+          for await (const { normalized } of session.events!())
+            if (normalized?.type === 'interaction')
+              yield { type: 'interaction', data: {}, normalized }
+        }
+        for (let index = 0; index < texts; index += 1) {
+          await wait(300)
+          yield part({ id: 'part-4', type: 'text', text: `${index}` }, `${index}`)
+          said?.()
+        }
+        // The Sandbox goes on saying on a timer that the tool runs.
+        for (let elapsedMs = 0; !ended && elapsedMs < 10_000; elapsedMs += 100) {
+          yield { type: 'tool-heartbeat', data: { toolName, partId: open.id, elapsedMs } }
+          await wait(100)
+        }
       }
       await (turn.endedBefore === 'hangs' ? never : ending)
     },
@@ -1013,10 +1045,14 @@ describe('a leaf whose model provider refuses its turn for capacity', () => {
 })
 
 describe('a leaf whose model goes silent', () => {
-  const settle = async (options: Parameters<typeof leafFixture>[0]) => {
+  const settle = async (
+    options: Parameters<typeof leafFixture>[0],
+    limits: RuntimeLimits = { 'model-silence-seconds': 0.1 },
+    patienceMs = 5_000,
+  ) => {
     const fixture = await leafFixture(options)
     let settled = 'still waiting'
-    await withRuntimeLimits({ 'model-silence-seconds': 0.1 }, () =>
+    await withRuntimeLimits(limits, () =>
       fixture.run(async (scope) => {
         scope.spawn(fixture.worker(), 'task', {
           key: 'work',
@@ -1024,7 +1060,7 @@ describe('a leaf whose model goes silent', () => {
         })
         settled = await Promise.race([
           scope.next().then((child) => child?.kind ?? 'none'),
-          new Promise<string>((resolve) => setTimeout(resolve, 5_000, 'still waiting')),
+          new Promise<string>((resolve) => setTimeout(resolve, patienceMs, 'still waiting')),
         ])
         return 'inspected'
       }),
@@ -1060,6 +1096,55 @@ describe('a leaf whose model goes silent', () => {
     expect(fixture.dispatches).toHaveLength(3)
     expect(settled).toBe('down')
   })
+
+  // Only the open tool's limit can end these turns.
+  const openToolOnly: RuntimeLimits = {
+    'model-silence-seconds': 'unlimited',
+    'open-tool-silence-seconds': 1,
+  }
+
+  it('continues when the end of an open command never comes, counted from the last event', {
+    timeout: 30_000,
+  }, async () => {
+    let texts = 0
+    const said = () => {
+      texts += 1
+    }
+    const hangs = { tool: 'bash', texts: 5, said }
+    const { fixture, settled } = await settle(
+      { failure: () => undefined, silent: (n) => (n === 1 ? { works: false, hangs } : undefined) },
+      openToolOnly,
+      10_000,
+    )
+    expect(settled).toBe('done')
+    // The turn wrote for longer than the limit, and was cut only once it was quiet.
+    expect(texts).toBe(5)
+    expect(fixture.dispatches).toHaveLength(2)
+    expect(fixture.dispatches[1]?.sessionId).toBe(fixture.dispatches[0]?.sessionId)
+    expect(JSON.stringify(await fixture.leafEvents())).toContain(
+      'the turn sent nothing for 1000 ms with tool call bash open',
+    )
+  })
+
+  it.each<[string, HungTool]>([
+    ['task', { tool: 'task' }],
+    ['coordination_ask_lead', { tool: 'coordination_ask_lead' }],
+    ['a_tool_nobody_knows', { tool: 'a_tool_nobody_knows' }],
+    // The model writes on after its question. That does not answer it.
+    ['a command that came before a question', { tool: 'bash', asks: true, texts: 2 }],
+  ])(
+    'never cuts a quiet turn while %s is open',
+    { timeout: 20_000 },
+    async (_, hangs) => {
+      const { fixture, settled } = await settle(
+        { failure: () => undefined, silent: () => ({ works: false, hangs }) },
+        openToolOnly,
+        3_500,
+      )
+      expect(settled).toBe('still waiting')
+      expect(fixture.dispatches).toHaveLength(1)
+    },
+  )
 
   it('never does the work of an execution again that had ended by itself', {
     timeout: 20_000,

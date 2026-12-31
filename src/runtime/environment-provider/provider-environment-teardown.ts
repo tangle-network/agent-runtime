@@ -109,7 +109,12 @@ async function attemptDestroy(
         isLastAsk &&
         (error instanceof UnprovenCloseError ||
           (await environmentMissing(provider, target.id, cleanupSignal)))
-      return { destroyed: false, detail: unproven, ...(permanent ? { permanent } : {}) }
+      return {
+        destroyed: false,
+        detail: unproven,
+        ...(permanent ? { permanent } : {}),
+        stopUnproven: true,
+      }
     }
     // An earlier delete may have run on the server with its answer lost; every later delete
     // then fails not-found, so the provider's own lookup is what confirms the environment gone.
@@ -190,8 +195,12 @@ async function releaseReceipts(
       ]
     }
     // `null` is the provider saying it no longer holds the environment: nothing remains to
-    // destroy, which is the same answer `recoverRetainedRun` reads as `not_found`.
+    // destroy, which is the same answer `recoverRetainedRun` reads as `not_found`. It says nothing
+    // about an agent that the last close left unproven.
     if (target === null) {
+      const name = { provider: provider.name, id: environmentId }
+      const unproven = unprovenCloseOf(name)
+      if (unproven !== undefined) return [receipt(false, unproven, unprovenCloseIsFinal(name))]
       state.pending = false
       state.destroyed = true
       return [receipt(true)]

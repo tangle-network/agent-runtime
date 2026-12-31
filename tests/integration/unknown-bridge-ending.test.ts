@@ -3,35 +3,41 @@
  * That is never a stop. It is also the Bridge's last word, so it is asked for once, and it takes
  * nothing from a turn that had completed.
  */
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { afterEach, describe, expect, it } from 'vitest'
-import {
-  InMemoryResultBlobStore,
-  InMemorySpawnJournal,
-} from '../../src/durable/in-memory-spawn-stores'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
+import { canonicalCandidateDigest } from '../../src/candidate-execution/digest'
 import { NATIVE_STOP_UNCONFIRMED } from '../../src/runtime/environment-close-answer'
 import type { BridgeSeam } from '../../src/runtime/supervise/bridge-config'
 import { bridgeExecutor } from '../../src/runtime/supervise/bridge-executor'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
-import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
+import { driverChild } from '../../src/runtime/supervise/driver-executor'
+import {
+  createFileRunContext,
+  createInMemoryRunContext,
+} from '../../src/runtime/supervise/run-context'
 import { supervise } from '../../src/runtime/supervise/supervise'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type {
   Agent,
   AgentSpec,
   Budget,
+  HeldEnvironment,
   Scope,
   Settled,
   UsageEvent,
 } from '../../src/runtime/supervise/types'
 import {
+  callCoordinationTool,
   type FakeBridge,
   type FakeBridgeTurn,
   openTurn,
   startFakeBridge,
   streamTurn,
 } from '../helpers/fake-cli-bridge'
-import { testAgentProfile } from '../kernel/test-agent-profile'
+import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
 
 let bridge: FakeBridge | undefined
 afterEach(async () => {
@@ -105,12 +111,38 @@ async function runOpenTurn(
   return { executor, ended }
 }
 
-/** Supervise one Bridge worker until it settles. With `stopWhen` it is aborted at that moment. */
+interface WorkerCase {
+  /** Abort the worker at this moment. */
+  readonly stopWhen?: Promise<void>
+  readonly maxUsd?: number
+  /** An environment that the worker holds beside its Bridge run. */
+  readonly holds?: HeldEnvironment
+  /** How many managers stand between the root and the worker. */
+  readonly managers?: number
+  /** Keep the run's journal here, for a later process. */
+  readonly runDir?: string
+}
+
+/** What a resumed run must repeat. */
+const RUN = {
+  runId: 'unknown-bridge-ending',
+  budget: { maxIterations: 10, maxTokens: 10_000 },
+  rootIdentity: {
+    profileDigest: canonicalCandidateDigest({ name: 'root' }),
+    taskDigest: canonicalCandidateDigest('root task'),
+  },
+}
+
+/** Supervise one Bridge worker, or the managers above it, until the root's child settles. */
 async function superviseWorker(
   bridgeUrl: string,
   workerProfile: AgentProfile,
-  { stopWhen, maxUsd }: { stopWhen?: Promise<void>; maxUsd?: number } = {},
+  { stopWhen, maxUsd, holds, managers = 0, runDir }: WorkerCase = {},
 ) {
+  const context =
+    runDir === undefined
+      ? createInMemoryRunContext({ withDriver: true })
+      : createFileRunContext(runDir, { withDriver: true })
   const worker = {
     name: 'bridge-worker',
     act: async () => undefined,
@@ -118,26 +150,45 @@ async function superviseWorker(
       profile: workerProfile,
       harness: null,
       executorFactory: (_spec, ctx) =>
-        bridgeExecutor(
-          { profile: workerProfile, harness: null },
-          {
-            signal: ctx.signal,
-            node: ctx.node,
-            seams: { bridge: { bridgeUrl, bridgeBearer: 'test' } },
-          },
+        Object.assign(
+          bridgeExecutor(
+            { profile: workerProfile, harness: null },
+            {
+              signal: ctx.signal,
+              node: ctx.node,
+              seams: { bridge: { bridgeUrl, bridgeBearer: 'test' } },
+            },
+          ),
+          holds === undefined ? {} : { heldEnvironments: () => [holds] },
         ),
     },
   } as Agent<unknown, unknown> & { executorSpec: AgentSpec }
-  const budget: Budget = {
+  let child: Agent<unknown, unknown> = worker
+  let budget: Budget = {
     maxIterations: 4,
     maxTokens: 1_000,
     ...(maxUsd === undefined ? {} : { maxUsd }),
+  }
+  for (let level = 1; level <= managers; level += 1) {
+    const name = `manager-${level}`
+    const below = { agent: child, budget }
+    const act = async (_task: unknown, scope: Scope<unknown>) => {
+      const spawned = scope.spawn(below.agent, 'work', {
+        label: below.agent.name,
+        budget: below.budget,
+      })
+      if (!spawned.ok) throw new Error(spawned.reason)
+      await scope.next()
+      return 'led'
+    }
+    child = driverChild(testAgentProfile(name), { name, act }, context.journal)
+    budget = { maxIterations: 4 + level, maxTokens: 1_000 * (level + 1), maxUsd: level / 10 }
   }
   let settled: Settled<unknown> | undefined
   const root: Agent<unknown, unknown> = {
     name: 'root',
     async act(_task, scope: Scope<unknown>) {
-      const spawned = scope.spawn(worker, 'work', { label: 'bridge-worker', budget })
+      const spawned = scope.spawn(child, 'work', { label: child.name, budget })
       if (!spawned.ok) throw new Error(spawned.reason)
       if (stopWhen !== undefined) {
         await stopWhen
@@ -148,16 +199,10 @@ async function superviseWorker(
     },
   }
   const result = await createSupervisor<unknown, unknown>().run(root, 'root task', {
-    budget: {
-      maxIterations: 10,
-      maxTokens: 10_000,
-      ...(maxUsd === undefined ? {} : { maxUsd: 1 }),
-    },
+    ...RUN,
+    budget: { ...RUN.budget, ...(maxUsd === undefined ? {} : { maxUsd: 1 }) },
     teardownConfirmMs: 5_000,
-    runId: 'unknown-bridge-ending',
-    journal: new InMemorySpawnJournal(),
-    blobs: new InMemoryResultBlobStore(),
-    executors: createExecutorRegistry(),
+    ...context,
   })
   return { settled, unconfirmed: result.teardownUnconfirmed ?? [] }
 }
@@ -216,6 +261,120 @@ describe('a Bridge run that ended as unknown', () => {
     expect(result.teardownUnconfirmed).toMatchObject([
       { label: 'scope owner', detail: unproven(turns[0]?.run_id) },
     ])
+  })
+
+  it('leaves a nested manager its answer, and journals its unproven stop', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'unproven-lead-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const runDir = join(directory, 'run')
+    const lead = { ...planProfile, tools: runtimeToolDeclarations('spawn_worker') }
+    const turns: FakeBridgeTurn[] = []
+    bridge = await startFakeBridge(
+      async (body, res) => {
+        turns.push(body)
+        if (turns.length === 1) {
+          await callCoordinationTool(body, 'spawn_worker', {
+            profile: lead,
+            task: 'Lead one part.',
+            label: 'lead',
+            budget: { maxIterations: 4, maxTokens: 10_000, maxUsd: CROSSED_BY_ONE_TURN },
+          })
+        }
+        streamTurn(res, body, 'managed')
+      },
+      () => 'unknown',
+    )
+    const result = await supervise({ ...lead, name: 'root' }, 'Lead the work.', {
+      runDir,
+      runId: 'unproven-lead',
+      backend: { backend: 'bridge', bridgeUrl: bridge.url, bridgeBearer: 'test' },
+      budget: { maxIterations: 20, maxTokens: 100_000, maxUsd: 1 },
+      perWorker: { maxIterations: 4, maxTokens: 10_000 },
+      maxDepth: 3,
+    })
+    const led = turns.filter((turn) => turn.agent_profile.name === lead.name)
+    expect(led).toHaveLength(1)
+    expect(bridge.cancelled).toEqual([led[0]?.run_id])
+    expect(result.tree.nodes.filter((node) => node.label === 'lead')).toMatchObject([
+      { status: 'done' },
+    ])
+    // The root is woken with the `settled` event of its lead, and reads the reason there.
+    const told = turns.flatMap((turn) =>
+      turn.agent_profile.name === 'root' ? turn.messages.map(({ content }) => content) : [],
+    )
+    expect(told.join('\n')).toMatch(/"unprovenStop":"[^"]+it may still be running/)
+    const row = {
+      label: 'lead',
+      status: 'done',
+      stopUnproven: true,
+      detail: expect.stringContaining(unproven(led[0]?.run_id)),
+    }
+    expect(result.teardownUnconfirmed).toMatchObject([row])
+    // What a later process reads.
+    const { journal } = createFileRunContext(runDir, { withDriver: true })
+    const events = (await journal.loadTree('unproven-lead')) ?? []
+    expect(events.filter((event) => event.kind === 'teardown-unconfirmed')).toMatchObject([row])
+  })
+
+  it('leaves two managers their answers when the row below names an environment', async () => {
+    const turns: FakeBridgeTurn[] = []
+    bridge = await startFakeBridge(
+      (body, res) => {
+        turns.push(body)
+        streamTurn(res, body, 'RESULT=42')
+      },
+      () => 'unknown',
+    )
+    const holds = { provider: 'files', environmentId: 'kept-1', keptFor: 'evidence' } as const
+    const { settled, unconfirmed } = await superviseWorker(bridge.url, planProfile, {
+      maxUsd: CROSSED_BY_ONE_TURN,
+      holds,
+      managers: 2,
+    })
+    expect(settled).toMatchObject({ kind: 'done', out: 'led' })
+    expect(unconfirmed.map((row) => row.label)).toEqual(['manager-2', 'manager-1', 'bridge-worker'])
+    for (const row of unconfirmed) {
+      expect(row).toMatchObject({ status: 'done', stopUnproven: true })
+      expect(row.kept).toContainEqual(holds)
+      expect(row.detail).toMatch(/^Look after the environments named here first\. The stop of/u)
+      // The order and the reason once each, however many managers stand above the worker.
+      expect(row.detail?.split('Look after')).toHaveLength(2)
+      expect(row.detail?.split(unproven(turns[0]?.run_id))).toHaveLength(2)
+    }
+  })
+
+  it('stays in the result of a resumed run, whose own scope never held the worker', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'unproven-resumed-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const peer = await openBridge(() => 'unknown')
+    const first = await superviseWorker(peer.url, profile, {
+      stopWhen: peer.started,
+      runDir: directory,
+    })
+    expect(first.unconfirmed).toMatchObject([{ label: 'bridge-worker', stopUnproven: true }])
+    const context = createFileRunContext(directory, { withDriver: true })
+    const options = { ...context, ...RUN }
+    // A fork reads this list: without the row it starts beside an agent that may still work. The
+    // second resume reads what the first one wrote, and the reason does not grow.
+    for (const _resume of [1, 2]) {
+      const resumed = await createSupervisor<unknown, unknown>().run(
+        { name: 'root', act: async () => null },
+        'root task',
+        options,
+      )
+      expect(resumed.teardownUnconfirmed).toEqual([
+        {
+          id: first.unconfirmed[0]?.id,
+          label: 'bridge-worker',
+          runtime: first.unconfirmed[0]?.runtime,
+          status: first.unconfirmed[0]?.status,
+          stopUnproven: true,
+          detail: first.unconfirmed[0]?.detail,
+        },
+      ])
+    }
+    expect(peer.turns).toHaveLength(1)
+    expect(peer.asked).toHaveLength(1)
   })
 
   it('answers every cancel with unknown', async () => {
@@ -280,9 +439,7 @@ describe('a Bridge run with another ending', () => {
   it('needs no cancel after a completed turn', async () => {
     bridge = await startFakeBridge((body, res) => streamTurn(res, body, 'done'))
     const executor = executorFor(bridge.url)
-    await drain(
-      executor.execute('work', new AbortController().signal) as AsyncIterable<UsageEvent>,
-    )
+    await drain(executor.execute('work', new AbortController().signal) as AsyncIterable<UsageEvent>)
     expect(await executor.teardown('brutalKill')).toEqual({ destroyed: true })
     expect(bridge.cancelled).toEqual([])
   })

@@ -147,7 +147,8 @@ export interface SupervisorOpts {
    * each cursor, marking unconfirmed teardown release-unconfirmed. A later resume heals a
    * crash between confirmed teardown and terminal publication from its durable floor.
    * Keep preserves environments for resume and is the default when resume is enabled;
-   * otherwise release is the default. Process death does not itself release environments.
+   * otherwise release is the default. A manager cancelled in the process that started it lets its
+   * machines go even under keep. Process death does not itself release environments.
    * Missing receipts always leave measured terminal usage incomplete. */
   readonly retainedAtSettlement?: 'release' | 'keep'
   /** With a releasing settlement, keep the root owner's newest workspace checkpoint, the
@@ -164,8 +165,7 @@ export interface SupervisorOpts {
    * machine emits spans that join THIS run's trace instead of opening its own root. Supply
    * `SupervisorSpanRecorder.workerTrace`; the `Scope` seeds the resolved context onto every child's
    * `ExecutorContext` and the backends with an environment channel stamp it as
-   * `TRACEPARENT` plus the legacy `TRACE_ID` / `PARENT_SPAN_ID` pair (see `worker-trace.ts` for
-   * the precedence rule and for which backends propagate). Omit and no worker environment is
+   * `TRACEPARENT` (see `worker-trace.ts` for the precedence rule and for which backends propagate). Omit and no worker environment is
    * touched at all.
    */
   readonly workerTrace?: WorkerTraceResolver

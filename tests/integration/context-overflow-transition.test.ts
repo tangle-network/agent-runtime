@@ -4,12 +4,16 @@ import { join } from 'node:path'
 import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
+  AgentTurnFailure,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
 import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import type { ResultBlobStore, SpawnJournal } from '../../src/runtime/supervise/types'
 import { testContinuation } from '../helpers/continuation'
+import { coordinationProxy } from '../helpers/coordination-proxy'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
@@ -19,6 +23,9 @@ const OVERFLOW_TEXT =
   'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 400) (upstream code 1261): Prompt 超长'
 /** The producer's code for the same refusal, as Sandbox's error catalog names it. */
 const TYPED_FAILURE = { kind: 'work', code: 'context_length_exceeded' } as const
+/** What agent-runtime#3372's lead reported once its saved Codex thread no longer opened in time. */
+const REOPEN_TEXT =
+  'codex execution failed: RpcBridge request "thread/resume" timed out after 60000ms'
 const TASK = 'Produce one checked native result.'
 
 const coordination = {
@@ -41,8 +48,10 @@ const profile = testAgentProfile('root', {
 type Overflows = (session: number, served: number) => boolean
 
 interface RunOptions {
-  /** The refusal also carries the producer's code, beside the printed line. */
-  readonly typed?: boolean
+  /** The producer's typed failure, beside the printed line. */
+  readonly failure?: AgentTurnFailure
+  /** What a refused turn reports. Default `OVERFLOW_TEXT`. */
+  readonly error?: string
   /** Once a turn in it is refused, the provider answers that it no longer holds the environment. */
   readonly forget?: boolean
   /** Whether the check passes, from the turns each session served. */
@@ -59,6 +68,10 @@ interface Segment {
   readonly reopen?: string
   /** Called after each attempt record, with every record this process emitted so far. */
   readonly onAttempt?: (attempts: readonly DriverAttemptRecord[]) => void
+  /** Where this process keeps its records. Default: the run directory's own stores. */
+  readonly stores?: { readonly journal: SpawnJournal; readonly blobs: ResultBlobStore }
+  /** The coordinator address, kept across processes where a turn is replayed. */
+  readonly publicUrl?: (address: { port: number }) => string
 }
 
 interface Control {
@@ -72,7 +85,7 @@ interface Control {
 function overflowingProvider(
   directory: string,
   overflows: Overflows,
-  { typed = false, forget = false, answer }: RunOptions,
+  { failure, error = OVERFLOW_TEXT, forget = false, answer }: RunOptions,
 ) {
   const native = nativeSeatProvider(directory, { recordOutput: true })
   const sessions: string[] = []
@@ -109,8 +122,8 @@ function overflowingProvider(
             ...settled,
             usage: { inputTokens: 0, outputTokens: 0 },
             success: false,
-            error: OVERFLOW_TEXT,
-            ...(typed ? { failure: TYPED_FAILURE } : {}),
+            error,
+            ...(failure === undefined ? {} : { failure }),
           }
         },
       }
@@ -157,7 +170,7 @@ async function pursue(
   name: string,
   { provider, servedIn }: ReturnType<typeof overflowingProvider>,
   options: RunOptions,
-  { reopen, onAttempt }: Segment = {},
+  { reopen, onAttempt, stores, publicUrl }: Segment = {},
 ) {
   const backend = { backend: 'provider' as const, provider }
   const attempts: DriverAttemptRecord[] = []
@@ -178,7 +191,8 @@ async function pursue(
     // Room for every continuation a case drives: a barren streak at the bound pauses 5 minutes.
     continuation: testContinuation({ maxBarren: 10 }),
     maxDepth: 0,
-    coordination,
+    coordination: publicUrl === undefined ? coordination : { ...coordination, publicUrl },
+    ...(stores === undefined ? {} : stores),
     finalizer: () => 'done',
     deliverable: { check: async (value: unknown) => value === 'done' && done(servedIn) },
     onDriverAttempt: (record) => {
@@ -232,7 +246,7 @@ it.each([
     const { result, attempts, failed, dispatches, environments, dispatchInputs } = await run(
       'context-transition',
       (session, served) => session === 0 && served >= 1,
-      { typed, done: (servedIn) => servedIn(1) >= 1 },
+      { ...(typed ? { failure: TYPED_FAILURE } : {}), done: (servedIn) => servedIn(1) >= 1 },
     )
     expect(result.kind, JSON.stringify(result)).toBe('winner')
     // Three executions: a served turn, the refused one, and the new conversation's first turn.
@@ -274,6 +288,63 @@ it.each([
     expect(result.continuation).toMatchObject({
       contextTransitions: 1,
       failureRetries: 0,
+      environmentReplacements: 0,
+    })
+  },
+  120_000,
+)
+
+/**
+ * agent-runtime#3372: a lead's environment, files and finished workers were there, and its saved
+ * conversation did not reopen within 60 s, on any retry, so the run lost its lead. The same
+ * conversation is now tried once more, and then replaced as an overflowed one is. A typed failure
+ * gets that retry too when its producer calls it final: a slow host is enough to cause it.
+ */
+it.each([
+  {
+    form: 'the recorded text',
+    refusal: { error: REOPEN_TEXT },
+    overflow: {
+      reason: 'request "thread/resume" timed out after 60000ms',
+      source: 'printed',
+    },
+  },
+  {
+    form: 'a typed code its producer calls final',
+    refusal: {
+      error: 'the saved conversation did not open',
+      failure: { kind: 'caller', code: 'session_rehydration_failed' },
+    },
+    overflow: { source: 'typed' },
+  },
+] as const)(
+  'a conversation that will not reopen is retried once, then continues in a new one, from $form',
+  async ({ refusal, overflow }) => {
+    const { result, failed, dispatches, environments, dispatchInputs } = await run(
+      'context-not-reopened',
+      (session, served) => session === 0 && served >= 1,
+      { ...refusal, done: (servedIn) => servedIn(1) >= 1 },
+    )
+    // A served turn, the failed reopen, its one retry, and the new conversation's first turn.
+    expect(sessionOrder(dispatches), JSON.stringify(result)).toEqual([0, 0, 0, 1])
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
+    expect(environments).toEqual([dispatches[0]!.environmentId])
+    expect(failed).toHaveLength(2)
+    expect(failed[0]?.contextTransition).toBeUndefined()
+    expect(failed[1]?.contextTransition).toMatchObject({
+      outcome: 'started',
+      transition: 1,
+      overflow: { kind: 'not-reopened', code: 'session_rehydration_failed', ...overflow },
+      handoff: { from: { executionId: dispatches[2]!.executionId } },
+    })
+    const opening = JSON.stringify(dispatchInputs.get(dispatches[3]!.executionId))
+    expect(opening).toContain(TASK)
+    expect(opening).toContain('Your previous conversation could not be reopened')
+    expect(opening).not.toContain('longer than the model accepts')
+    expect(opening).toContain('Your last committed turn ended at')
+    expect(result.continuation).toMatchObject({
+      contextTransitions: 1,
+      failureRetries: 1,
       environmentReplacements: 0,
     })
   },
@@ -414,6 +485,67 @@ it('an authored maxCauseFailures counts the overflows an earlier process journal
   expect(reopened.failed[0]?.cause).toBe(cause)
   expect(reopened.failed[1]).toMatchObject({ stop: 'repeated-failure', causeFailures: 3, cause })
 }, 180_000)
+
+/**
+ * The process is lost while the new conversation's first turn runs. The next process must read that
+ * turn back from the conversation it was sent to. It looked in the conversation that had ended,
+ * which conflicts with the recorded request, so an answer already paid for could be bought again.
+ */
+it('a restart during the first turn of a new conversation reads that turn back', async () => {
+  const name = 'context-restart'
+  const directory = await runDirectory(name)
+  const proxy = await coordinationProxy()
+  onTestFinished(() => proxy.close())
+  const publicUrl = ({ port }: { port: number }) => {
+    proxy.forwardTo(port)
+    return `${proxy.url}/manager`
+  }
+  const overflowing = overflowingProvider(
+    directory,
+    (session, served) => session === 0 && served >= 1,
+    {},
+  )
+  const options: RunOptions = { done: (servedIn) => servedIn(1) >= 1 }
+  const { journal, blobs } = createFileRunContext(join(directory, 'run'))
+  let inputs = 0
+  let lost = false
+  const losing: SpawnJournal = {
+    beginTree: journal.beginTree.bind(journal),
+    loadTree: journal.loadTree.bind(journal),
+    appendEvent: async (root, event) => {
+      await journal.appendEvent(root, event)
+      if (event.kind === 'execution-input') inputs += 1
+      // The served turn, the refused one, and the new conversation's first, now at the provider.
+      if (inputs < 3 || event.kind !== 'execution-admitted') return
+      if (event.admission.phase !== 'dispatched') return
+      lost = true
+      throw new Error('test process lost')
+    },
+  }
+  await expect(
+    pursue(directory, name, overflowing, options, {
+      stores: { journal: losing, blobs },
+      publicUrl,
+    }),
+  ).rejects.toThrow('test process lost')
+  expect(lost).toBe(true)
+
+  const { result, attempts } = await pursue(directory, name, overflowing, options, { publicUrl })
+  const errors = attempts.map((record) => record.error)
+  const dispatches = (await jsonLines(join(directory, 'dispatches.jsonl'))) as Control[]
+  const events = (await journal.loadTree(name)) ?? []
+  expect(
+    {
+      kind: result.kind,
+      sessions: sessionOrder(dispatches),
+      inputs: events.filter((event) => event.kind === 'execution-input').length,
+      results: events.flatMap((event) =>
+        event.kind === 'execution-result' ? [event.outcome?.success ?? true] : [],
+      ),
+    },
+    JSON.stringify(errors),
+  ).toEqual({ kind: 'winner', sessions: [0, 0, 1], inputs: 3, results: [true, false, true] })
+}, 120_000)
 
 /** agent-runtime#3339: the request digest refuses half a character. A prompt that quoted one, here from the last
  *  answer, ended its manager between two turns with the work unread. */

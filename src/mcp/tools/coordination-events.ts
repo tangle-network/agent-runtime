@@ -16,9 +16,9 @@ import type {
 } from './coordination-messages'
 import type { OperatorOperationRecord } from './coordination-operations'
 import type {
+  QuestionDecision,
   QuestionEscalationRecord,
   QuestionRecord,
-  SilentQuestionDecision,
 } from './coordination-questions'
 import type { RouteFlowEvent } from './coordination-route-contracts'
 
@@ -35,7 +35,7 @@ export type CoordinationEvent =
   | {
       readonly type: 'question-decision'
       readonly questionId: string
-      readonly decision: SilentQuestionDecision
+      readonly decision: Exclude<QuestionDecision, { readonly kind: 'answer' }>
     }
   | { readonly type: 'settled'; readonly worker: SettledWorker }
   | { readonly type: 'finding'; readonly finding: AnalystFindingEvent }

@@ -1,6 +1,7 @@
 import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
+import { unprovenCloseOf } from '../environment-close-answer'
 import { RunCancellationReason } from './abortable'
-import { journaledCustody } from './journaled-custody'
+import { journaledCustody, type UnprovenStop } from './journaled-custody'
 import type { ScopeResumeState } from './recover-executors'
 import {
   keepScopeRetainedOwnerRestorePoint,
@@ -13,6 +14,7 @@ import {
   boundRetainedReleases,
   closeRetainedSlots,
   hasRetriableTeardowns,
+  oneRowPerNode,
   releaseHeldEnvironments,
   releaseRetainedEnvironments,
   settleManagerWork,
@@ -35,6 +37,8 @@ export interface RunJoin {
   readonly persistence: ReturnType<typeof guardRunPersistence>
   readonly retainedAtSettlement: 'release' | 'keep'
   readonly resumeFrom: ScopeResumeState | undefined
+  /** What the journal of a resumed run says no earlier process could prove. */
+  readonly unprovenStops: ReadonlyArray<UnprovenStop>
   /** Settled children whose executor teardown was never acknowledged, surfaced on every result arm
    *  so the leak is loud without voiding the run. A throwing barrier leaves what it had read. */
   teardownUnconfirmed: ReadonlyArray<UnconfirmedTeardown>
@@ -138,9 +142,14 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
         'Retained child was not recovered before settlement; source evidence and teardown remain unverified.',
     })
   }
-  const unconfirmed = new Map(
-    [...join.teardownUnconfirmed, ...unrecovered].map((node) => [node.id, node]),
-  )
+  const unconfirmed = oneRowPerNode([
+    ...join.teardownUnconfirmed,
+    ...unrecovered,
+    // One whose environment was closed again since, with proof, is no longer in the map.
+    ...join.unprovenStops.flatMap(({ row, environment }) =>
+      environment === undefined || unprovenCloseOf(environment) !== undefined ? [row] : [],
+    ),
+  ])
   if (resumeFrom === undefined || !(join.opts.signal?.reason instanceof RunCancellationReason))
     return [...unconfirmed.values()]
   const forest = await loadSpawnForest(join.opts.journal, join.opts.runId)
@@ -148,6 +157,7 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
   for (const [id, node] of unconfirmed) {
     if (
       node.attempts !== 0 ||
+      node.stopUnproven === true ||
       node.environments?.length ||
       !node.kept?.length ||
       custody.unknown.has(id)
@@ -179,7 +189,7 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
         'Prior admitted execution has no confirmed teardown; source custody remains unverified.',
     })
   }
-  return [...unconfirmed.values()]
+  return [...oneRowPerNode([...unconfirmed.values()]).values()]
 }
 
 /**
@@ -218,6 +228,13 @@ async function confirmRetriableTeardowns(
       at: new Date(join.now()).toISOString(),
     })
   }
+  // Without a release of the whole run, this only asks again: no stop or delete is waited for past
+  // the window. Checkpoint work and capture forks keep limits of their own.
+  if (!releasing)
+    boundRetainedReleases(scope, {
+      windowMs: confirmWindowMs,
+      endsAt: opensAt + confirmWindowMs,
+    })
   join.teardownUnconfirmed = await confirmSettledTeardowns(
     scope,
     confirmWindowMs,

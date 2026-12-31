@@ -14,11 +14,7 @@ import type { HarnessTranscriptEvidence } from '../../harness-transcript'
 import type { RetainedRunEffect } from '../../retained-run-types'
 import type { DriverAttemptRecord, DriverAttemptStop } from '../driver-attempt-evidence'
 import type { GoodWhen, WorkJudgement } from '../judgement'
-import type {
-  EvidencePendingEvent,
-  RetainedPendingCause,
-  SpentKeyRefusal,
-} from '../retained-executor'
+import type { EvidencePendingEvent, RetainedPendingCause } from '../retained-executor'
 import type { Budget, BudgetViolation, Spend } from './accounting'
 import type {
   ExecutionBindingReceipt,
@@ -202,7 +198,10 @@ export type SpawnEvent =
        * when the node stays open because its tree still holds work in doubt; its recovery then
        * starts a new invocation. On a run's root, a recorded operator reopen does too.
        */
-      final?: { stop: DriverAttemptStop; refusal: SpentKeyRefusal }
+      final?: {
+        stop: DriverAttemptStop
+        refusal: { readonly code: string; readonly status: number; readonly error: string }
+      }
       /** The provider's answer to the stop Runtime requested, when the invocation had dispatched. */
       stop?: { executionId: string; effect: RetainedRunEffect; error?: string }
       seq: number
@@ -252,6 +251,8 @@ export type SpawnEvent =
       /** Whether the output was good and who said so. Absent on records written before judgements
        *  existed and on runs that have no judge: read absence as not judged, never as good. */
       judgement?: WorkJudgement
+      /** See `Settled`. Only on `status: 'done'`. */
+      unprovenStop?: string
       spent: Spend
       /** Provider model evidence is independent from the planned materialization receipt. */
       providerModel?: ProviderModelExecutionEvidence
@@ -472,6 +473,9 @@ export type SpawnEvent =
       attempts?: number
       /** Why the last attempt did not confirm destruction. */
       detail?: string
+      /** See `UnconfirmedTeardown.stopUnproven`. Absent in a record of an older Runtime too, where
+       *  it says nothing about the stop. */
+      stopUnproven?: boolean
       seq: number
       at: string
     }
@@ -497,6 +501,8 @@ export type SpawnEvent =
       attempts?: number
       /** Why the last attempt before the window did not confirm destruction. */
       detail?: string
+      /** See `UnconfirmedTeardown.stopUnproven`. */
+      stopUnproven?: boolean
       seq: number
       at: string
     }
@@ -543,6 +549,11 @@ export type SpawnEvent =
       environmentId: string
       destroyed: boolean
       detail?: string
+      /** The provider closed the environment without proof that its agent stopped; `detail` is what
+       *  it said. A later process reads it here, because its lookup finds no environment. A later
+       *  `destroyed: true` or the node's `teardown-confirmed` ends it. Absent in a record of an
+       *  older Runtime too, where it says nothing about the stop. */
+      stopUnproven?: boolean
       /** The model an operator had staged in this environment's session for the next turn. Runtime
        *  journals it on a `destroyed: false` receipt before it asks for the delete, so that a lost
        *  answer or process does not lose the choice. The last one seals the manager's next input. */
@@ -814,10 +825,9 @@ export type SpawnEvent =
   | {
       /** A spawned worker ran WITHOUT the run's trace context because its backend has no channel
        *  to carry one — the severed distributed-trace hop, journaled so a disconnected child trace
-       *  is a queryable fact instead of a silent stranger tree. The child-side twin is the
-       *  `tangle.trace.unpropagated=true` span attribute a fallback-minted root stamps.
-       *  Informational: replay, `materializeTreeView`, and cost readers skip it; `seq` shares the
-       *  spawn-ordinal namespace of the `spawned` event it annotates. */
+       *  is a queryable fact instead of a silent stranger tree. Informational: replay,
+       *  `materializeTreeView`, and cost readers skip it; `seq` shares the spawn-ordinal namespace
+       *  of the `spawned` event it annotates. */
       kind: 'trace-unpropagated'
       id: NodeId
       /** The trace id the worker SHOULD have inherited. */
