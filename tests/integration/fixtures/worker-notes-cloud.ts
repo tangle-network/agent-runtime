@@ -69,16 +69,33 @@ const state: CloudState = {
   cancels: [],
   runs: [],
   failures: [],
+  requests: [],
+  waiting: false,
 }
 /** What the harness answers its next notes. It takes every note after these. */
 const answers: CloudState['steers'][number]['answer'][] = []
 let origin = ''
 let steerParked = false
+let released = false
+/** Ends the coordination calls still open at a coordinator that another one has replaced. */
+let replaced = new AbortController()
 
 const profileOf = (run: Run) => object(run.backend.profile ?? run.box.backend.profile)
 const nameOf = (run: Run) => String(profileOf(run).name)
 async function until(condition: () => boolean): Promise<void> {
   while (!condition()) await delay(10)
+}
+
+/** What a coordinator asked of a box. `host` is the coordinator process that asked. */
+function note(
+  request: IncomingMessage,
+  kind: CloudState['requests'][number]['kind'],
+  box: Box,
+  fresh: boolean,
+): void {
+  const host = String(request.headers['x-fixture-host'] ?? '')
+  const name = String(object(box.backend.profile).name)
+  state.requests.push({ host, kind, name, box: box.id, fresh })
 }
 
 function emit(run: Run, frame: Frame): void {
@@ -139,20 +156,28 @@ class Lead {
     const secrets = { ...this.run.box.env, ...object(this.run.backend.runtimeSecrets ?? {}) }
     const [server] = attachments(this.run.backend, secrets as Record<string, string>)
     if (!server) throw new Error('the lead has no coordination server')
-    const response = await fetch(localUrl(server.url), {
-      method: 'POST',
-      headers: {
-        ...server.headers,
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: name,
-        method: 'tools/call',
-        params: { name, arguments: args },
-      }),
-    })
+    const send = () =>
+      fetch(localUrl(server.url), {
+        method: 'POST',
+        headers: {
+          ...server.headers,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: name,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        }),
+      })
+    let response = await send()
+    // No coordinator answers at this address now. The lead makes the same call again until one does.
+    while (response.status === 503 && !this.run.ended && !this.run.box.gone) {
+      await response.arrayBuffer()
+      await delay(50)
+      response = await send()
+    }
     const reply = object(await response.json())
     const result = object(reply.result ?? {})
     if (!response.ok || reply.error || result.isError)
@@ -178,9 +203,32 @@ class Lead {
     await until(() => runs.some((run) => nameOf(run) === name))
     return String(spawned.workerId)
   }
+  /** What a worker returned, once it has settled; its length when it fills more than one page. */
+  async settled(workerId: string): Promise<unknown> {
+    for (;;) {
+      const seen = await this.call('observe_agent', { workerId, events: false })
+      if (seen.status === 'done') {
+        const page = seen.outputPage as { totalChars: number } | undefined
+        return page?.totalChars ?? object(seen.output).content
+      }
+      if (seen.status === 'failed' || seen.status === 'cancelled')
+        throw new Error(`the worker ended ${JSON.stringify(seen)}`)
+      await delay(20)
+    }
+  }
   async submits(): Promise<void> {
     const reply = await this.call('submit_result', { result: { answer: 'assembled' } })
     if (reply.accepted !== true) throw new Error(`not accepted: ${JSON.stringify(reply)}`)
+  }
+  /** Submit, and again while the note about a worker that ended is still on its way here. */
+  async handsIn(result: object): Promise<void> {
+    for (;;) {
+      this.says('I submit the answer.')
+      const reply = await this.call('submit_result', { result })
+      if (reply.accepted === true) return
+      if (reply.error !== 'open-work') throw new Error(`not accepted: ${JSON.stringify(reply)}`)
+      await this.runs('bash', () => delay(200))
+    }
   }
   /** A tool call that is reported only once it has ended. */
   ran(tool: string): void {
@@ -203,6 +251,18 @@ function end(name: string, error?: string): void {
   if (!run) throw new Error(`no worker ${name}`)
   state.endedAt[name] = Date.now()
   finish(run, error === undefined ? { text: `The ${name} is done.` } : { error })
+}
+/** A worker's turn ends with an answer that names the box it ran in. */
+function endsInItsBox(name: string, padding = ''): void {
+  const run = runs.find((candidate) => nameOf(candidate) === name)
+  if (!run) throw new Error(`no worker ${name}`)
+  state.endedAt[name] = Date.now()
+  finish(run, { text: `${name} from ${run.box.id}${padding}` })
+}
+/** The middle of the lead's turn: it goes on when the test says so. */
+async function hold(): Promise<void> {
+  state.waiting = true
+  await until(() => released)
 }
 const notes = (count: number) => until(() => state.steers.length >= count)
 
@@ -350,7 +410,31 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
     lead.says('The bracket is done too.')
     await lead.submits()
   },
+  async 'two-workers'(lead) {
+    lead.says('I divide the work.')
+    const hull = await lead.spawn('hull')
+    const bracket = await lead.spawn('bracket')
+    await lead.runs('bash', hold)
+    endsInItsBox('hull')
+    endsInItsBox('bracket')
+    const parts = [await lead.settled(hull), await lead.settled(bracket)]
+    await lead.handsIn({ answer: 'assembled', parts })
+  },
+  async 'long-turn'(lead) {
+    const hull = await lead.spawn('hull')
+    for (let step = 0; step < LONG_TURN_EVENTS; step++) {
+      lead.says(`${step} ${'x'.repeat(1_000)}`)
+      if (step % 100 === 0) await delay(1)
+    }
+    endsInItsBox('hull', 'y'.repeat(LARGE_RESULT_CHARS))
+    const length = await lead.settled(hull)
+    await lead.runs('bash', hold)
+    await lead.handsIn({ answer: 'assembled', parts: [length] })
+  },
 }
+/** The size of the one long turn and of the one large result. */
+const LONG_TURN_EVENTS = 20_000
+const LARGE_RESULT_CHARS = 8 * 1024 * 1024
 /** Several times the silence bound the test sets. */
 const QUIET_MS = 5_000
 
@@ -391,8 +475,15 @@ const boxInfo = (box: Box) => ({
   createdAt: new Date().toISOString(),
 })
 
-function dispatch(box: Box, executionId: string, input: Fields, response: ServerResponse): void {
+function dispatch(
+  box: Box,
+  executionId: string,
+  input: Fields,
+  request: IncomingMessage,
+  response: ServerResponse,
+): void {
   let run = runs.find((candidate) => candidate.executionId === executionId)
+  note(request, 'dispatch', box, run === undefined)
   if (!run) {
     const started: Run = {
       box,
@@ -424,6 +515,8 @@ function dispatch(box: Box, executionId: string, input: Fields, response: Server
       void scripts[scenario](lead).then(
         () => finish(started, { text: 'The turn is over.' }),
         (error) => {
+          // Its box was taken, or its turn stopped, while it was still calling.
+          if (started.ended || started.box.gone) return
           state.failures.push(String(error))
           finish(started, { error: String(error) })
         },
@@ -499,7 +592,7 @@ async function runtime(
     await until(() => steerParked)
   }
   if (path === '/agents/run/stream')
-    return dispatch(box, String(request.headers['x-execution-id']), input, response)
+    return dispatch(box, String(request.headers['x-execution-id']), input, request, response)
   const named = path.match(/^\/agents\/sessions\/([^/]+?)(\/steer)?$/)
   const observed = path.match(/^\/agents\/run\/([^/]+)\/events$/)
   if (named || observed || path === '/agents/events') {
@@ -509,8 +602,14 @@ async function runtime(
       ? runs.findLast((candidate) => candidate.sessionId === id)
       : runs.find((candidate) => candidate.executionId === execution)
     if (!run) return json(response, 404, { error: { message: 'no such execution' } })
-    if (named?.[2]) return steer(run, input, response)
-    if (!named) return read(run, Number(url.searchParams.get('since') ?? 0), response)
+    if (named?.[2]) {
+      note(request, 'steer', run.box, true)
+      return steer(run, input, response)
+    }
+    if (!named) {
+      note(request, 'read', run.box, !run.ended)
+      return read(run, Number(url.searchParams.get('since') ?? 0), response)
+    }
     return json(response, 200, {
       id: run.sessionId,
       status: run.ended ? 'completed' : 'running',
@@ -523,6 +622,7 @@ async function runtime(
     const run = object(input.run)
     const current = runs.find((candidate) => candidate.executionId === run.executionId)
     const live = current !== undefined && !current.ended
+    note(request, 'cancel', box, live)
     if (live) {
       state.cancels.push(nameOf(current))
       finish(current, { error: 'cancelled' })
@@ -548,11 +648,17 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     steerParked = true
     return json(response, 200, {})
   }
+  if (url.pathname === '/fixture/release') {
+    released = true
+    return json(response, 200, {})
+  }
   // The coordinator's public address is this service's, so it outlives the coordinator's process.
   if (url.pathname === '/fixture/coordinator') {
     const { key, target } = await body(request)
     coordinators.set(String(key), String(target))
     state.coordinatorStarts += 1
+    replaced.abort()
+    replaced = new AbortController()
     return json(response, 200, {})
   }
   const coordination = url.pathname.match(/^\/coordination\/([^/]+)/)
@@ -561,15 +667,24 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const headers = new Headers()
     for (const name of ['authorization', 'content-type', 'accept'])
       if (typeof request.headers[name] === 'string') headers.set(name, request.headers[name])
+    const sent = request.method === 'POST' ? { body: JSON.stringify(await body(request)) } : {}
+    const { signal } = replaced
     const forwarded = await fetch(new URL(url.pathname + url.search, target), {
       method: request.method,
       headers,
-      ...(request.method === 'POST' ? { body: JSON.stringify(await body(request)) } : {}),
+      signal,
+      ...sent,
     })
-    response.writeHead(forwarded.status, {
-      'content-type': forwarded.headers.get('content-type') ?? 'application/json',
-    })
-    return void response.end(Buffer.from(await forwarded.arrayBuffer()))
+      .then(async (reply) => ({
+        status: reply.status,
+        type: reply.headers.get('content-type') ?? 'application/json',
+        bytes: Buffer.from(await reply.arrayBuffer()),
+      }))
+      .catch(() => undefined)
+    // The coordinator died, or another took its place, before it answered.
+    if (!forwarded) return json(response, 503, { error: { message: 'no coordinator' } })
+    response.writeHead(forwarded.status, { 'content-type': forwarded.type })
+    return void response.end(forwarded.bytes)
   }
   if (url.pathname === '/v1/capabilities') return json(response, 200, {})
   if (url.pathname === '/v1/backends') {
@@ -583,6 +698,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const input = await body(request)
     const key = String(request.headers['idempotency-key'])
     let box = boxes.find((candidate) => candidate.key === key)
+    const fresh = box === undefined
     if (!box) {
       box = {
         id: `box-${boxes.length + 1}`,
@@ -593,6 +709,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       }
       boxes.push(box)
     }
+    note(request, 'create', box, fresh)
     return json(response, 200, boxInfo(box))
   }
   const match = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)(?:\/runtime)?(\/.*)?$/)
@@ -600,6 +717,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (!match || !box) return json(response, 503, { error: { message: 'not in this fixture' } })
   if (match[2] !== undefined) return runtime(box, match[2], url, request, response)
   if (request.method === 'DELETE') {
+    note(request, 'delete', box, box.gone !== true)
     box.gone = true
     return json(response, 200, { id: box.id, outcome: 'destroyed', removal: 'complete' })
   }
