@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -849,7 +849,7 @@ it('shows a revision only for the workers an operator can act on', async () => {
 async function runtimeProcess(
   directory: string,
   phase: 'first' | 'restarted',
-  ...kind: 'unconfirmed'[]
+  ...kind: ('unconfirmed' | 'second-turn')[]
 ) {
   const script = new URL('../helpers/operator-restart-child.ts', import.meta.url).pathname
   const runtime = spawn(process.execPath, ['--import', 'tsx', script, directory, phase, ...kind], {
@@ -868,7 +868,10 @@ async function runtimeProcess(
     access: CoordinationControlAccess
     workerId: string
   }
-  return { ...(await connectOperator(access, workerId)), workerId, kill }
+  const client = await connectOperator(access, workerId)
+  const status = async () =>
+    (await client.operator.tree()).nodes.find(({ id }) => id === workerId)?.status
+  return { ...client, workerId, status, kill }
 }
 
 /** What `read` answers once it is `wanted`, or whatever it still answers after 10 seconds. */
@@ -940,6 +943,11 @@ it.each(['cancelled before', 'cancelled after'] as const)(
         outcome: 'cancelled',
         at: after?.at,
       })
+      // The machine is still there, and the worker is taken back only to be stopped: a worker that
+      // went on would hear the same refusal, wait, and be sent another paid turn.
+      const status = await eventually(third.status, 'cancelled')
+      const turns = (await readFile(join(directory, 'turns'), 'utf8')).trim().split('\n').length
+      expect({ status, turns }).toEqual({ status: 'cancelled', turns: 1 })
       return
     }
 
@@ -972,15 +980,29 @@ it.each(['cancelled before', 'cancelled after'] as const)(
   90_000,
 )
 
+it('stops the turn that was being sent when the cancel came', async () => {
+  const directory = await restartDirectory()
+  // Its first turn has ended. The second one is at work, and Runtime has no answer about it yet.
+  const { workerId, operations } = await runtimeProcess(directory, 'first', 'second-turn')
+  const cancel = { kind: 'cancel', operationId: 'stop-1', workerId } as const
+  const asked = await operations.apply(cancel)
+  await writeFile(join(directory, 'dispatch.answered'), '')
+  const state = await eventually(async () => (await operations.receipt('stop-1'))?.state, 'applied')
+  const ended = existsSync(join(directory, 'worker.ended'))
+  expect({ asked: asked.state, state, ended }).toEqual({
+    asked: 'requested',
+    state: 'applied',
+    ended: true,
+  })
+}, 90_000)
+
 it('needs proof of the stop after a restart as before it', async () => {
   const directory = await restartDirectory()
   const first = await runtimeProcess(directory, 'first', 'unconfirmed')
-  const { workerId, operator } = first
+  const { workerId } = first
   const cancel = { kind: 'cancel', operationId: 'stop-1', workerId } as const
   await first.operations.apply(cancel)
-  const status = async () =>
-    (await operator.tree()).nodes.find(({ id }) => id === workerId)?.status
-  expect(await eventually(status, 'cancelled')).toBe('cancelled')
+  expect(await eventually(first.status, 'cancelled')).toBe('cancelled')
   const before = await first.operations.receipt('stop-1')
   await first.kill()
   const second = await runtimeProcess(directory, 'restarted', 'unconfirmed')

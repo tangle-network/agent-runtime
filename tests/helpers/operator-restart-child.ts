@@ -5,9 +5,14 @@
  * `first` starts the worker, defers a question from it and never stops it: its provider does not
  * answer a cancel. `restarted` is the process that comes after the first one was killed.
  * An `unconfirmed` worker is no cloud worker: Runtime stops waiting for it when it is cancelled,
- * and nothing ever confirms that it stopped.
+ * and nothing ever confirms that it stopped. With `second-turn` the first turn of the cloud worker
+ * is refused for capacity, and its second one is at work before the dispatch call returns: that
+ * waits for the file `dispatch.answered`.
  *
- * Usage: `node --import tsx operator-restart-child.ts <directory> <first|restarted> [unconfirmed]`
+ * Every turn that ends reports the same refusal, so a worker that goes on is sent another turn.
+ * `turns` holds one line for each.
+ *
+ * Usage: `operator-restart-child.ts <directory> <first|restarted> [unconfirmed|second-turn]`
  * Prints one JSON line with the operator's access and the worker's id, then lives until killed.
  */
 import { spawn } from 'node:child_process'
@@ -50,35 +55,61 @@ const startWorker = (): void =>
     detached: true,
     stdio: 'ignore',
   }).unref()
-const workerEnds = async (signal?: AbortSignal): Promise<void> => {
-  while (!existsSync(join(directory, 'worker.ended'))) {
+const exists = (name: string): boolean => existsSync(join(directory, name))
+const fileAppears = async (name: string, signal?: AbortSignal): Promise<void> => {
+  while (!exists(name)) {
     signal?.throwIfAborted()
     await sleep(20)
   }
 }
 
+const workerEnds = (signal?: AbortSignal) => fileAppears('worker.ended', signal)
+const turns = (): string[] =>
+  exists('turns') ? readFileSync(join(directory, 'turns'), 'utf8').trim().split('\n') : []
+/** The turn that was refused before any work, and has ended. */
+const refused = (executionId: string | undefined): boolean =>
+  kind === 'second-turn' && turns()[0] === executionId
+
 const base = durableRetainedProvider(join(directory, 'provider.json'))
 const machine = (environment: AgentEnvironment): AgentEnvironment => ({
   ...environment,
   async dispatch(turn) {
-    startWorker()
+    appendFileSync(join(directory, 'turns'), `${turn.executionId}\n`)
+    if (refused(turn.executionId)) return await environment.dispatch!(turn)
+    if (!exists('worker.pid')) startWorker()
+    if (kind === 'second-turn') await fileAppears('dispatch.answered')
     return await environment.dispatch!(turn)
   },
   session(id, options) {
     const session = environment.session!(id, options)
+    const over = refused(session.controlRef?.executionId)
     return {
       ...session,
       async *events(read) {
-        await workerEnds(read?.signal)
+        if (!over) await workerEnds(read?.signal)
         yield* session.events!(read)
       },
       async result(read) {
-        await workerEnds(read?.signal)
-        return await session.result(read)
+        if (!over) await workerEnds(read?.signal)
+        return {
+          ...(await session.result(read)),
+          success: false,
+          error: 'No provider served the model (provider_quota_exhausted).',
+          usage: { inputTokens: 0, outputTokens: 0 },
+        }
       },
       async cancelRun(request) {
-        if (phase === 'first') await new Promise<never>(() => {})
-        process.kill(Number(readFileSync(join(directory, 'worker.pid'), 'utf8')), 'SIGTERM')
+        if (over)
+          return {
+            operationId: request.operationId,
+            requestDigest: request.requestDigest,
+            run: request.run,
+            status: 'accepted',
+            effect: 'not_live',
+          }
+        if (phase === 'first' && kind === undefined) await new Promise<never>(() => {})
+        if (!exists('worker.ended'))
+          process.kill(Number(readFileSync(join(directory, 'worker.pid'), 'utf8')), 'SIGTERM')
         await workerEnds()
         return await session.cancelRun!(request)
       },
@@ -93,8 +124,9 @@ const provider: AgentEnvironmentProvider = {
     return environment === null ? null : machine(environment)
   },
 }
+const cloudOptions = { destroyOnSettle: false, unavailablePause: { unavailablePauseMs: 100 } }
 const cloudWorker: ExecutorFactory<unknown> = (spec, context) =>
-  Object.assign(providerAsExecutor(provider, { destroyOnSettle: false })(spec, context), {
+  Object.assign(providerAsExecutor(provider, cloudOptions)(spec, context), {
     deliver(message: unknown) {
       appendFileSync(join(directory, 'inbox.ndjson'), `${JSON.stringify(message)}\n`)
       return true
@@ -183,7 +215,7 @@ const operate = async (scope: Scope<unknown>): Promise<never> => {
       return (
         node?.status === 'running' &&
         node.machineWait === undefined &&
-        existsSync(join(directory, 'worker.pid')) &&
+        exists('worker.pid') &&
         (kind === 'unconfirmed' ||
           events.some(
             (event) =>
