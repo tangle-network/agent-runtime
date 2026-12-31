@@ -3,9 +3,11 @@ import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { NATIVE_STOP_UNCONFIRMED } from '../environment-close-answer'
+import { limitTimeoutSignal } from '../runtime-limits'
 import { errMessage } from './error-message'
 import { journaledCustody } from './journaled-custody'
 import { isTerminalNodeStatus } from './node-status'
+import { releaseDestroyMs } from './retained-owner-release'
 import { owners, releaseTimeLeft } from './retained-owner-state'
 import {
   closeRetainedSlots,
@@ -66,7 +68,7 @@ export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
     held.clearCeiling?.()
     const release = (async () => {
       const answer = await held.continuation
-        .release()
+        .release(limitTimeoutSignal(releaseDestroyMs()))
         .catch((error: unknown) => ({ destroyed: false, detail: errMessage(error) }))
       if (answer.destroyed) child.cleanupConfirmed = true
       else if (answer.detail !== undefined) child.teardownDetail = answer.detail

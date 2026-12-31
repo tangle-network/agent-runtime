@@ -176,7 +176,7 @@ export function childExecutorContext(
               {
                 executionId: id,
                 priorSession: continuing.admission,
-                continued: from?.continued as ContinuedEnvironment | undefined,
+                continued: continuedFrom(from?.continued as ContinuedEnvironment | undefined),
                 ...(opts.returnTo === undefined ? {} : from?.input),
               }
             : undefined,
@@ -462,6 +462,13 @@ export function commitSpawnRecord<C>(
         at: new Date(now()).toISOString(),
       })
     })
+}
+
+/** What the node before hands over. The spawn record is written later than this, so it names these
+ *  files too. */
+function continuedFrom(from: ContinuedEnvironment | undefined): ContinuedEnvironment | undefined {
+  const files = from?.computer?.files
+  return files ? { ...from, files } : from
 }
 
 function spawnedEvent<C>(

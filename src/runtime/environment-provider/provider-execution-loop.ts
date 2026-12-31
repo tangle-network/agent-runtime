@@ -5,6 +5,7 @@ import { runtimeLimitCount } from '../runtime-limits'
 import { linkAbort } from '../supervise/abortable'
 import { executorObservation } from '../supervise/executor-observation'
 import { hostRestartReconnect } from '../supervise/host-restart'
+import { COMPUTER_STARTED } from '../supervise/leaf-continuation'
 import {
   finalizeRuntimeOwnedPendingExecutor,
   runtimeOwnedExecutorMaterialization,
@@ -23,7 +24,7 @@ import {
   unavailableResumeAt,
 } from '../supervise/upstream-unavailable'
 import { budgetUsd, errorMessage, sleep, usdLimitHolds } from '../util'
-import { computerHolder, hasOtherFiles, SWITCH_MS } from './kept-computer'
+import { computerHolder, lostComputer, SWITCH_MS } from './kept-computer'
 import type { ProviderExecutorScope } from './provider-executor-state'
 import { formatCorrection, isFormatCorrection } from './provider-format-correction'
 import {
@@ -207,19 +208,39 @@ function beginWorkspaceExecution(scope: ProviderExecutorScope): void {
 }
 
 /**
- * Start the computer that this worker goes on in, before its first turn. No room for it, and no
- * money, are waited for as they are for a new worker. A computer that does not start ends this
- * worker: its environment is then deleted, and the earlier worker's result stays readable.
+ * Start the computer that this worker goes on in, before its first turn. The start is asked for
+ * again after any failure that can pass, until the worker's deadline or for as long as an
+ * admission waits; for money it waits as a money wait does. A computer that does not start ends
+ * this worker: its environment is then deleted, and the earlier worker's result stays readable. One
+ * that comes back with other files is stopped and kept for the run's owner.
  */
 async function wakeContinued(
-  { state, options, ctx }: ProviderExecutorScope,
+  { state, provider, options, ctx }: ProviderExecutorScope,
   retention: RetainedExecutorContext,
   money: MoneyWait,
   signal: AbortSignal,
 ): Promise<void> {
   const { kept } = state
-  if (kept === undefined || kept.state === 'awake') return
-  const { deadlineMs = 0 } = retention
+  if (kept === undefined) return
+  const { deadlineMs = 0, continued, moneyWait } = retention
+  // Journaled before the turn, so that a resume sends the same one, to a computer with the same
+  // files, and asks for no stop under it.
+  const started = (): Promise<void> =>
+    money.keptOnStop(async () =>
+      retention.onPause?.({
+        attempt: 0,
+        signal: COMPUTER_STARTED,
+        cause: kept.files?.restored ? REBUILT : 'Its computer runs with its files',
+        attemptMs: 0,
+        pauseMs: 0,
+        madeProgress: false,
+        ...(kept.files && { files: kept.files }),
+      }),
+    )
+  if (kept.state === 'awake') {
+    if (moneyWait === undefined && !continued?.awake) await started()
+    return
+  }
   const restart = hostRestartReconnect(
     signal,
     deadlineMs,
@@ -236,37 +257,26 @@ async function wakeContinued(
       try {
         const left = deadlineMs > 0 ? deadlineMs - Date.now() : Number.POSITIVE_INFINITY
         await kept.wake(computerHolder(ctx), signal, Math.max(SWITCH_MS, left))
-        // Journaled before the turn, so that a resume sends the same one.
-        if (kept.files?.restored)
-          await money.keptOnStop(async () =>
-            retention.onPause?.({
-              attempt: 0,
-              signal: 'computer-rebuilt',
-              cause: REBUILT,
-              attemptMs: 0,
-              pauseMs: 0,
-              madeProgress: false,
-              files: kept.files,
-            }),
-          )
-        return
       } catch (error) {
         signal.throwIfAborted()
         if (unaffordableSignal(error) !== undefined && retention.refusedForMoney)
           return await money.untilAwake(error, retention, retention.refusedForMoney(false))
-        if (!(await restart.retry(error, 'admission', true))) throw error
+        const lost = await lostComputer(provider, kept, error, signal)
+        if (lost === 'other files') throw await money.otherFiles(error, retention, kept)
+        if (lost === 'gone' || !(await restart.retry(error, 'wake', true))) throw error
+        continue
       }
+      if (kept.files?.restored || continued?.files === undefined) await started()
+      return
     }
   } catch (error) {
     signal.throwIfAborted()
     // Its own turn was not sent, so nothing of it is left to reconcile.
     if (retention.admissions.length > 0) throw error
     state.pending = false
-    const what = hasOtherFiles(error)
-      ? 'did not come back with the files it had when it stopped'
-      : 'did not start again'
+    if (error instanceof TurnNotStartedError) throw error
     throw new TurnNotStartedError(
-      `the computer it was to go on in ${what}: ${errorMessage(error)}`,
+      `the computer it was to go on in did not start again: ${errorMessage(error)}`,
       true,
     )
   } finally {

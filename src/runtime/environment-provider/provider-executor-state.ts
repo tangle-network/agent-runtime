@@ -53,7 +53,7 @@ export class ProviderExecutorState {
   get computer(): KeptComputer['state'] {
     return this.kept?.state ?? 'awake'
   }
-  /** It ended without money after its longest wait, and its files are only in its environment. */
+  /** Its worker ended, and the files in its environment can be the only copy. */
   keptForItsFiles = false
   pending = false
   /**

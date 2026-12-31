@@ -27,7 +27,7 @@ import {
 } from './budget'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { notJudgedBeforeSettlement } from './judgement'
-import { afterRebuild, LEAF_CONTINUATION_TASK } from './leaf-continuation'
+import { afterRebuild, COMPUTER_STARTED, LEAF_CONTINUATION_TASK } from './leaf-continuation'
 import { addResourceSpend, withBudgetResources } from './resources'
 import {
   BUDGET_CONTINUATION_TASK,
@@ -292,7 +292,7 @@ async function prepareInterruptedExecutors(
         ...(fault === undefined ? {} : { fault }),
         ...(budgetViolation === undefined ? {} : { budgetViolation }),
       })
-      const unreleased = await finishedWorker(node, recorded, current, events, opts, now)
+      const unreleased = await finishedWorker(node, recorded, current, events, terminal, opts, now)
       if (unreleased !== undefined) finished.push(unreleased)
       continue
     }
@@ -448,7 +448,7 @@ async function settledWorkers(
       (event): event is RecordedResult => event.kind === 'execution-result',
     )
     if (recorded === undefined) continue
-    const unreleased = await finishedWorker(node, recorded, current, events, opts, now)
+    const unreleased = await finishedWorker(node, recorded, current, events, terminal, opts, now)
     if (unreleased !== undefined) finished.push(unreleased)
   }
   return finished
@@ -465,6 +465,7 @@ async function finishedWorker(
   recorded: RecordedResult,
   current: SpawnEvent[],
   events: SpawnEvent[],
+  terminal: ReadonlySet<NodeId>,
   opts: ResumeStores,
   now: () => number,
 ): Promise<FinishedWorker | undefined> {
@@ -473,7 +474,24 @@ async function finishedWorker(
     event.kind === 'execution-admitted' ? [event.admission] : [],
   )
   const environment = admissions.find((admission) => admission.phase === 'environment')
-  const gone = current.some(
+  const next = events.find(
+    (event) =>
+      event.kind === 'spawned' &&
+      event.continues?.ofWorker === node.id &&
+      event.continues.environmentId === environment?.environmentId,
+  )
+  const later = next === undefined ? [] : events.filter((event) => event.id === next.id)
+  // A later worker that ended before the environment was its own leaves it to this one, unless it
+  // left the files to the run's owner.
+  const continued =
+    next !== undefined &&
+    (!terminal.has(next.id) ||
+      later.some(
+        (event) =>
+          (event.kind === 'execution-admitted' && event.admission.phase === 'environment') ||
+          (event.kind === 'paused' && event.keptEnvironment?.state === 'left'),
+      ))
+  const gone = [...current, ...later].some(
     (event) =>
       event.kind === 'teardown-confirmed' ||
       (event.kind === 'environment-teardown' &&
@@ -496,12 +514,6 @@ async function finishedWorker(
           (ref) => ref.keptFor === 'evidence' && ref.environmentId === environment?.environmentId,
         )),
   )
-  const continued = events
-    .slice(events.indexOf(node) + 1)
-    .some(
-      (event) =>
-        event.kind === 'spawned' && event.continues?.environmentId === environment?.environmentId,
-    )
   if (
     !recoverExecutor ||
     node.ownedTreeRoot !== undefined ||
@@ -678,6 +690,10 @@ function heldContinuation(
   const named = own.flatMap((event) => (event.kind === 'paused' ? (event.files ?? []) : []))
   const back = named.at(-1) ?? continues.files
   const files = back && { files: { filesystemId: back.filesystemId } }
+  // No stop named its files, and it runs: another stop would hit the turn that may run in it.
+  const awake =
+    back === undefined &&
+    own.some((event) => event.kind === 'paused' && event.signal === COMPUTER_STARTED)
   const first = node.key === undefined ? task : BUDGET_CONTINUATION_TASK
   // Its computer can sleep until its first turn is sent.
   const unsent = !admissions.some((admission) => admission.phase === 'dispatched')
@@ -688,7 +704,7 @@ function heldContinuation(
     priorSession,
     ...(latestInput.modelSelection && { modelSelection: latestInput.modelSelection }),
     ...(latestInput.previousRun && { previousRun: latestInput.previousRun }),
-    ...(unsent && { continued: { ...files } }),
+    ...(unsent && { continued: { ...files, ...(awake && { awake }) } }),
     ...(moneyWait && { moneyWait: { ...moneyWait, ...files } }),
   }
 }

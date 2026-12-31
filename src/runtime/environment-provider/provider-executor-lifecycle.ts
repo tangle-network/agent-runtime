@@ -174,7 +174,7 @@ export function createProviderExecutor(
       state.kept = KeptComputer.named(
         provider,
         known,
-        kept?.stopped ? 'stopped' : 'unsure',
+        continued?.awake ? 'awake' : kept?.stopped ? 'stopped' : 'unsure',
         moneyWait?.files ?? continued?.files,
         (environment) => {
           state.environment = environment

@@ -9,6 +9,9 @@ export const LEAF_CONTINUATION_TASK =
   'session: your conversation so far and the files in your workspace are where you left them. ' +
   'Continue from where you stopped. Do not start over.'
 
+/** The `paused` row before the first turn of a node that goes on in the computer of another. */
+export const COMPUTER_STARTED = 'computer-started'
+
 /** What begins the next turn of a leaf whose computer its provider rebuilt while it waited. */
 export const REBUILT_COMPUTER_NOTICE =
   'Your computer was rebuilt from a backup, so files outside your home directory, such as ' +

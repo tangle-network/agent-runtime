@@ -58,8 +58,10 @@ export interface CarriedModelSelection {
 export interface ContinuedEnvironment {
   readonly environment?: AgentEnvironment
   readonly computer?: KeptComputer
-  /** After a restart: the files that its computer has to come back with, where a stop named them. */
+  /** The files that its computer has to come back with, where the journal names them. */
   readonly files?: RetainedExecutorPause['files']
+  /** After a restart: its computer never slept, and the turn may run in it. */
+  readonly awake?: true
 }
 
 export interface RetainedExecutorContext extends Partial<CarriedModelSelection> {

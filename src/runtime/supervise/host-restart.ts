@@ -83,6 +83,9 @@ export const UNREACHABLE_READ_WINDOW_MS = 24 * 60 * 60_000
  * `ProviderExecutorOptions.firstPlacementWait`. Without a run deadline, a refusal for room and
  * nothing else then has no window: only `signal` ends it. It opens no window for any other wait
  * either, so what follows it is still bounded from its own first failure.
+ *
+ * A `wake` starts a computer that is there already. It is admitted like a create, and waits after
+ * any failure: its caller ends it for the ones that cannot pass.
  */
 export function hostRestartReconnect(
   signal: AbortSignal,
@@ -145,10 +148,12 @@ export function hostRestartReconnect(
   }
   async function retry(
     error: unknown,
-    operation: 'admission' | 'stream' | 'read',
+    operation: 'admission' | 'wake' | 'stream' | 'read',
     /** No environment was admitted yet, so an admission that got no answer was a create. */
     placing = false,
   ): Promise<boolean> {
+    const waking = operation === 'wake'
+    const admits = waking || operation === 'admission'
     if (placing && refusedForRoom(error)) noRoom = placementRefusal(error)
     const capacity = placementRefusal(error) ?? (placing && unanswered(error) ? noRoom : undefined)
     const rateLimit = operation === 'admission' ? undefined : rateLimitRefusal(error)
@@ -157,10 +162,11 @@ export function hostRestartReconnect(
     const busy = codes.includes('SIDECAR_BUSY')
     const lost =
       operation === 'read' && classifyRetainedPendingCause(error, 'execution') === 'transport'
-    if ((!capacity && !rateLimit && !busy && !restarting && !lost) || signal.aborted) return false
+    const passes = capacity || rateLimit || busy || restarting || lost || waking
+    if (!passes || signal.aborted) return false
     if (
       capacity !== undefined &&
-      operation === 'admission' &&
+      admits &&
       deadlineMs <= 0 &&
       refusedForRoom(capacity) &&
       waitsForRoom?.() === true
@@ -171,7 +177,7 @@ export function hostRestartReconnect(
     const deadline = deadlineMs > 0 ? deadlineMs : Number.POSITIVE_INFINITY
     const end =
       // A create waits for its host like any placement. A computer already at work gets this window.
-      restarting && operation !== 'admission' && !rateLimit && !busy && !lost
+      restarting && !admits && !rateLimit && !busy && !lost
         ? Math.min(deadline, since + HOST_RESTART_WINDOW_MS)
         : deadlineMs > 0
           ? deadlineMs
@@ -184,7 +190,7 @@ export function hostRestartReconnect(
     const providerWake = Math.max(now + retryAfterMs, retryUntil)
     const wake = Math.max(providerWake, now + cappedDoublingMs(++waits, 1_000, 30_000))
     const until = Math.min(wake, end)
-    if (operation === 'admission' && capacity) onPlacementWait?.(capacity, until)
+    if (admits && capacity) onPlacementWait?.(capacity, until)
     while (!signal.aborted && Date.now() < until) await sleep(until - Date.now(), signal)
     if (signal.aborted || providerWake > end) return false
     // A local window permits one final same-key read. The next refusal ends the window.

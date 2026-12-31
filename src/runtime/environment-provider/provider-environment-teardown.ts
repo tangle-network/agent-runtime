@@ -73,7 +73,7 @@ async function attemptDestroy(
   if (state.keptForItsFiles)
     return {
       destroyed: false,
-      detail: 'kept with its files: its worker ended because the payer had no money',
+      detail: "kept with its files for the run's owner",
       permanent: true,
     }
   if (!state.destroyed && !state.environment && scope.retention?.continued && state.kept) {

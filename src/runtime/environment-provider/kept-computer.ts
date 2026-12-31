@@ -14,6 +14,7 @@ import {
   type AgentEnvironmentProvider,
   isEnvironmentProviderError,
 } from '@tangle-network/agent-interface/environment-provider'
+import { environmentMissing } from '../retained-interactive-lifecycle'
 import { runAbortable } from '../supervise/abortable'
 import {
   type EnvironmentPlace,
@@ -97,7 +98,7 @@ export class KeptComputer {
   static named(
     provider: AgentEnvironmentProvider,
     { provider: name, environmentId }: EnvironmentRef,
-    state: 'unsure' | 'stopped',
+    state: KeptComputer['state'],
     files: ComputerFiles,
     found: (environment: AgentEnvironment) => void,
   ): KeptComputer {
@@ -238,9 +239,19 @@ export function computerOf(
 const refusedToStart = (error: unknown): boolean =>
   unaffordableSignal(error) !== undefined || refusedForRoom(error)
 
-/** A wake that found other files than the last stop left, or a provider that names none. */
-export const hasOtherFiles = (error: unknown): boolean =>
-  isEnvironmentProviderError(error) && error.code === 'conflict'
+/** Why no later wake can succeed after this failure: the computer came back with other files than
+ *  the last stop left, or its provider has it no longer. Any other failure can pass. */
+export async function lostComputer(
+  provider: AgentEnvironmentProvider,
+  { at, state }: KeptComputer,
+  error: unknown,
+  signal: AbortSignal,
+): Promise<'other files' | 'gone' | undefined> {
+  if (isEnvironmentProviderError(error) && error.code === 'conflict') return 'other files'
+  // A lookup could start a computer that sleeps.
+  if (state === 'stopped') return undefined
+  return (await environmentMissing(provider, at.environmentId, signal)) ? 'gone' : undefined
+}
 
 async function within(
   ms: number,

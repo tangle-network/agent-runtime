@@ -33,8 +33,9 @@ interface StubComputer {
 type Computers = Record<string, StubComputer>
 
 /** A provider whose computers stop and start again with their files. Its whole state is on disk, so
- *  that a second process finds what a killed one left. */
-export function sleepingComputers(directory: string) {
+ *  that a second process finds what a killed one left. `patienceMs` is how long a worker without a
+ *  deadline asks again for a computer that does not start. */
+export function sleepingComputers(directory: string, patienceMs?: number) {
   const base = durableRetainedProvider(join(directory, 'provider.json'))
   const file = join(directory, 'computers.json')
   const turnsFile = join(directory, 'turns.jsonl')
@@ -54,6 +55,9 @@ export function sleepingComputers(directory: string) {
     beforeSleep: (_name: string): unknown => undefined,
     beforeWake: (_name: string): unknown => undefined,
     beforeTurn: (_name: string): unknown => undefined,
+    beforeDestroy: (_name: string): unknown => undefined,
+    /** How far the clock of the run is ahead. */
+    aheadMs: 0,
     /** What a start finds instead of the files that the computer had. */
     comesBack: (): 'backup' | 'empty disk' | undefined => undefined,
     /** The files that each start had to find. */
@@ -135,6 +139,7 @@ export function sleepingComputers(directory: string) {
       },
       destroy: async () => {
         service.asked.push(`destroy ${name}`)
+        await service.beforeDestroy(name)
         await environment.destroy!()
         change((all) => {
           delete all[id]
@@ -157,7 +162,10 @@ export function sleepingComputers(directory: string) {
       return environment && (await wrap(environment))
     },
   }
-  const factory = providerAsExecutor(provider)
+  const factory = providerAsExecutor(provider, {
+    unavailablePause: { unavailablePauseMs: 5, maxUnavailablePauseMs: 20 },
+    ...(patienceMs !== undefined && { capacityRetryWindowMs: patienceMs }),
+  })
   const makeWorkerAgent = (profile: AgentProfile): Agent<unknown, unknown> =>
     Object.assign(
       { name: profile.name!, act: async () => 'unused' },
@@ -179,6 +187,7 @@ export function sleepingComputers(directory: string) {
           taskDigest: canonicalCandidateDigest('task'),
         },
         budget: { maxIterations: 99, maxTokens: 1_000 },
+        now: () => Date.now() + service.aheadMs,
         signal: AbortSignal.timeout(20_000),
         recoverExecutor: factory,
         ...options,
@@ -186,6 +195,10 @@ export function sleepingComputers(directory: string) {
     )
   return { service, context, makeWorkerAgent, run }
 }
+
+/** The payer's provider refuses to start a computer without money. */
+export const noMoney = () =>
+  Object.assign(new Error('no money to start it'), { status: 402, code: 'INSUFFICIENT_BALANCE' })
 
 export const workerProfile = (name: string): AgentProfile => testAgentProfile(name)
 export const perWorker = { maxIterations: 1, maxTokens: 50 }

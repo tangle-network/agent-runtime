@@ -13,7 +13,12 @@ import { createCoordinationTools } from '../../src/mcp/tools/coordination-manage
 import { REBUILT_COMPUTER_NOTICE } from '../../src/runtime/supervise/leaf-continuation'
 import type { SupervisorOpts } from '../../src/runtime/supervise/types'
 import { compileFixture } from '../helpers/compile-fixture'
-import { perWorker, sleepingComputers, workerProfile } from '../helpers/sleeping-computers'
+import {
+  noMoney,
+  perWorker,
+  sleepingComputers,
+  workerProfile,
+} from '../helpers/sleeping-computers'
 
 let fixture: Awaited<ReturnType<typeof compileFixture>>
 beforeAll(async () => {
@@ -36,8 +41,11 @@ async function freshDirectory(): Promise<string> {
   return directory
 }
 
-async function manager() {
-  const { service, context, makeWorkerAgent, run } = sleepingComputers(await freshDirectory())
+const DAY = 24 * 3_600_000
+
+async function manager(patienceMs?: number) {
+  const computers = sleepingComputers(await freshDirectory(), patienceMs)
+  const { service, context, makeWorkerAgent, run } = computers
   return {
     service,
     manage: (
@@ -205,11 +213,16 @@ it('keeps a computer for a worker that had reserved all of the budget', async ()
   expect(new Set(service.turns().map(({ environmentId }) => environmentId)).size).toBe(1)
 })
 
-it('waits for room when its computer cannot start at once', async () => {
+const wakes = (service: ReturnType<typeof sleepingComputers>['service']): number =>
+  service.asked.filter((what) => what === 'wake writer').length
+
+it.each([
+  { why: 'there is no room', error: { code: 'HOST_SLOT_UNAVAILABLE' } },
+  { why: 'its provider answers 502', error: { status: 502 } },
+])('asks again when $why at the first start', async ({ why, error }) => {
   const { service, manage } = await manager()
   service.beforeWake = () => {
-    if (service.asked.filter((what) => what === 'wake writer').length === 1)
-      throw Object.assign(new Error('no room on its host'), { code: 'HOST_SLOT_UNAVAILABLE' })
+    if (wakes(service) === 1) throw Object.assign(new Error(why), error)
   }
   await manage(async (call, next) => {
     const profile = workerProfile('writer')
@@ -246,23 +259,46 @@ it('tells a returned worker once that its computer was rebuilt from a backup', a
   expect(service.wanted).toEqual(['first files', 'backup'])
 })
 
-it.each([
+const OTHER_FILES = ['did not come back with the files it had', 'it came back with an empty disk']
+
+it.each<{
+  why: string
+  refuse?: (asked: number) => Error | undefined
+  other?: true
+  reason: string[]
+  left: string[]
+}>([
   {
     why: 'does not start again',
-    beforeWake: () => {
-      throw new Error('its disk is broken')
-    },
+    refuse: () => new Error('its disk is broken'),
     reason: ['did not start again', 'its disk is broken'],
+    left: [],
+  },
+  // What it has now can be the only copy, so it is not deleted.
+  { why: 'has other files', other: true, reason: OTHER_FILES, left: ['writer asleep'] },
+  {
+    why: 'has other files after a wait for money',
+    other: true,
+    refuse: (asked: number) => (asked === 1 ? noMoney() : undefined),
+    reason: OTHER_FILES,
+    left: ['writer asleep'],
   },
   {
-    why: 'has other files',
-    comesBack: () => 'empty disk' as const,
-    reason: ['did not come back with the files it had', 'it came back with an empty disk'],
+    why: 'gets no money for a day',
+    refuse: noMoney,
+    reason: ['had no money for this worker', 'It had not begun'],
+    left: [],
   },
 ])('says so when its computer $why, and keeps the earlier result', async (row) => {
-  const { service, manage } = await manager()
-  service.beforeWake = row.beforeWake ?? service.beforeWake
-  service.comesBack = row.comesBack ?? service.comesBack
+  const { service, manage } = await manager(1)
+  service.beforeWake = () => {
+    const refused = row.refuse?.(wakes(service))
+    if (refused === undefined) return
+    // The second refusal for money is the last one of the day.
+    if (wakes(service) > 1) service.aheadMs = 2 * DAY
+    throw refused
+  }
+  if (row.other) service.comesBack = () => 'empty disk'
   await manage(async (call, next) => {
     const profile = workerProfile('writer')
     const { workerId } = await call('spawn_worker', { profile, task: 'Write it.' })
@@ -272,12 +308,13 @@ it.each([
     const ended = await next()
     expect(ended.status).toBe('down')
     for (const part of row.reason) expect(ended.reason).toContain(part)
-    expect(states(service)).toEqual([])
+    expect(states(service)).toEqual(row.left)
     const read = await call('observe_agent', { workerId })
     expect(JSON.stringify(read)).toContain('durable result')
     return 'finished'
   })
   expect(service.turns()).toHaveLength(1)
+  expect(states(service)).toEqual(row.left)
 })
 
 it('leaves no computer of a returned worker that is cancelled before it starts', async () => {
@@ -328,11 +365,52 @@ function runProcess(directory: string, phase: string) {
   )
 }
 
-it.each([
+it.each<{
+  left: string
+  state: string[]
+  turns: string[]
+  named?: true
+  first?: string
+  after?: string
+  kept?: string[]
+  ended?: string
+}>([
   { left: 'running', state: ['writer running'], turns: ['Write it.'] },
   { left: 'asleep', state: ['writer asleep'], turns: ['Write it.'] },
   // The later worker is in the journal, so the next process goes on with it in the same computer.
-  { left: 'called-back', state: ['writer asleep'], turns: ['Write it.', 'Shorten it.'] },
+  {
+    left: 'called-back',
+    state: ['writer asleep'],
+    turns: ['Write it.', 'Shorten it.'],
+    named: true,
+  },
+  // It was called back before the stop was confirmed. Its turn runs, so nobody may stop it now.
+  {
+    left: 'sent',
+    state: ['writer running'],
+    turns: ['Write it.', 'Shorten it.', 'Shorten it.'],
+    first: 'wake writer',
+  },
+  // The later worker ended with neither a start nor a delete, so nobody else deletes the computer.
+  { left: 'stuck', state: ['writer asleep'], turns: ['Write it.'], named: true },
+  // It waited for money to start, and the next process finds other files, or a day without money.
+  {
+    left: 'refused',
+    after: 'resume-other-files',
+    state: ['writer asleep'],
+    turns: ['Write it.'],
+    named: true,
+    kept: ['writer asleep'],
+    ended: 'did not come back with the files it had',
+  },
+  {
+    left: 'refused',
+    after: 'resume-no-money',
+    state: ['writer asleep'],
+    turns: ['Write it.'],
+    named: true,
+    ended: 'It had not begun',
+  },
   // Its turn was on the way, so the next process sends the same one, which tells of the rebuild.
   {
     left: 'rebuilt',
@@ -342,11 +420,12 @@ it.each([
       `${REBUILT_COMPUTER_NOTICE} Shorten it.`,
       `${REBUILT_COMPUTER_NOTICE} Shorten it.`,
     ],
+    named: true,
   },
 ])(
-  'a manager process that dies leaves no computer of its finished worker ($left)',
+  'a manager process that dies leaves no computer of its finished worker ($left) $after',
   { timeout: 90_000 },
-  async ({ left, state, turns }) => {
+  async ({ left, state, turns, named, first, after = 'resume', kept = [], ended }) => {
     const directory = await freshDirectory()
     const died = await runProcess(directory, left)
     expect(died.signal, died.out).toBe('SIGKILL')
@@ -356,15 +435,22 @@ it.each([
     expect(before.map(({ kind }) => kind)).toContain('settled')
     expect(states(service)).toEqual(state)
 
-    const next = await runProcess(directory, 'resume')
+    const next = await runProcess(directory, after)
     expect(next.code, next.out).toBe(0)
-    expect(states(service), next.out).toEqual([])
+    expect(states(service), next.out).toEqual(kept)
+    const said = JSON.parse(next.out.trim().split('\n').at(-1)!) as Record<
+      'asked' | 'ended',
+      string[]
+    >
+    if (first !== undefined) expect(said.asked[0]).toBe(first)
+    if (ended !== undefined)
+      expect(said.ended.find((line) => line.includes(' down for good: '))).toContain(ended)
     const sent = service.turns()
     expect(sent.map(({ prompt }) => prompt)).toEqual(turns)
     // The next process knows which files the computer has to come back with.
     const called = before.find((event) => event.kind === 'spawned' && event.continues)
     const files = called?.kind === 'spawned' ? called.continues?.files : undefined
-    expect(files).toEqual(turns.length > 1 ? { filesystemId: 'first files' } : undefined)
+    expect(files).toEqual(named && { filesystemId: 'first files' })
     expect(new Set(sent.map(({ environmentId }) => environmentId)).size).toBe(1)
   },
 )

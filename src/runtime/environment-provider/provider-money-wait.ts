@@ -16,19 +16,21 @@
  * of a computer that may still run.
  *
  * A computer that was rebuilt from a backup goes on, and the next turn tells the worker. One that
- * came back with any other files gets no turn: the wait ends.
+ * came back with any other files gets no turn: it is stopped and kept for the run's owner, because
+ * what it has can be the only copy. At the end of the longest wait the computer is kept too, unless
+ * the worker was called back and has not begun: then the earlier worker's saved result covers it.
  */
 
-import { environmentMissing } from '../retained-interactive-lifecycle'
 import { runtimeLimitMs } from '../runtime-limits'
 import { endsWithItsRun } from '../supervise/deadline'
 import { environmentPlaceOf } from '../supervise/environment-places'
 import { errMessage, errorText } from '../supervise/error-message'
 import { afterRebuild } from '../supervise/leaf-continuation'
-import type {
-  RetainedExecutorContext,
-  RetainedExecutorPause,
-  RetainedMoneyWait,
+import {
+  type RetainedExecutorContext,
+  type RetainedExecutorPause,
+  type RetainedMoneyWait,
+  TurnNotStartedError,
 } from '../supervise/retained-executor'
 import type { MoneyRefusal } from '../supervise/run-money'
 import {
@@ -41,8 +43,8 @@ import { sleep } from '../util'
 import {
   computerHolder,
   computerOf,
-  hasOtherFiles,
   type KeptComputer,
+  lostComputer,
   SWITCH_MS,
 } from './kept-computer'
 import type { ProviderExecutorScope } from './provider-executor-state'
@@ -120,6 +122,8 @@ export class MoneyWait {
       await this.wake(computer, Math.max(SWITCH_MS, left), report)
     } catch (error) {
       this.throwIfAborted()
+      if ((await lostComputer(this.scope.provider, computer, error, this.signal)) === 'other files')
+        throw await this.otherFiles(error, retention, computer, moneySince)
       await this.untilAwake(error, retention, refusedForMoney(false))
     } finally {
       state.waitingNote = undefined
@@ -134,7 +138,25 @@ export class MoneyWait {
     money: MoneyRefusal,
   ): Promise<void> {
     const end = await this.wait(unwoken(refused, 0), retention, money, this.scope.state.kept)
-    if (end !== undefined) throw new Error(end)
+    if (end !== undefined) throw this.ended(end, retention)
+  }
+
+  /** End a worker that was to go on in a computer which came back with other files. */
+  async otherFiles(
+    error: unknown,
+    retention: RetainedExecutorContext,
+    computer: KeptComputer,
+    moneySince?: string,
+  ): Promise<Error> {
+    const end = await this.endWithOtherFiles(unwoken(error, 0), retention, moneySince, computer)
+    return this.ended(end, retention)
+  }
+
+  /** The error of a worker without a refused turn to settle with. */
+  private ended(end: string, retention: RetainedExecutorContext): Error {
+    if (!notBegun(retention)) return new Error(end)
+    this.scope.state.pending = false
+    return new TurnNotStartedError(end, true)
   }
 
   /** A run that stops while a row of the wait or the next turn's input is still to be written
@@ -220,12 +242,10 @@ export class MoneyWait {
         } catch (error) {
           this.throwIfAborted()
           last = unwoken(error, turn.attempt)
-          if (hasOtherFiles(error))
+          const lost = await lostComputer(provider, computer, error, this.signal)
+          if (lost === 'other files')
             return await this.endWithOtherFiles(last, retention, moneySince, computer)
-          if (
-            state.computer !== 'stopped' &&
-            (await environmentMissing(provider, computer.at.environmentId, this.signal))
-          )
+          if (lost === 'gone')
             return await this.end(
               last,
               retention,
@@ -268,6 +288,13 @@ export class MoneyWait {
         `${line}. It ended because its provider cannot let its computer sleep, and waiting there ` +
           'costs money. Its computer and its files are deleted.',
       )
+    if (notBegun(retention))
+      return await this.end(
+        last,
+        retention,
+        `${line}, the longest it waits. It had not begun, so its computer is deleted. The result ` +
+          'of the worker before it stays readable.',
+      )
     const files = `${line}, the longest it waits. Its files are`
     return await this.leave(last, retention, moneySince, computer, files)
   }
@@ -276,7 +303,7 @@ export class MoneyWait {
   private endWithOtherFiles(
     last: RefusedTurn,
     retention: RetainedExecutorContext,
-    moneySince: string,
+    moneySince: string | undefined,
     computer: KeptComputer,
   ): Promise<string> {
     const line =
@@ -289,7 +316,7 @@ export class MoneyWait {
   private async leave(
     last: RefusedTurn,
     retention: RetainedExecutorContext,
-    moneySince: string,
+    moneySince: string | undefined,
     computer: KeptComputer,
     line: string,
   ): Promise<string> {
@@ -306,7 +333,7 @@ export class MoneyWait {
       {
         keptEnvironment: { ...computer.at, state: 'left' },
         // Without its refused turn's result here, a restarted worker stays open for a later resume.
-        ...(state.artifact === undefined ? { moneySince } : {}),
+        ...(state.artifact === undefined && !notBegun(retention) && moneySince && { moneySince }),
         ...(computer.files && { files: computer.files }),
       },
     )
@@ -368,6 +395,10 @@ export class MoneyWait {
     if (computer.files?.restored) await report(REBUILT, 0)
   }
 }
+
+/** Whether this worker was to go on in another's computer and asked for no turn there yet. */
+const notBegun = ({ continued, admissions }: RetainedExecutorContext): boolean =>
+  continued !== undefined && admissions.length === 0
 
 /** Tell the owner what the wait does now; `pauseMs` is the pause that begins with it. */
 type Report = (what: string, pauseMs: number) => Promise<void>
