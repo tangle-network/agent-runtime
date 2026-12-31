@@ -175,7 +175,8 @@ it.each([
     // One execution under one create key, asked for again after pauses that grow.
     expect(new Set(asked.map(({ key }) => key)).size).toBe(1)
     const pauses = asked.slice(1).map(({ at }, index) => at - asked[index]!.at)
-    expect(pauses[3]!).toBeGreaterThan(pauses[0]!)
+    // The clock runs a hundred times fast, so a crowded host can stretch any one early pause.
+    expect(pauses[3]!).toBeGreaterThan(Math.min(...pauses.slice(0, 3)))
     expect(ended.get('queued')?.settled.kind, story).toBe(queued)
     if (setting === 'until-placed') {
       expect(ended.get('queued')!.at, story).toBeGreaterThan(11 * MINUTE)

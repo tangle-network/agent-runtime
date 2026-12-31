@@ -295,7 +295,7 @@ function foldTurnTokens(turns: readonly SubscriptionTurn[]): LoopTokenUsage {
 function unreportedTokens(total: LoopTokenUsage, prior: LoopTokenUsage): LoopTokenUsage {
   const less = (key: 'input' | 'output' | 'freshInput' | 'cacheRead' | 'cacheWrite'): number =>
     (total[key] ?? 0) - (prior[key] ?? 0)
-  const tokens = {
+  const tokens: LoopTokenUsage = {
     input: Math.max(0, less('input')),
     output: Math.max(0, less('output')),
     ...(total.tokensKnown === false ? { tokensKnown: false } : {}),

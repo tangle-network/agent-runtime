@@ -920,7 +920,7 @@ function note(
         ? { environmentId: admission.environmentId, provider: admission.provider }
         : { provider: admission.provider }
   // A keyed continuation runs in the environment of the node before it.
-  if ('environmentId' in at) take(nodes, at, node)
+  if (at.environmentId !== undefined) take(nodes, at, node)
   const known = node.environments.get(admission.idempotencyKey)
   node.environments.set(admission.idempotencyKey, {
     ...known,
