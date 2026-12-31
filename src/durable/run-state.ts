@@ -1,6 +1,8 @@
 import type { RuntimeFailureCause } from '../runtime/failure-cause'
+import { type AskedGate, openGates } from '../runtime/supervise/graph-decisions'
 import { type RunCancelRequest, readRunCancelRequest } from '../runtime/supervise/run-cancellation'
 import { readRunParking } from '../runtime/supervise/run-parking'
+import { runOfTree } from '../runtime/supervise/tree-key'
 import type { SupervisedResult } from '../runtime/supervise/types'
 import { runDirectoryHolderIsLive } from './run-lock'
 import { readFailureRecord, readSettleRecord } from './settle-record'
@@ -8,12 +10,18 @@ import { readSpawnJournal } from './spawn-journal/read'
 
 /** Runtime evidence only. Product-specific launch, checks and trace completeness belong to callers. */
 export interface RunState {
+  /** The run that `phase` and `holderLive` describe: the directory's latest. */
+  readonly runId?: string
   /** Absent when a recorded holder cannot be verified on this host. */
   readonly phase?: 'running' | 'parked' | 'cancelling' | 'settled' | 'down'
   /** A persisted typed root failure; legacy failure messages do not establish a code. */
   readonly failureCode?: RuntimeFailureCause['code']
   readonly settle?: SupervisedResult<unknown>
   readonly cancelRequest?: RunCancelRequest
+  /** Every gate visit asked in this directory that is still open, each with the run that asked it:
+   *  what needs a person. One with another `runId` than this state's belongs to another run: its
+   *  answer is accepted, and followed only by a process that holds or resumes that run. */
+  readonly awaitingGates?: readonly AskedGate[]
   /** Absent when holder liveness is unknown. This is advisory, never ownership authorization. */
   readonly holderLive?: boolean
   /** Latest explicit Runtime timestamp observed, as ISO UTC; never a filesystem mtime. */
@@ -78,12 +86,23 @@ export async function readRunState(runDir: string): Promise<RunState | undefined
     observe(node.spawnedAt)
     observe(node.settledAt)
   }
+  const awaitingGates = openGates(runDir)
+  // A nested graph may have written the journal's last row, under a tree of its own.
+  const lastTree = journal.records.at(-1)?.root
+  const runId =
+    settle?.tree.root ??
+    holder.holder?.runId ??
+    parking?.runId ??
+    failure?.runId ??
+    (lastTree === undefined ? undefined : runOfTree(lastTree))
   const lastActivityAt = latest === undefined ? undefined : new Date(latest).toISOString()
   return {
+    ...(runId === undefined ? {} : { runId }),
     ...(phase === undefined ? {} : { phase }),
     ...(failureCode === undefined ? {} : { failureCode }),
     ...(settle === undefined ? {} : { settle }),
     ...(cancelRequest === undefined ? {} : { cancelRequest }),
+    ...(awaitingGates.length === 0 ? {} : { awaitingGates }),
     ...(holderLive === undefined ? {} : { holderLive }),
     ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
   }

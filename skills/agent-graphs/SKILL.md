@@ -19,7 +19,7 @@ Use `runGraph` when roles are known before execution and their relationships mus
 When the order, branches, repair loops and stop rules are known too, author a flow graph: `entry` plus `routes` edges, with no root and no brain.
 Parallel stages are a fork (`to` lists several nodes, spawned at once) and waiting for all of them is a join (`from` lists several nodes); converging plain routes into one running node throw `GraphRouteError` with reason `target-live`.
 A loop per item is a flow graph inside a maps item, and a flow graph can run as a `run_graph` subtask.
-A caller-decided branch can use a gate (`gates: [{ id, question, choices }]` with one routes edge per choice matching `/choice`), answered by `decideGate` while the run is held; factory human review ends the run instead, as below.
+A caller-decided branch can use a gate (`gates: [{ id, question, choices }]` with one routes edge per choice matching `/choice`), answered from any process with `answerGate(runDir, …)` or by `decideGate` while the run is held; give it a `default` when the run must not wait for the person, and list the gate as `evidence` where a later node should read their note; factory human review ends the run instead, as below.
 Keep a root (delegation edges) only when a model must decide what runs next; a root brain that only orders fixed stages is the anti-pattern a flow graph replaces.
 Use dynamic supervision when the agent must discover or create roles while working, and a maintained composition when it already provides the required behavior.
 A graph earns its place by beating the best single agent on the target; a request for review alone does not need one.

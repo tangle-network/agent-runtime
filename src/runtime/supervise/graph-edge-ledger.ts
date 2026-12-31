@@ -45,10 +45,10 @@ export class GraphEdgeLedger {
 
   // A FINAL row (its recipient already live, or a refusal) is journaled and charged on record; a
   // provisional spawn row is both only once the `agent.spawn` hook binds it to a worker.
-  record(entry: Omit<EdgeTraversal, 'traversal'>, final: boolean): EdgeTraversal {
+  record(entry: Omit<EdgeTraversal, 'traversal'>, final: boolean, visit?: number): EdgeTraversal {
     const count = (this.traversalCounts.get(entry.edge) ?? 0) + 1
     this.traversalCounts.set(entry.edge, count)
-    const row: EdgeTraversal = { ...entry, traversal: count }
+    const row: EdgeTraversal = { ...entry, traversal: visit ?? count }
     this.rows.push(row)
     if (final) {
       this.charge(row.edge)
@@ -140,6 +140,8 @@ export class GraphEdgeLedger {
       ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
       ...(entry.map !== undefined ? { map: entry.map } : {}),
       ...(entry.gate !== undefined ? { gate: entry.gate } : {}),
+      ...(entry.question !== undefined ? { question: entry.question } : {}),
+      ...(entry.followed !== undefined ? { followed: entry.followed } : {}),
       ...(entry.draw !== undefined ? { draw: entry.draw } : {}),
       seq: this.ledgerSeq++,
       at: new Date(this.now()).toISOString(),

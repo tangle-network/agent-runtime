@@ -73,6 +73,9 @@ export interface RouteGate {
   readonly id: string
   readonly question: string
   readonly choices: ReadonlyArray<string>
+  /** The choice the run takes when nobody has answered `afterMs` after the gate was first reached.
+   *  Omit = the gate waits until the run's own deadline. */
+  readonly default?: { readonly choice: string; readonly afterMs: number }
 }
 
 /** What a gate asks its caller. `visit` is the 1-based count of times this run reached the gate;
@@ -83,25 +86,49 @@ export interface GateRequest {
   readonly question: string
   readonly choices: ReadonlyArray<string>
   readonly evidence: Readonly<Record<string, unknown>>
+  /** Identity of this question: what led to it and everything above. An answer is followed only by
+   *  the question it was given to. */
+  readonly digest?: string
+  /** The choice an unanswered gate takes, and the ISO instant it takes it. */
+  readonly default?: { readonly choice: string; readonly at: string }
 }
 
-/** The caller's answer to one gate visit: route on a choice, or end the run. `by` names who
- *  decided and rides the decision's ledger row. */
+/** Which question of a gate a ledger row is about. */
+export interface RouteGateQuestion {
+  readonly visit: number
+  /** {@link GateRequest.digest}. Absent for a decision that Runtime 17 journaled. */
+  readonly digest?: string
+}
+
+/** The answer to one gate visit: route on a choice, or end the run. `by` names who decided and
+ *  rides the decision's ledger row. `note` is that person's feedback: it is journaled with the
+ *  decision, and a choice hands it to the next node as `/note`. */
 export type GateDecision =
-  | { readonly kind: 'choose'; readonly choice: string; readonly by: string }
-  | { readonly kind: 'stop'; readonly reason: string; readonly by: string }
+  | {
+      readonly kind: 'choose'
+      readonly choice: string
+      readonly by: string
+      readonly note?: string
+      /** Nobody answered in time: Runtime took the gate's default. */
+      readonly defaulted?: true
+    }
+  | { readonly kind: 'stop'; readonly reason: string; readonly by: string; readonly note?: string }
 
 /** The coordination layer's gate decider: the caller's decision, marked `replayed` when it came
- *  from the run journal instead of the caller, so its ledger row is not journaled twice. */
+ *  from the run journal instead of the caller, so its ledger row is not journaled twice. It settles
+ *  once `signal` aborts: with undefined, or with an answer that was recorded just in time. */
 export type DecideGate = (
   request: GateRequest,
-) => Promise<GateDecision & { readonly replayed?: boolean }>
+  /** Aborted once the flow no longer waits for this answer. */
+  signal?: AbortSignal,
+) => Promise<(GateDecision & { readonly replayed?: boolean }) | undefined>
 
 /** A decision's facts on its ledger row and journal twin. */
-export type GateDecisionRecord = { readonly by: string } & (
-  | { readonly choice: string }
-  | { readonly stop: string }
-)
+export type GateDecisionRecord = {
+  readonly by: string
+  readonly note?: string
+  readonly defaulted?: true
+} & ({ readonly choice: string } | { readonly stop: string })
 
 /** A draw's facts on its ledger row and journal twin: everything `routeDrawIndex` needs beside the
  *  edge id, so one row verifies its own draw. */
@@ -222,6 +249,10 @@ export type RouteFlowEvent =
       readonly sourceWorkers?: readonly string[]
       /** A gate decision: who decided and what. `replayed` decisions are already journaled. */
       readonly gate?: GateDecisionRecord & { readonly replayed?: boolean }
+      /** On a row into a gate, what it asks; on a decision's row, what was decided. */
+      readonly question?: RouteGateQuestion
+      /** Beside `gate`: the decision's number, and the worker whose result was routed last before. */
+      readonly followed?: { readonly nth: number; readonly after: string }
       /** The seeded choice this traversal made: the edge's seed, the index drawn and the list's
        *  length. */
       readonly draw?: RouteDrawRecord

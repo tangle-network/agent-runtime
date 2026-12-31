@@ -760,7 +760,19 @@ export type SpawnEvent =
       map?: { phase: 'expand' | 'item' | 'join'; index?: number }
       /** A flow gate's decision row (`from` is the gate, `traversal` its visit): who decided and
        *  the choice or stop reason. A resumed run replays it instead of asking again. */
-      gate?: { by: string } & ({ choice: string } | { stop: string })
+      gate?: { by: string; note?: string; defaulted?: true } & (
+        | { choice: string }
+        | { stop: string }
+      )
+      /** On a row into a gate, the visit it asks for and the digest of the question; on a decision's
+       *  row, the same of what was decided. A row out of a gate without `gate` names a question that
+       *  a resume did not come back to. Absent on Runtime 17's rows. */
+      question?: { visit: number; digest?: string }
+      /** Beside `gate`: where the flow followed this decision, which a replay repeats. It was the
+       *  run's `nth`, and `after` is the worker whose result was routed last before it. The rows of
+       *  two decisions may be written in the other order. Absent on Runtime 17's rows, which followed
+       *  a decision before any other result. */
+      followed?: { nth: number; after: NodeId }
       /** A routes edge's seeded draw: the edge's seed, which firing of the edge drew, the index
        *  drawn and the list's length. A replayed run derives the same index from the same values. */
       draw?: { seed: number; firing: number; index: number; count: number }

@@ -655,6 +655,15 @@ export {
   runGraph,
   type TraversalContinuity,
 } from './supervise/graph'
+export {
+  type AskedGate,
+  answerGate,
+  type GateAnswer,
+  type GateOutcome,
+  type GateVisit,
+  loopLessons,
+  readGateDecisions,
+} from './supervise/graph-decisions'
 export type { GraphDeriveNodes, GraphNodeDerive } from './supervise/graph-derive'
 export * from './supervise/graph-file'
 export { projectAuthoredGraphTopology } from './supervise/graph-file-macros'

@@ -18,6 +18,7 @@ This neither repairs stored bytes nor relaxes execution replay and append valida
 lock and journal readers. Settlement outranks cancellation, then parking, then verified
 holder liveness. An unheld run with evidence is down; an unverified older or remote
 holder leaves `phase` and `holderLive` absent. No Runtime evidence returns `undefined`.
+`runId` names the run they describe.
 `failureCode` requires a persisted typed root diagnosis; messages supply no code.
 `lastActivityAt` uses explicit observed timestamps, never mtimes. These advisory reads
 are not ownership claims or transactional snapshots. Launch, check and trace states
@@ -330,18 +331,28 @@ Every spawn the walker or a map starts is keyed:
 Map keys apply to every graph with a `maps` edge, root-driven graphs included. A root-driven graph replays no prior settle, so a new expansion there numbers past every prior settle of its source and every journaled expansion of its edges.
 
 Each keyed spawn resolves in one of four ways:
-- **Committed.** The key's done settlement is on disk. Nothing runs. Admission returns `resumed: 'completed'`, and the walker runs the journaled result through the live settle path at once: route matching, the map member, map expansion and gates. No settlement drain ever carries a resumed settlement, so the walker never waits for one. Each worker passes the settle hooks once.
+- **Committed.** The key's done settlement is on disk. Nothing runs. Admission returns `resumed: 'completed'`, and the walker runs the journaled result through the live settle path at its place in the replay: route matching, the map member, map expansion and gates. No settlement drain ever carries a resumed settlement, so the walker never waits for one. Each worker passes the settle hooks once.
 - **Retried.** The prior attempt is proven dead (an `inline` runtime, or a terminal down receipt). The step runs again under its own key.
 - **In doubt.** The prior attempt started with no terminal receipt. The step is re-admitted once under `<key>#2`, the replacement key the `spawn_worker` contract names. If `<key>#2` is in doubt too, the flow ends with `GraphResult.stopped.reason` `in-doubt:<node>`.
 - **New.** Nothing is journaled for the key, and the step runs.
 
 A key is admitted again only for the same profile and task. A join target's task is `{ from: { nodes }, evidence }`, with the members in declared order and each one's latest result in `evidence`, so the member a replay settles last does not change it. A route spawn's `successorOf` names the node's latest settled worker, a replayed one included, and is not part of that identity.
 
-A gate decision journaled before the kill is replayed without calling `decideGate`. A gate that was reached but not decided is asked again under the same visit number.
+A replay repeats the order in which the results were first acted on, whatever I/O each one needs and wherever its node stands in the graph. Settlements were acted on one at a time in cursor order (`seq`). A gate decision's row holds its place in `followed`: its number among the run's decisions, and in `after` the worker whose result was routed last before it. The replay follows the decision there, even when the rows of two decisions were written in the other order; an answer the journal does not hold is followed after everything it does. So a condition, a counter and a task's `evidence` read what they read the first time, and each key gets the same task. What one result makes the flow do is chosen at one instant, before any write, so a slow write cannot change it either.
+
+A decision's row is written once the caller's `onCoordinationEvent` returns. While that hook hangs, this decision starts nothing, and neither does a later decision of the same gate or a step that reads it. The rest goes on until the run's deadline, with one exception: a worker's result whose next step reads the decision waits for it, and the results of other workers wait behind that one, because they are routed one at a time. A hook that throws once ends the flow with `GraphResult.stopped.reason` `route-step-failed`, as for any other routed result. A hook that keeps throwing also refuses the record of that ending: the run then fails with the hook's own error and has no `stopped`. In each case the row is missing, and a resume follows the answer recorded in the run directory after everything the journal holds.
+
+A gate decision journaled before the kill is replayed without calling `decideGate`. So is an answer recorded in the run directory (`answerGate`) before or after the kill. A gate that was reached and has neither is asked again under the same visit number, and its default stays due when it first was. A gate still open when its run ends is closed, and resuming that run opens it again.
+
+An answer belongs to the question it was given to. The row into a gate names the visit and the question's digest: the edge and result that led to it, the question, the choices and the evidence. A resume gives a question its old visit number only when the digest is the same. Any other question gets a number that the run never journaled, so visit numbers may skip, and it is asked. A question that a resume does not come back to, because the graph or an input changed, is set aside: its request and answer stay in the run directory with `unusedSince`, the journal and the result ledger get a row with the reason `gate-question-not-reached`, and a later `answerGate` for it returns `accepted: false`.
+
+Do not edit a gate whose answer the run has already followed. The resume asks the person again, and the steps that followed the first answer have run: `hold` then stops a run that has already shipped, and `ship` with another note is refused with `key-conflict`. Changing only the gate's `default` is safe: the question stays the same, and an open one shows the new default, due from when it was first asked.
 
 Limits:
 - Replayed traversal rows are journaled again by the resumed process. Gate decision rows are the exception: a replayed decision rides the result ledger only.
 - A join target journaled before its task named the members (`{ from: { node, result } }`, Runtime 0.338.0 and earlier) conflicts on resume whenever a different member completes the join; the target is refused `key-conflict`.
+- Runtime 17 replayed committed results in graph order and wrote no `followed`. Its journals resume: a decision without it is followed at the gate, as Runtime 17 did, and where Runtime 17 had already resumed a run, the edge rows of that walk give the order. A resume that Runtime 17 ended with `key-conflict` is left out of account, so that run resumes too (a pursuit that settled that way needs `reopen`). Two cases may not: a refused resume that had itself started another step from the wrong evidence before it stopped, and a nested flow (a map item or a `run_graph` subtask) that Runtime 17 had resumed in graph order, because its own tree does not record that order. Such a step is refused `key-conflict`, with a message that says what to do, and nothing runs twice.
+- Do not resume a run with Runtime 17 once this version has journaled it. Runtime 17 drops a gate's `note` from the next step's task and ignores `followed`, so a run with a noted answer or a decision beside other results can end `key-conflict`.
 - A replayed committed step is never a resume target. A `continuity: 'resume'` edge whose prior node settled in a dead process starts its target fresh.
 - A journal written before map spawns were keyed holds unkeyed map rows. They match no key, so a flow resumed from such a journal runs those map items again.
 
@@ -385,6 +396,7 @@ A flow graph leaf node opts in with `derive` (see [stored graphs](stored-graphs.
 |---|---|---|
 | Coordinator killed before or after dispatch, mid-turn, before or after commit, before or after an effect | Runtime `tests/durability/sql-run-context.test.ts` and the `runDir` graph kill matrix | Real OS processes; synthetic retained provider |
 | Flow graph killed mid-step, at a settle boundary, between a map's source settle and its join, or before or after a gate decision is journaled | Runtime `tests/durability/graph-kill-resume.test.ts`, flow matrix | Real OS processes; inline leaves |
+| Flow graph killed after a sibling branch settled beside a gate or a fork, whose result a later step reads as evidence | Runtime `tests/durability/graph-replay-order.test.ts` | Real OS processes; inline leaves |
 | Two contenders, a stale owner (SIGSTOP, then SIGCONT), lease expiry and takeover | Runtime fenced SQL suite | Real OS processes, SQLite |
 | Two processes deriving one key; a holder paused (SIGSTOP) past its lease, then resumed | Runtime `tests/durability/derive-contention.test.ts` | Real OS processes, SQLite and Postgres |
 | A manager turn left pending by a capacity refusal, a lost reply, a crash at any retained boundary, or an execution the provider can no longer resolve | Runtime `tests/durability/retained-owner-pending-invariants.test.ts` (seeded sequences) and `tests/kernel/supervise-retained-owner-pending.test.ts` | Production provider executor, owner journal and driver retry; durable synthetic provider |

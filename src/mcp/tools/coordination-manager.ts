@@ -35,6 +35,7 @@ import { createMapRouting } from './coordination-map-routing'
 import { createOperatorOperations } from './coordination-operations'
 import { createQuestionLedger } from './coordination-question-ledger'
 import { createQuestionTools } from './coordination-question-tools'
+import { createJournalReplay, type JournalReplay } from './coordination-replay'
 import { createResultTools } from './coordination-result-tools'
 import { createRouteRouting } from './coordination-route-routing'
 import { createSettlementDrain } from './coordination-settlement-drain'
@@ -137,10 +138,12 @@ export function createCoordinationToolsForManager(
   })
   const ackEnv: AcknowledgementEnv = { opts, bus, state, leadReceipts }
 
+  const replay = createJournalReplay(opts.scope.resume?.order, () => routes.isEnded())
   const { maps, routes } = createFlowRouting({
     opts,
     bus,
     spawnAdmission,
+    replay,
     settleCommitted: (id) => settlements.settleCommitted(id),
     stop: (why) => {
       state.stopped = true
@@ -156,6 +159,7 @@ export function createCoordinationToolsForManager(
     analysis,
     maps,
     routes,
+    replay,
     workerRouteNames,
     projectSettled,
   })
@@ -180,6 +184,7 @@ export function createCoordinationToolsForManager(
     ledger,
     workers,
     settlements,
+    routes,
     ready,
     nodeForWorker,
     leadPublishing: () => intake.leadPublishing(),
@@ -192,6 +197,7 @@ export function createCoordinationToolsForManager(
     intake.retryToolOutcomes,
     () =>
       !settlements.isBusy() &&
+      !routes.isDeciding() &&
       intake.openReceiptCount() === 0 &&
       bus.pending(['tool-outcome']) === 0 &&
       intake.leadPublishing() === 0,
@@ -529,13 +535,15 @@ function createFlowRouting({
   opts,
   bus,
   spawnAdmission,
+  replay,
   settleCommitted,
   stop,
 }: {
   readonly opts: CoordinationToolsOptions
   readonly bus: EventBus<CoordinationEvent>
   readonly spawnAdmission: ReturnType<typeof createSpawnAdmission>
-  readonly settleCommitted: (id: string) => Promise<void>
+  readonly replay: JournalReplay
+  readonly settleCommitted: (id: string) => void
   readonly stop: (reason: string) => void
 }) {
   const { profileNameByWorker, resolveContinuity, admitSpawn } = spawnAdmission
@@ -543,9 +551,9 @@ function createFlowRouting({
   // so they are never resume targets, but their replayed settles route and expand as live ones do.
   const committedNodes = new Map<string, string>()
   const nodeOf = (id: string) => profileNameByWorker.get(id) ?? committedNodes.get(id)
-  const settleNode = (id: string, node: string): Promise<void> => {
+  const settleNode = (id: string, node: string): void => {
     committedNodes.set(id, node)
-    return settleCommitted(id)
+    settleCommitted(id)
   }
   const maps = createMapRouting({
     opts,
@@ -562,6 +570,7 @@ function createFlowRouting({
     resolveContinuity,
     nodeOf,
     settleCommitted: settleNode,
+    replay,
     stop,
   })
   return { maps, routes }

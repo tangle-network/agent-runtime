@@ -8,6 +8,7 @@ import { driverRetryHistory } from './driver-retry-history'
 import { errorText } from './error-message'
 import { type WorkerReach, workerReachListeners } from './machine-wait'
 import { isTerminalNodeStatus } from './node-status'
+import { recordedOrder } from './recorded-order'
 import { owners } from './retained-owner-state'
 import { registerScopeRetainedOwner } from './retained-scope-owner'
 import { bindRunMoney } from './run-money'
@@ -103,6 +104,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     ? {
         settled: args.resumeFrom.settled as ReadonlyArray<Settled<Out>>,
         view: args.resumeFrom.view,
+        order: recordedOrder(args.resumeFrom.events ?? []),
         keys: args.resumeFrom.keys as ReadonlyMap<string, ResumedKeyState<Out>>,
         priorSpend: args.resumeFrom.priorSpend,
         reentered: reenteredWorkers(args.resumeFrom, args.parentId),

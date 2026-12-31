@@ -546,7 +546,9 @@ function ledgerRouteStep(
     registry,
     validated.flow?.analyses.has(step.edge) ? 'analyzes' : 'routes',
   )
-  ledger.record(entry, step.gate?.replayed !== true)
+  // Two visits may be open at once and decided in either order, so a gate's row says which it is.
+  const visit = step.edge === `gate:${step.from}` ? step.question?.visit : undefined
+  ledger.record(entry, step.gate?.replayed !== true, visit)
 }
 
 function ledgerMapStep(
