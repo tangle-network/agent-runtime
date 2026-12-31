@@ -9,19 +9,15 @@
  * runs. Where a computer cannot sleep, the worker waits only as long as its manager would, and for
  * an hour at most.
  *
- * A stop or a start without a clear answer leaves the computer `unsure`: it may run and be billed.
- * A refusal for money or for room is clear: it was not started.
- * It then keeps its place and its slot, the stop is asked for again, and no turn is sent before a
- * wake is confirmed. The journal says `unsure` before a stop or a start is asked for, and `stopped`
- * once it is confirmed, so a restart lends no place of a computer that may still run.
+ * While the computer is `unsure` (`KeptComputer`), the stop is asked for again, and no turn is sent
+ * before a wake is confirmed. The journal says `unsure` before a stop or a start is asked for, and
+ * `stopped` once it is confirmed, so a restart lends no place of a computer that may still run.
  */
 
-import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
 import { environmentMissing } from '../retained-interactive-lifecycle'
 import { runtimeLimitMs } from '../runtime-limits'
-import { runAbortable } from '../supervise/abortable'
 import { endsWithItsRun } from '../supervise/deadline'
-import { environmentPlaceOf, type EnvironmentRef } from '../supervise/environment-places'
+import { environmentPlaceOf } from '../supervise/environment-places'
 import { errMessage, errorText } from '../supervise/error-message'
 import type {
   RetainedExecutorContext,
@@ -33,18 +29,15 @@ import {
   DEFAULT_INITIAL_BACKOFF_MS,
   LONG_PAUSE_FIRST_MS,
   LONG_PAUSE_MAX_MS,
-  refusedForRoom,
-  unaffordableSignal,
   unavailablePauseMs,
 } from '../supervise/upstream-unavailable'
 import { type WorkerSlotYield, workerSlotSeamKey } from '../supervise/worker-slots'
 import { sleep } from '../util'
+import { type ComputerHolder, KeptComputer, SWITCH_MS } from './kept-computer'
 import type { ProviderExecutorScope } from './provider-executor-state'
 
 /** Refusals that a late refund can explain. The computer stays awake for them. */
 const SHORT_PAUSES = 2
-/** How long the provider may take to stop a computer or to start it. */
-const SWITCH_MS = 5 * 60_000
 
 /** The longest wait with a computer that cannot sleep: it runs, and each hour costs money. The
  *  run's `money-wait-seconds` applies too. */
@@ -54,18 +47,6 @@ const CANNOT_SLEEP =
   'Its provider cannot let its computer sleep, so waiting costs money: the worker waits an hour ' +
   'at most, and less once no other agent of the run can give money back. Its computer and its ' +
   'files are then deleted'
-
-/** The optional pair of an environment whose computer can stop and start again with its files. */
-export type SleepingEnvironment = AgentEnvironment & {
-  sleep?(options?: { readonly signal?: AbortSignal }): Promise<void>
-  wake?(options?: { readonly signal?: AbortSignal }): Promise<void>
-}
-
-interface Computer {
-  readonly at: EnvironmentRef
-  sleep(signal: AbortSignal): Promise<void>
-  wake(signal: AbortSignal): Promise<void>
-}
 
 /** What kept the turn from running, as its pause row names it. */
 export interface RefusedTurn {
@@ -90,8 +71,11 @@ export class MoneyWait {
     retention: RetainedExecutorContext,
     money: MoneyRefusal,
   ): Promise<boolean> {
-    const computer = this.computer(this.scope.state.environment)
-    return (await this.wait(turn, retention, money, computer)) === undefined
+    const { state, provider } = this.scope
+    // A worker whose machine was lost goes on in another environment.
+    if (state.kept === undefined || state.kept.at.environmentId !== state.environment?.id)
+      state.kept = KeptComputer.of(provider.name, state.environment)
+    return (await this.wait(turn, retention, money, state.kept)) === undefined
   }
 
   /** Go on with a wait that a restart cut while the computer slept, or may have slept. */
@@ -101,25 +85,9 @@ export class MoneyWait {
   ): Promise<void> {
     const { refusedForMoney } = retention
     if (keptEnvironment === undefined || refusedForMoney === undefined) return
-    const { provider: name, environmentId } = keptEnvironment
-    const { state, provider } = this.scope
-    let found: SleepingEnvironment | undefined
-    // A provider can start a stopped computer to answer a lookup, so only a wake or a stop asks for
-    // one.
-    const lookup = async (signal: AbortSignal): Promise<SleepingEnvironment | undefined> => {
-      found = (await provider.get?.(environmentId, { signal })) ?? undefined
-      state.environment = found ?? state.environment
-      return found
-    }
-    const computer: Computer = {
-      at: { provider: name, environmentId },
-      sleep: async (signal) => {
-        const environment = found ?? (await lookup(signal))
-        if (environment?.sleep === undefined) throw new Error('its provider cannot stop it')
-        await environment.sleep({ signal })
-      },
-      wake: async (signal) => (await lookup(signal))?.wake?.({ signal }),
-    }
+    const { state } = this.scope
+    const computer = state.kept
+    if (computer === undefined) return
     const moneySince = iso(Date.parse(since))
     const cut: RefusedTurn = {
       attempt: 0,
@@ -137,7 +105,7 @@ export class MoneyWait {
       // A recovered worker starts with a slot, past the bound if need be. It keeps slot and place
       // while its computer may run: the last process can have died before the stop was confirmed,
       // or between a start and its turn.
-      if (state.computer === 'stopped') this.lendPlace(computer)
+      if (computer.state === 'stopped') computer.lend(this.holder)
       else await this.sleep(computer, report)
       const left = waitEnd(Date.parse(since), computer) - (retention.now ?? Date.now)()
       await this.wake(computer, Math.max(SWITCH_MS, left), report)
@@ -167,7 +135,7 @@ export class MoneyWait {
     retention: RetainedExecutorContext,
     row: Omit<RetainedExecutorPause, 'note' | 'keptEnvironment'>,
     note: string,
-    computer: Computer | undefined,
+    computer: KeptComputer | undefined,
   ): Promise<void> {
     const { state } = this.scope
     state.waitingNote = note
@@ -181,7 +149,7 @@ export class MoneyWait {
     turn: RefusedTurn,
     retention: RetainedExecutorContext,
     money: MoneyRefusal,
-    computer: Computer | undefined,
+    computer: KeptComputer | undefined,
   ): Promise<string | undefined> {
     const { state, provider } = this.scope
     const now = retention.now ?? Date.now
@@ -266,7 +234,7 @@ export class MoneyWait {
     last: RefusedTurn,
     retention: RetainedExecutorContext,
     moneySince: string,
-    computer: Computer | undefined,
+    computer: KeptComputer | undefined,
   ): Promise<string> {
     const { state, ctx } = this.scope
     const line = `The payer has had no money for this worker since ${moneySince}`
@@ -331,80 +299,30 @@ export class MoneyWait {
     this.signal.throwIfAborted()
   }
 
-  private get slot(): WorkerSlotYield | undefined {
-    return this.scope.ctx.seams?.[workerSlotSeamKey] as WorkerSlotYield | undefined
+  private get holder(): ComputerHolder {
+    const { ctx } = this.scope
+    return {
+      place: environmentPlaceOf(ctx),
+      slot: ctx.seams?.[workerSlotSeamKey] as WorkerSlotYield | undefined,
+    }
   }
 
   /** Ask for the stop until it is confirmed once. False when it is not. Its place is free only once
    *  the journal says that it stopped. */
-  private async sleep(computer: Computer, report?: Report): Promise<boolean> {
-    const { state } = this.scope
-    if (state.computer === 'stopped') return true
-    state.computer = 'unsure'
-    try {
-      await this.within(SWITCH_MS, (signal) => computer.sleep(signal))
-    } catch (error) {
-      this.throwIfAborted()
-      // Its provider would have to start it to answer, and refused: it is stopped.
-      if (!refusedToStart(error)) return false
-    }
-    state.computer = 'stopped'
-    state.harnessStopped = true
-    await report?.(ASLEEP, 0)
-    this.lendPlace(computer)
-    return true
+  private async sleep(computer: KeptComputer, report?: Report): Promise<boolean> {
+    if (computer.state === 'stopped') return true
+    return await this.keptOnStop(() =>
+      computer.sleep(this.holder, this.signal, async () => {
+        this.scope.state.harnessStopped = true
+        await report?.(ASLEEP, 0)
+      }),
+    )
   }
 
-  /** Queue for a worker slot and then for a place, as every start does, and wake the computer. */
-  private async wake(computer: Computer, withinMs: number, report: Report): Promise<void> {
-    const { state, ctx } = this.scope
-    try {
-      await this.within(withinMs, async (signal) => {
-        await this.slot?.resume()
-        await environmentPlaceOf(ctx)?.wake(computer.at, signal)
-      })
-    } catch (error) {
-      // Its provider was not asked, so it still sleeps and gives back what it got or queues for.
-      if (state.computer === 'stopped' && !this.signal.aborted) this.lendPlace(computer)
-      throw error
-    }
-    const slept = state.computer === 'stopped'
-    if (slept) {
-      state.computer = 'unsure'
-      await report('Its computer starts for the next try', 0)
-    }
-    try {
-      await this.within(SWITCH_MS, (signal) => computer.wake(signal))
-    } catch (error) {
-      if (slept && refusedToStart(error) && !this.signal.aborted) {
-        state.computer = 'stopped'
-        this.lendPlace(computer)
-      }
-      throw error
-    }
-    state.computer = 'awake'
-  }
-
-  private lendPlace(computer: Computer): void {
-    environmentPlaceOf(this.scope.ctx)?.sleep(computer.at)
-    this.slot?.pause()
-  }
-
-  private async within(ms: number, act: (signal: AbortSignal) => Promise<void>): Promise<void> {
-    const timeout = AbortSignal.timeout(Math.min(ms, 2 ** 31 - 1))
-    const signal = AbortSignal.any([this.signal, timeout])
-    await runAbortable(() => act(signal), signal, 'the computer did not answer in time')
-  }
-
-  /** The computer behind an environment that offers the whole pair. */
-  private computer(environment: SleepingEnvironment | undefined): Computer | undefined {
-    if (environment?.sleep === undefined || environment.wake === undefined) return undefined
-    const pair = { sleep: environment.sleep, wake: environment.wake }
-    return {
-      at: { provider: this.scope.provider.name, environmentId: environment.id },
-      sleep: (signal) => pair.sleep.call(environment, { signal }),
-      wake: (signal) => pair.wake.call(environment, { signal }),
-    }
+  private async wake(computer: KeptComputer, withinMs: number, report: Report): Promise<void> {
+    await computer.wake(this.holder, this.signal, withinMs, () =>
+      report('Its computer starts for the next try', 0),
+    )
   }
 }
 
@@ -416,12 +334,8 @@ const ASLEEP = 'Its computer sleeps with its files'
 const waitLine = (moneySince: string, what: string): string =>
   `Waiting for the payer's money since ${moneySince}. ${what}`
 
-/** Refused for money or for room, a computer was not started. One that runs needs neither. */
-const refusedToStart = (error: unknown): boolean =>
-  unaffordableSignal(error) !== undefined || refusedForRoom(error)
-
 /** When a wait that began at `since` ends without money. */
-const waitEnd = (since: number, computer: Computer | undefined): number =>
+const waitEnd = (since: number, computer: KeptComputer | undefined): number =>
   since +
   Math.min(
     runtimeLimitMs('money-wait-seconds'),

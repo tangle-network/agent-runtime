@@ -46,6 +46,7 @@ import {
 import { createSandboxUsageLedger } from '../sandbox-events'
 import { concreteProfileModel } from '../supervise/model-policy'
 import type { SandboxClient } from '../types'
+import type { SleepingEnvironment } from './kept-computer'
 import {
   createProviderFailureLedger,
   isTerminalEnvironmentEvent,
@@ -54,7 +55,6 @@ import {
   sandboxFramesFromEnvironmentEvent,
   textFromEnvironmentEvent,
 } from './provider-event-projection'
-import type { SleepingEnvironment } from './provider-money-wait'
 import {
   assertRuntimeMcpAttachments,
   hasRuntimeMcpAttachments,

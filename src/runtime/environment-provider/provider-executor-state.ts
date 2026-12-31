@@ -16,6 +16,7 @@ import type {
   ExecutorNodeContext,
   ExecutorResult,
 } from '../supervise/types'
+import type { KeptComputer } from './kept-computer'
 import type { ProviderExecutorOptions } from './provider-executor-admission'
 import type { ProviderFileOutput } from './provider-file-output'
 import type { providerMaterialization } from './provider-materialization'
@@ -46,9 +47,12 @@ export class ProviderExecutorState {
   }
   /** What the execution waits for between two turns; its lead reads it as `WorkerProgress.note`. */
   waitingNote: string | undefined
-  /** Its computer, as its wait for money left it. `unsure`: a stop or a start was asked for and
-   *  not confirmed. Unless `awake`, only the wait asks anything of it: a request could start it. */
-  computer: 'awake' | 'unsure' | 'stopped' = 'awake'
+  /** Its computer, once it was asked to stop or to start. */
+  kept: KeptComputer | undefined
+  /** Unless `awake`, only a wake or a stop asks anything of it: any request could start it. */
+  get computer(): KeptComputer['state'] {
+    return this.kept?.state ?? 'awake'
+  }
   /** It ended without money after its longest wait, and its files are only in its environment. */
   keptForItsFiles = false
   pending = false

@@ -40,6 +40,7 @@ import type {
   HeldForContinuation,
   Runtime,
 } from '../supervise/types'
+import { KeptComputer } from './kept-computer'
 import {
   admittedEnvironmentId,
   destroyExecutorEnvironment,
@@ -162,7 +163,15 @@ export function createProviderExecutor(
   state.fileOutputRequired = options.outputFile !== undefined
   state.pending = admittedEnvironmentId(retention) !== undefined
   const kept = retention?.moneyWait?.keptEnvironment
-  if (kept) state.computer = kept.state === 'stopped' ? 'stopped' : 'unsure'
+  if (kept)
+    state.kept = KeptComputer.named(
+      provider,
+      kept,
+      kept.state === 'stopped' ? 'stopped' : 'unsure',
+      (environment) => {
+        state.environment = environment
+      },
+    )
   state.workspaceControlRef = admittedControlRef(retention)
   state.dispatchedRun = state.workspaceControlRef
   state.providerSessionId = state.workspaceControlRef?.sessionId ?? null
