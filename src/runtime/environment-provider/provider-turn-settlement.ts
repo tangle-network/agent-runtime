@@ -138,7 +138,10 @@ export class ProviderTurnSettlement {
     // What the payer cannot afford, by the codes a lead reads.
     const money =
       nativeFailure && unaffordableSignal({ ...nativeFailure, message: nativeFailure.error })
-    if (money !== undefined) usage.refusedForMoney()
+    // A model that sent something was billed before the refusal, also when no receipt came. What a
+    // recovered turn sent to an earlier process is not known here.
+    if (money !== undefined && !this.observer.silence.ran && !args.recovering)
+      usage.refusedForMoney()
     const executionSpent = usage.spend(this.started)
     // Scored HERE, before teardown: a validator that reads a file or runs a command needs the
     // environment alive. Every other supervised hook fires after teardown.

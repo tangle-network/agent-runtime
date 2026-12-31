@@ -115,12 +115,13 @@ export class ProviderUsageAccount {
     this.sawUnknownCostReceipt = true
   }
 
-  /** The payer could not afford the call, so no model ran. With nothing used and nothing left open,
-   *  that is a known zero: a bill counted as missing would close the dollar limit of the run. */
+  /** The payer could not afford the turn's first call, so no model ran. With nothing used and
+   *  nothing left open, that is a known zero: a missing bill would close the run's dollar limit. */
   refusedForMoney(): void {
     if (
       this.madeProgress ||
       this.pendingUnpricedWork ||
+      this.streamedTokens !== undefined ||
       this.sawIncompleteTokenReceipt ||
       this.sawUnknownCostReceipt
     )

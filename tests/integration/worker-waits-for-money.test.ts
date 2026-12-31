@@ -34,6 +34,19 @@ const BILL = {
   usage: { ...USAGE, cost: 0.01 },
 } satisfies AgentEnvironmentEvent
 
+const TOOL_CALL = {
+  type: 'message.part.updated',
+  data: {
+    part: {
+      id: 'part-1',
+      type: 'tool',
+      tool: 'bash',
+      callID: 'call-1',
+      state: { status: 'completed', input: {}, output: 'ok' },
+    },
+  },
+} satisfies AgentEnvironmentEvent
+
 async function service() {
   const directory = await mkdtemp(join(tmpdir(), 'worker-waits-for-money-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
@@ -54,6 +67,8 @@ async function service() {
     beforeTurn: (_name: string): unknown => undefined,
     /** Whether a computer can sleep. */
     pair: true,
+    /** Whether a refused turn calls a tool before its refusal. */
+    worksFirst: false,
     now: Date.now(),
     mostAwake: 0,
     turns: [] as Array<{ name: string; environmentId: string; sessionId: string | undefined }>,
@@ -94,10 +109,13 @@ async function service() {
       const noMoney = refused.has(args[1]?.controlRef?.executionId ?? '')
       return {
         ...session,
-        // Only a turn that ran has a bill. A refused one reports no usage at all.
+        // Only a turn that ran has a bill. A refused one reports no usage at all, and its model
+        // says nothing unless calls before the refused one were paid.
         async *events(...options: Parameters<typeof session.events>) {
-          yield* session.events(...options)
+          for await (const event of session.events(...options))
+            if (!noMoney || event.type === 'status') yield event
           if (!noMoney) yield BILL
+          else if (seen.worksFirst) yield TOOL_CALL
         },
         result: async () => ({
           ...(await session.result()),
@@ -214,20 +232,26 @@ it('sleeps for hours, lets another worker use its place, and goes on where it st
   expect(rows.map((row) => row.cause)).toContainEqual(expect.stringContaining('no room'))
 })
 
-it('keeps the dollar limit of the team open after a wait that ends well', async () => {
+it.each([
+  // No model ran before the refusal, so the missing bill is a known zero.
+  { refusedTurn: 'says nothing', worksFirst: false, limit: 'open' },
+  // Calls before the refused one were paid, and nobody said how much.
+  { refusedTurn: 'calls a tool first', worksFirst: true, limit: 'closed' },
+])('a refused turn that $refusedTurn leaves the dollar limit $limit', async (refusal) => {
   const { seen, worker, run, wakes } = await service()
+  seen.worksFirst = refusal.worksFirst
   seen.money = () => wakes() > 0
-  const stops: unknown[] = []
+  let stop: string | undefined
   const result = await run(
     async (scope) => {
       scope.spawn(worker('poor'), 'task', { budget: { ...budget, maxUsd: 0.4 } })
-      stops.push((await scope.next())?.kind, scope.budget.usdStop)
+      expect((await scope.next())?.kind).toBe('done')
+      stop = scope.budget.usdStop
       return 'finished'
     },
     { budget: { maxIterations: 99, maxTokens: 1_000, maxUsd: 1 } },
   )
-  // The refused turns had no bill, because no model ran: a known zero.
-  expect(stops).toEqual(['done', undefined])
+  expect(stop === undefined ? 'open' : 'closed').toBe(refusal.limit)
   expect(result.spentTotal.usd).toBeCloseTo(0.01, 5)
 })
 
