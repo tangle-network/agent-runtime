@@ -531,8 +531,9 @@ export type SpawnEvent =
       environmentId: string
       destroyed: boolean
       detail?: string
-      /** The model an operator had staged in this environment's session for the next turn, read
-       *  before Runtime gave the environment back. The manager's next input is sealed with it. */
+      /** The model an operator had staged in this environment's session for the next turn. Runtime
+       *  journals it on a `destroyed: false` receipt before it asks for the delete, so that a lost
+       *  answer or process does not lose the choice. The last one seals the manager's next input. */
       modelSelection?: AgentRunModelChangeCapability['selection']
       /** Present when the environment was held after a budget stop: why the hold ended. */
       heldRelease?: HeldRelease

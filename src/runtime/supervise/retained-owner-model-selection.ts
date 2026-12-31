@@ -24,6 +24,8 @@ interface ContinuedTurn {
   /** The choice Runtime already holds: the last one that turn accepted, else the one it ran on. */
   readonly known: AcceptedModelChange | undefined
   readonly signal: AbortSignal
+  /** A missing environment is a failed read while no choice is known, not "nobody chose". */
+  readonly mustExist?: true
 }
 
 /**
@@ -53,7 +55,10 @@ async function carriedModelSelection(
   // The lookup says whether the environment still exists and what it supports. It need not wake a
   // suspended computer: Tangle does so only for native capture or a retained output schema.
   const environment = await provider.get?.(run.environmentId, { signal })
-  if (!environment) return known && { modelSelection: known }
+  if (!environment) {
+    if (turn.mustExist && !known) throw new Error('its session went unread')
+    return known && { modelSelection: known }
+  }
   const retained = environment.capabilities?.retainedControl
   if (
     environment.capabilities !== undefined &&
@@ -183,10 +188,7 @@ export async function nextNativeModelSelection(
   if (placedAnew(owned, tail) || (run && run.provider !== provider.name)) return undefined
   const result = tail.find((row) => row.kind === 'execution-result')
   const accepted = result?.kind === 'execution-result' ? result.modelChanges : state.modelChanges
-  const held = tail.flatMap((row) =>
-    row.kind === 'environment-teardown' && row.modelSelection ? [row.modelSelection] : [],
-  )
-  const known = held.at(-1) ?? accepted?.at(-1) ?? priorInput.modelSelection
+  const known = journaledChoice(tail) ?? accepted?.at(-1) ?? priorInput.modelSelection
   const kept = known && { modelSelection: known }
   if (!run || !provider.get || prior?.environmentId !== run.environmentId) return kept
   const turn = { run, provider, known, signal }
@@ -215,6 +217,15 @@ export async function nextNativeModelSelection(
   }
 }
 
+/** The last choice a give-back read in the session of the turn that `tail` follows. */
+function journaledChoice(tail: readonly SpawnEvent[]): AcceptedModelChange | undefined {
+  return tail
+    .flatMap((row) =>
+      row.kind === 'environment-teardown' && row.modelSelection ? [row.modelSelection] : [],
+    )
+    .at(-1)
+}
+
 function dispatchedRun(event: SpawnEvent | undefined): AgentExactRunControlRef | undefined {
   return event?.kind === 'execution-admitted' && event.admission.phase === 'dispatched'
     ? event.admission.controlRef
@@ -225,8 +236,9 @@ function dispatchedRun(event: SpawnEvent | undefined): AgentExactRunControlRef |
 const STAGED_READ_MS = 10_000
 
 /**
- * The model staged in the session of an environment Runtime is about to delete. The session goes
- * with it, so the teardown record keeps the choice for the turn that starts in the next one.
+ * The model staged in the session of an environment Runtime is about to delete, unless an earlier
+ * try already journaled that choice. A choice sent since then is a new one. `unread` when this try
+ * could not learn what the session held, also because an earlier delete removed it.
  */
 export async function stagedModelSelection(
   provider: AgentEnvironmentProvider,
@@ -234,15 +246,17 @@ export async function stagedModelSelection(
   environmentId: string,
   signal: AbortSignal,
 ): Promise<{ readonly modelSelection?: AcceptedModelChange; readonly unread?: true }> {
-  const run = owned.flatMap((event) => dispatchedRun(event) ?? []).at(-1)
+  const last = owned.map((event) => dispatchedRun(event) !== undefined).lastIndexOf(true)
+  const run = dispatchedRun(owned[last])
   if (
     run?.environmentId !== environmentId ||
     run.provider !== provider.name ||
     unusableEnvironmentIds(owned).has(environmentId)
   )
     return {}
+  const known = journaledChoice(owned.slice(last + 1))
   const bound = AbortSignal.any([signal, AbortSignal.timeout(STAGED_READ_MS)])
-  const turn = { run, provider, known: undefined, signal: bound }
+  const turn: ContinuedTurn = { run, provider, known, signal: bound, mustExist: true }
   try {
     const found = await runAbortable(
       () =>
@@ -255,7 +269,10 @@ export async function stagedModelSelection(
       bound,
       'the look for a staged model timed out',
     )
-    return found ? { modelSelection: found.modelSelection } : {}
+    const modelSelection = found?.modelSelection
+    return modelSelection && modelSelection.request.operationId !== known?.request.operationId
+      ? { modelSelection }
+      : {}
   } catch {
     signal.throwIfAborted()
     return { unread: true }

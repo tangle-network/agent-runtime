@@ -24,7 +24,9 @@ import {
 import { releaseScopeRetainedOwnerForSeatPause } from '../../src/runtime/supervise/retained-owner-seat-switch'
 import {
   bindScopeRetainedOwnerProvider,
+  consumeScopeRetainedOwnerResult,
   prepareScopeRetainedOwnerTask,
+  reconcileScopeRetainedOwnerEnvironment,
   registerScopeRetainedOwner,
   scopeRetainedOwnerContext,
 } from '../../src/runtime/supervise/retained-scope-owner'
@@ -35,11 +37,16 @@ const ROOT = 'root'
 const OWNER = 'owner'
 const REGISTERED = 'fixture/registered-model'
 const CHOSEN = 'fixture/chosen-model'
+const CHOSEN_LATER = 'fixture/model-chosen-later'
 const at = new Date(0).toISOString()
 type Dispatch = Parameters<NonNullable<AgentEnvironment['dispatch']>>[0]
 
 /** The durable test provider, whose session holds the operator's choice for its next turn. */
-function selectingProvider(stateFile: string, dispatched: Dispatch[]): AgentEnvironmentProvider {
+function selectingProvider(
+  stateFile: string,
+  dispatched: Dispatch[],
+  operator: { readonly model: string },
+): AgentEnvironmentProvider {
   const base = durableRetainedProvider(stateFile)
   const wrap = async (environment: AgentEnvironment): Promise<AgentEnvironment> => {
     const declared = await base.capabilities()
@@ -58,9 +65,9 @@ function selectingProvider(stateFile: string, dispatched: Dispatch[]): AgentEnvi
           ...environment.session!(id, options),
           async modelChangeCapability(run) {
             const request = {
-              operationId: 'choose-model',
+              operationId: `choose ${operator.model}`,
               run,
-              modelChange: { model: CHOSEN, boundary: 'next_turn' as const },
+              modelChange: { model: operator.model, boundary: 'next_turn' as const },
             }
             const requestDigest = canonicalCandidateDigest(request)
             const acknowledgement = { ...request, status: 'queued' as const, requestDigest }
@@ -147,12 +154,13 @@ async function managerFixture(
     at,
   })
   const dispatched: Dispatch[] = []
+  const operator = { model: CHOSEN }
 
   /** One Runtime process: it holds only what the journal, the blobs and the provider keep. */
   const openProcess = async () => {
     const journal = new FileSpawnJournal(path)
     const blobs = new FileResultBlobStore(join(directory, 'blobs'))
-    const provider = selectingProvider(join(directory, 'provider.json'), dispatched)
+    const provider = selectingProvider(join(directory, 'provider.json'), dispatched, operator)
     const { signal } = new AbortController()
     const scope = { signal } as unknown as Scope<unknown>
     let diesAt: string | undefined
@@ -212,7 +220,7 @@ async function managerFixture(
     (await rows('execution-admitted')).flatMap(({ admission }) =>
       admission.phase === 'intent' ? [admission] : [],
     )
-  return { profile, dispatched, openProcess, rows, intents }
+  return { profile, dispatched, operator, openProcess, rows, intents }
 }
 
 it.each([
@@ -283,16 +291,24 @@ it.each([
   },
 )
 
-it.each(['given back', 'left for a fresh session'] as const)(
+it.each([
+  'given back',
+  'given back by a second try',
+  'given back by a second try, after another choice',
+  'given back by a process that ended before it knew',
+  'left for a fresh session',
+] as const)(
   'keeps a model staged between two turns when the session it was staged in is %s',
   async (how) => {
-    const { dispatched, openProcess, rows } = await managerFixture()
+    const { dispatched, operator, openProcess, rows } = await managerFixture()
     const manager = await openProcess()
     await manager.run(await manager.prepare('do the first part'))
     const [first] = (await rows('execution-admitted')).flatMap(({ admission }) =>
       admission.phase === 'dispatched' ? [admission.controlRef] : [],
     )
-    if (how === 'given back') {
+    const fresh = how === 'left for a fresh session'
+    const chosenAgain = how === 'given back by a second try, after another choice'
+    if (!fresh) {
       // The newest checkpoint holds the environment, so a pause of the seat gives it back.
       await manager.journal.appendEvent(ROOT, {
         kind: 'workspace-checkpoint',
@@ -310,21 +326,54 @@ it.each(['given back', 'left for a fresh session'] as const)(
         seq: 1_000,
         at,
       })
-      await releaseScopeRetainedOwnerForSeatPause(manager.scope, at)
-      const [teardown] = await rows('environment-teardown')
-      expect(teardown).toMatchObject({ environmentId: first!.environmentId, destroyed: true })
-      expect(teardown?.modelSelection?.request.modelChange.model).toBe(CHOSEN)
     }
-    const next = how === 'given back' ? await openProcess() : manager
-    await next.run(
-      await next.prepare('do the second part', how === 'given back' ? undefined : 'fresh'),
-    )
+    if (!fresh && how !== 'given back') {
+      // The delete gets no answer. The environment is gone all the same, except where the operator
+      // still reaches its session.
+      const { get } = manager.provider
+      Object.assign(manager.provider, {
+        async get(id: string) {
+          const environment = await get!(id)
+          return (
+            environment && {
+              ...environment,
+              async destroy() {
+                if (!chosenAgain) await environment.destroy!()
+                throw new Error('the answer to the delete was lost')
+              },
+            }
+          )
+        },
+      })
+      await expect(releaseScopeRetainedOwnerForSeatPause(manager.scope, at)).rejects.toThrow(
+        'the answer to the delete was lost',
+      )
+      Object.assign(manager.provider, { get })
+      if (chosenAgain) operator.model = CHOSEN_LATER
+    }
+    const ended = how === 'given back by a process that ended before it knew'
+    if (!fresh && !ended) await releaseScopeRetainedOwnerForSeatPause(manager.scope, at)
+    const next = fresh ? manager : await openProcess()
+    if (ended)
+      expect(await reconcileScopeRetainedOwnerEnvironment(next.scope)).toMatchObject({
+        state: 'lost',
+      })
+    if (!fresh) {
+      expect((await rows('environment-teardown')).at(-1)).toMatchObject({
+        environmentId: first!.environmentId,
+        destroyed: true,
+      })
+      // A resumed run takes the committed result first, so what follows is a new turn.
+      consumeScopeRetainedOwnerResult(next.scope)
+    }
+    await next.run(await next.prepare('do the second part', fresh ? 'fresh' : undefined))
 
+    const model = chosenAgain ? CHOSEN_LATER : CHOSEN
     const input = (await rows('execution-input'))[1]
-    expect(input?.modelSelection?.request.modelChange.model).toBe(CHOSEN)
+    expect(input?.modelSelection?.request.modelChange.model).toBe(model)
     // The next turn does not continue the first one, so it names no predecessor.
     expect(input).not.toHaveProperty('previousRun')
-    expect(dispatched[1]).toMatchObject({ model: CHOSEN })
+    expect(dispatched[1]).toMatchObject({ model })
     expect(dispatched[1]?.sessionId).not.toBe(first!.sessionId)
   },
 )

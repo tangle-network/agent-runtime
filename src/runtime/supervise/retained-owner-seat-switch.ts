@@ -11,6 +11,8 @@ import { type OwnerState, owners } from './retained-owner-state'
 import { scopeRetainedOwnerTurnEnded } from './retained-owner-turn-lifecycle'
 import type { Scope, SpawnEvent } from './types'
 
+type EnvironmentTeardown = Extract<SpawnEvent, { kind: 'environment-teardown' }>
+
 /** A committed turn is the seat boundary. Keep its native home for a same-harness provider
  * continuation; only a provider/harness change needs a new environment, and a checkpoint of the
  * old one, whose time it returns. */
@@ -100,8 +102,30 @@ async function retireCheckpointed(
     event.environmentId === environmentId
   if (owned.some(unusable)) return
   const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(30_000)])
-  // Its session goes with the environment, and the choice an operator staged there must not.
-  const staged = await stagedModelSelection(provider, owned, environmentId, signal)
+  const teardown = (row: Pick<EnvironmentTeardown, 'destroyed' | 'detail' | 'modelSelection'>) =>
+    args.journal.appendEvent(args.rootId, {
+      kind: 'environment-teardown',
+      id: args.nodeId,
+      provider: provider.name,
+      environmentId,
+      ...row,
+      seq: nextSequence(),
+      at: new Date(args.now()).toISOString(),
+    })
+  // Its session goes with the environment, and the choice an operator staged there must not. The
+  // environment can go while the answer or this process is lost, so the choice is journaled first.
+  const { modelSelection, unread } = await stagedModelSelection(
+    provider,
+    owned,
+    environmentId,
+    signal,
+  )
+  if (modelSelection)
+    await teardown({
+      destroyed: false,
+      detail: `${detail}; its delete is not confirmed yet`,
+      modelSelection,
+    })
   const environment = await runAbortable(
     () => provider.get!(environmentId),
     signal,
@@ -117,15 +141,10 @@ async function retireCheckpointed(
     }
     await runAbortable(() => environment.destroy!(), signal, 'seat change retirement timed out')
   }
-  await args.journal.appendEvent(args.rootId, {
-    kind: 'environment-teardown',
-    id: args.nodeId,
-    provider: provider.name,
-    environmentId,
+  await teardown({
     destroyed: true,
-    detail: staged.unread ? `${detail}; a model staged in its session could not be read` : detail,
-    ...(staged.modelSelection && { modelSelection: staged.modelSelection }),
-    seq: nextSequence(),
-    at: new Date(args.now()).toISOString(),
+    detail: unread
+      ? `${detail}; this try could not read whether a model was staged in its session`
+      : detail,
   })
 }
