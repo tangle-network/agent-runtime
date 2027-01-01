@@ -38,7 +38,7 @@ import {
   createExecutor,
 } from './runtime'
 import { scopeOwnerExecutorNodeContext } from './scope'
-import { scopeOwnerMeter } from './scope-capabilities'
+import { recordScopeOwnerSecretLeft, scopeOwnerMeter } from './scope-capabilities'
 import {
   holdScopeOwnerTranscript,
   recordScopeOwnerHarnessTranscript,
@@ -451,9 +451,18 @@ async function providerAttemptFactory(
       await assertRetainedOwnerCoordinationRekey(input.scope)
     input.state.coordinationSecrets ??= new Map()
     const expiry = input.scope.rootDeadlineAtMs
+    const secrets = input.state.coordinationSecrets
+    const row = { provider: provider.name, name: credentialName }
+    // Named first: a process that dies here cannot, and the next one may start at another provider.
+    const record = (detail?: string) =>
+      recordScopeOwnerSecretLeft(input.scope, { ...row, ...(detail && { detail }) }).catch(
+        () => undefined,
+      )
+    const held = secrets.has(credentialName)
+    const earlier = held ? undefined : await record('no end of its manager has deleted it yet')
     const policy = await storeCoordinationSecret(
       provider,
-      input.state.coordinationSecrets,
+      secrets,
       credentialName,
       input.coordinationBindCredential,
       {
@@ -467,7 +476,11 @@ async function providerAttemptFactory(
           },
         ],
       },
-    )
+    ).catch(async (error: unknown) => {
+      // Not stored by this attempt, which then says nothing about one that was left before.
+      if (!held && !secrets.has(credentialName)) await record(earlier)
+      throw error
+    })
     coordinated.defaults!.proxySecrets = mergeProxySecretBindings(
       defaults.proxySecrets,
       policy.proxySecrets?.map(({ ttlSeconds: _, ...binding }) => binding),

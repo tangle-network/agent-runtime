@@ -22,6 +22,8 @@ import type {
   TreeView,
 } from './types'
 
+type SeatWait = { readonly id: NodeId; readonly resumeAt: string; readonly detail: string }
+
 /** What a settled result says about its run, to hold a later count of the journal against. */
 interface SealedAccount {
   readonly tree: { readonly nodes?: ReadonlyArray<Pick<NodeSnapshot, 'id' | 'label'>> }
@@ -49,6 +51,7 @@ export async function terminalAccounting(
   spentSplit: { root: Spend; children: Spend }
   gaps: SpendGap[]
   secretsLeft: LeftoverSecret[]
+  seatWaits: SeatWait[]
   providerModel: import('./types').ProviderModelExecutionEvidence
   fleetYield: FleetYield
 }> {
@@ -115,6 +118,7 @@ export async function terminalAccounting(
     },
     gaps,
     secretsLeft: leftoverSecrets(forest),
+    seatWaits: openSeatWaits(forest),
     providerModel,
     fleetYield,
   }
@@ -133,6 +137,19 @@ function leftoverSecrets({ events }: SpawnForest): LeftoverSecret[] {
     if (detail !== undefined) left.set(key, { id, provider, name, detail })
   }
   return [...left.values()]
+}
+
+/** The managers that could not take a seat they were granted, and so never went on. */
+function openSeatWaits({ events }: SpawnForest): SeatWait[] {
+  const waits = new Map<string, SeatWait>()
+  for (const { event } of events) {
+    if (event.kind === 'seat-segment' && event.phase === 'started') waits.delete(event.id)
+    if (event.kind !== 'seat-paused') continue
+    const { id, resumeAt, detail } = event
+    if (detail === undefined) waits.delete(id)
+    else waits.set(id, { id, resumeAt, detail })
+  }
+  return [...waits.values()]
 }
 
 /** `spent` is a subtree; `ownSpent` drops the direct children's, so its sum counts each node once

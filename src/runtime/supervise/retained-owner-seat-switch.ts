@@ -68,7 +68,9 @@ export async function prepareScopeRetainedOwnerSeatSwitch(
     const why =
       state.checkpointsUnavailable ??
       (refusal?.kind === 'workspace-checkpoint-refused' ? refusal.message : 'none was taken')
-    throw new ValidationError(`no checkpoint of its committed source: ${why}`)
+    throw new ValidationError(
+      `no checkpoint of its committed source: ${why}. It is asked for again until there is one. To go on without the files of environment ${sourceEnvironmentId}, delete it at provider ${state.provider?.name}; otherwise cancel the run`,
+    )
   }
   // A seat may move from a verified checkpoint while the old source remains evidence.
   await retireCheckpointed(scope, state, owned, checkpoint, 'seat changed')
@@ -105,7 +107,9 @@ export async function leaveScopeOwnerEnvironment(
 ): Promise<void> {
   const state = owners.get(scope)
   if (!state?.acceptedRef || !state.acceptedConsumed)
-    throw new ValidationError('seat switch requires a committed owner turn')
+    throw new ValidationError(
+      `the end of its last turn in environment ${environmentId} is not recorded, and only a seat at provider ${provider} can read it. Grant one, or cancel the run`,
+    )
   const { args, nextSequence } = state
   scope.signal.throwIfAborted()
   await args.journal.appendEvent(args.rootId, {

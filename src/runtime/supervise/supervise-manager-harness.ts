@@ -75,12 +75,17 @@ export function managerHarnessResolver(
                     { nodeId, phase, segment },
                   )
                 },
-                onPause: async (nodeId, resumeAt, phase) => {
+                onPause: async (nodeId, resumeAt, phase, detail) => {
                   await emitSeatEvent(
                     source,
                     nodeId,
                     `${nodeId}:seat:${phase}:${resumeAt || (options.now?.() ?? Date.now())}`,
-                    { nodeId, phase, ...(resumeAt ? { resumeAt } : {}) },
+                    {
+                      nodeId,
+                      phase,
+                      ...(resumeAt ? { resumeAt } : {}),
+                      ...(detail ? { detail } : {}),
+                    },
                   )
                 },
               },

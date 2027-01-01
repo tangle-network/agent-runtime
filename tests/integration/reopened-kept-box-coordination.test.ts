@@ -535,7 +535,11 @@ it.each(['no checkpoint', 'a checkpoint'] as const)(
         finalizer: () => 'done',
         deliverable: { check: async () => accepted && first.seat.turns > 0 },
         signal,
-      }).catch(() => undefined)
+      }).catch((error: unknown) => {
+        stopped = error
+        return undefined
+      })
+    let stopped: unknown
     const noSeat = () => new SeatPauseError(new Date(Date.now() + 200).toISOString())
 
     // Both seats reach their limit, and the process dies in the pause that follows.
@@ -571,7 +575,7 @@ it.each(['no checkpoint', 'a checkpoint'] as const)(
       AbortSignal.any([died.signal, AbortSignal.timeout(40_000)]),
       false,
     )
-    expect(copied).toBeDefined()
+    expect(copied, String(stopped)).toBeDefined()
     expect(before[1].seat.turns).toBe(1)
 
     // The restarted process never gets a seat, and so no handle, at the second provider.
@@ -590,7 +594,11 @@ it.each(['no checkpoint', 'a checkpoint'] as const)(
     expect(
       journal.flatMap((event) => (event.kind === 'seat-paused' ? [event.detail ?? ''] : [])),
     ).not.toContainEqual(expect.stringContaining('seat switch waits'))
-    expect(opened?.result.kind, JSON.stringify(opened?.result)).toBe('winner')
+    expect(opened?.result.kind, JSON.stringify(opened?.result) ?? String(stopped)).toBe('winner')
+    // The dead process stored its secret there, and this one never comes to that provider.
+    expect(opened?.result.secretsLeft).toEqual([
+      expect.objectContaining({ provider: 'second-provider' }),
+    ])
     // Its computer there still stands, and the result says so.
     const there = journal.flatMap((event) =>
       event.kind === 'execution-admitted' &&
@@ -607,3 +615,42 @@ it.each(['no checkpoint', 'a checkpoint'] as const)(
   },
   120_000,
 )
+
+it('says why a manager waits that cannot leave a provider without checkpoints, and what ends it', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'waits-without-checkpoint-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const { coordination } = publicCoordination()
+  const runId = 'waits-without-checkpoint'
+  const first = seatProvider(directory, 'first-provider', false)
+  const second = seatProvider(directory, 'second-provider', false)
+  first.seat.limited = true
+  const { result, pursuit } = await supervisePursuit(twoSeats, 'Do the work.', {
+    pursuitId: runId,
+    runId,
+    runDir: join(directory, 'run'),
+    backend: first.backend,
+    driverBackend: first.backend,
+    selectSeat: async ({ stageIndex, excludedSeatIds }) => {
+      if (excludedSeatIds.length > 0)
+        return { resumeAt: new Date(Date.now() + 3_600_000).toISOString() }
+      return stageIndex === 0
+        ? { seat: 'first-seat', backend: first.backend }
+        : { seat: 'second-seat', backend: second.backend }
+    },
+    // The manager asks again every two minutes, so the run ends in its first wait.
+    budget: { maxTokens: 1000, maxIterations: 20, deadlineMs: 15_000 },
+    driverRetry: { transientOutageMs: 0, initialBackoffMs: 0, maxBackoffMs: 0 },
+    continuation: testContinuation(),
+    maxDepth: 0,
+    teardownConfirmMs: 0,
+    coordination,
+    finalizer: () => 'done',
+    deliverable: { check: async () => second.seat.turns > 0 },
+  })
+  expect(second.seat.turns).toBe(0)
+  const why = expect.stringMatching(
+    /cannot create an environment from a checkpoint.*delete it at provider first-provider; otherwise cancel the run/,
+  )
+  expect(result).toMatchObject({ kind: 'no-winner', seatWaits: [{ id: runId, detail: why }] })
+  expect(pursuit.runs).toEqual([expect.objectContaining({ gateDetail: why })])
+}, 60_000)

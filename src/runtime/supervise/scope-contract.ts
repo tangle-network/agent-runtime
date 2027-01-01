@@ -215,6 +215,8 @@ export interface ChildAdmission {
   gate?: 'budget' | 'slot' | 'seat'
   /** ISO 8601 reopen time for a `seat` gate, when the seat chain declares one. */
   resumeAt?: string
+  /** See `NodeSnapshot.gateDetail`. */
+  gateDetail?: string
   /** How a deadline treats a recovered worker the provider may have finished. */
   readBack?: FinishedReadBack
   /** Re-arm the parent's deadline timer (and its hand-in) at a later `deadlineAtMs`. */

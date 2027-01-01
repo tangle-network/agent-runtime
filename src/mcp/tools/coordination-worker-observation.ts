@@ -43,6 +43,7 @@ function machineWaitReport({
 export function admissionWaitReport(node: {
   readonly gate?: 'budget' | 'slot' | 'seat'
   readonly resumeAt?: string
+  readonly gateDetail?: string
   readonly deadlineAt?: number
   readonly stopAt?: number
   readonly machineWait?: MachineWait
@@ -57,6 +58,7 @@ export function admissionWaitReport(node: {
   return {
     gate: node.gate,
     ...(node.resumeAt === undefined ? {} : { resumeAt: node.resumeAt }),
+    ...(node.gateDetail === undefined ? {} : { gateDetail: node.gateDetail }),
     ...(node.deadlineAt === undefined
       ? {}
       : { deadlineAt: new Date(node.deadlineAt).toISOString() }),

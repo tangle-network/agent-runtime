@@ -284,6 +284,9 @@ export interface NodeSnapshot {
   /** ISO 8601 reopen time for `gate`, when the gate declares one (a seat gate). Absent on a
    *  slot/budget gate, which clears as soon as capacity frees. */
   readonly resumeAt?: string
+  /** Why a `seat` gate holds it although a seat was granted, and what ends that wait. Absent when
+   *  its seats are only exhausted. */
+  readonly gateDetail?: string
   /** Present while an admitted node has no machine to run on: its provider is still placing it, or
    *  refused and is asked again. Its status is `acquiring`. */
   readonly machineWait?: MachineWait

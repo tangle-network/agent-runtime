@@ -139,6 +139,8 @@ export interface PursuitRunProjection {
   /** Subscription execution of the root manager, ordered across seat changes. */
   readonly segments?: ReadonlyArray<SeatSegment>
   readonly resumeAt?: string
+  /** Why a seat wait holds although a seat was granted, and what ends it. */
+  readonly gateDetail?: string
   readonly firstSequence: number
   readonly lastSequence: number
   readonly firstObservedAt: number
@@ -235,6 +237,8 @@ export interface PursuitNodeProjection {
   /** Subscription execution of this logical child, ordered across seat changes. */
   readonly segments?: ReadonlyArray<SeatSegment>
   readonly resumeAt?: string
+  /** Why a seat wait holds although a seat was granted, and what ends it. */
+  readonly gateDetail?: string
   readonly infra?: boolean
   /** Recorded by Runtime on the `agent.child` payload: `'pending'` at a retained child's
    *  settlement, `'released'` when root settlement destroyed its environment without recovery,
@@ -331,6 +335,7 @@ type MutableNode = {
   failure?: RuntimeFailureCause
   segments?: SeatSegment[]
   resumeAt?: string
+  gateDetail?: string
   infra?: boolean
   retainedExecution?: RetainedExecutionState
   retainedPendingCause?: RetainedPendingCause
@@ -443,10 +448,14 @@ function projectSeat(
   if (phase === 'paused') {
     const resumeAt = stringField(payload, 'resumeAt')
     if (resumeAt) owner.resumeAt = resumeAt
+    const gateDetail = stringField(payload, 'detail')
+    if (gateDetail) owner.gateDetail = gateDetail
+    else delete owner.gateDetail
     return
   }
   if (phase === 'resumed') {
     delete owner.resumeAt
+    delete owner.gateDetail
     return
   }
   const raw = recordValue(payload?.segment)

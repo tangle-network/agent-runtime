@@ -64,7 +64,12 @@ export interface ManagerSeatSelection {
     segment: SeatSegment,
     phase: 'started' | 'ended',
   ) => Promise<void>
-  readonly onPause: (nodeId: string, resumeAt: string, phase: 'paused' | 'resumed') => Promise<void>
+  readonly onPause: (
+    nodeId: string,
+    resumeAt: string,
+    phase: 'paused' | 'resumed',
+    detail?: string,
+  ) => Promise<void>
 }
 
 type DriveArgs = Parameters<DriveHarness>[0]
@@ -384,11 +389,11 @@ export class ManagerDriveSession {
         return seat
       } catch (error) {
         if (!(error instanceof SeatPauseError)) throw error
-        resumeAdmission = await pauseScopeSeatAdmission(scope, error.resumeAt)
+        resumeAdmission = await pauseScopeSeatAdmission(scope, error.resumeAt, error.detail)
         // Retire only through the existing receipt-backed path; a retained box still backs
         // its unmeasured physical resource channels while its model seat is unavailable.
         await releaseScopeRetainedOwnerForSeatPause(scope, error.resumeAt).catch(() => undefined)
-        resumeAdmission = await pauseScopeSeatAdmission(scope, error.resumeAt)
+        resumeAdmission = await pauseScopeSeatAdmission(scope, error.resumeAt, error.detail)
         // A release that failed is tried again whenever another worker waits for the place.
         lent ??= scopeEnvironmentPlace(scope)?.lend(() =>
           giveBackScopeRetainedOwnerEnvironment(scope, `seat paused until ${error.resumeAt}`),
@@ -403,7 +408,7 @@ export class ManagerDriveSession {
             seq: Date.parse(error.resumeAt),
             at: new Date(now()).toISOString(),
           })
-          await seatSelection.onPause(root, error.resumeAt, 'paused')
+          await seatSelection.onPause(root, error.resumeAt, 'paused', error.detail)
         }
         // A paused manager has no seat to act with: nothing before the reset rechecks the chain. An
         // aborted scope returns every wait at once, and re-selecting then wrote one pause of
