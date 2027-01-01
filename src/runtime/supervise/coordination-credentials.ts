@@ -55,7 +55,7 @@ export function createCoordinationCredentials(input: {
   readonly isClosed: () => boolean
   /** This actor's signed bearer arrived expired: no renewal reached its holder. */
   readonly onExpiredBearer?: () => void
-  /** A refused bearer names this actor. Whether this actor signed it is not proven. */
+  /** A bearer that an authority of this run signed for this actor was refused. */
   readonly onRefusedBearer?: () => void
 }): CoordinationCredentials {
   const auth = typeof input.authentication === 'object' ? input.authentication : undefined
@@ -142,49 +142,43 @@ export function createCoordinationCredentials(input: {
   }
   const matches = (supplied: Buffer, expected: Buffer) =>
     supplied.length === expected.length && timingSafeEqual(supplied, expected)
+  /** What a bearer says that a key of this authority signed for this run and actor. */
+  const signedClaims = (supplied: Buffer): Record<string, unknown> | undefined => {
+    if (!signingKeys || supplied.length > 8192) return undefined
+    try {
+      const parts = supplied.toString().split('.')
+      if (parts.length !== 2) return undefined
+      const payload = parts[0]!,
+        claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+      if (!claims || typeof claims.key !== 'string' || !Object.hasOwn(signingKeys.keys, claims.key))
+        return undefined
+      const expected = createHmac('sha256', signingKeys.keys[claims.key]!).update(payload).digest()
+      const signature = Buffer.from(parts[1]!, 'base64url')
+      const signed = signature.toString('base64url') === parts[1] && matches(signature, expected)
+      return signed && claims.run === run && claims.actor === actor ? claims : undefined
+    } catch {
+      return undefined
+    }
+  }
   const valid = (supplied: Buffer): boolean => {
     if (revoked.has(supplied.toString())) return false
     for (const value of [current, staged, prior])
       if (value && Date.now() < value.expiresAt && matches(supplied, value.token)) return true
-    if (!signingKeys || !allowLegacy || supplied.length > 8192) return false
-    try {
-      const parts = supplied.toString().split('.')
-      if (parts.length !== 2) return false
-      const payload = parts[0]!,
-        claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-      if (!claims || typeof claims.key !== 'string' || !Object.hasOwn(signingKeys.keys, claims.key))
-        return false
-      const expected = createHmac('sha256', signingKeys.keys[claims.key]!).update(payload).digest()
-      const signature = Buffer.from(parts[1]!, 'base64url')
-      const expiry =
-        claims.expires ??
-        (allowLegacy && auth?.ttlMs === undefined ? current?.expiresAt : undefined)
-      const ours =
-        signature.toString('base64url') === parts[1] &&
-        matches(signature, expected) &&
-        claims.run === run &&
-        claims.actor === actor &&
-        claims.audience === audience &&
-        claims.grants === grants &&
-        Number.isSafeInteger(expiry)
-      if (ours && expiry <= Date.now()) input.onExpiredBearer?.()
-      return (
-        ours &&
-        expiry > Date.now() &&
-        (input.lifetimeExpiresAt === undefined || expiry <= input.lifetimeExpiresAt)
-      )
-    } catch {
+    const claims = allowLegacy ? signedClaims(supplied) : undefined
+    if (!claims) return false
+    const expiry = claims.expires ?? (auth?.ttlMs === undefined ? current?.expiresAt : undefined)
+    if (
+      claims.audience !== audience ||
+      claims.grants !== grants ||
+      typeof expiry !== 'number' ||
+      !Number.isSafeInteger(expiry)
+    )
+      return false
+    if (expiry <= Date.now()) {
+      input.onExpiredBearer?.()
       return false
     }
-  }
-  const namesActor = (supplied: Buffer): boolean => {
-    try {
-      const payload = supplied.toString().split('.')[0]!
-      const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-      return claims?.run === run && claims.actor === actor
-    } catch {
-      return false
-    }
+    return input.lifetimeExpiresAt === undefined || expiry <= input.lifetimeExpiresAt
   }
   const capabilityRefused = (supplied: Buffer, expected: Buffer) =>
     input.isClosed() ||
@@ -204,7 +198,7 @@ export function createCoordinationCredentials(input: {
     refused(supplied) {
       if (input.scopeSignal.aborted) return 'scope-stopped'
       if (valid(supplied)) return undefined
-      if (namesActor(supplied)) input.onRefusedBearer?.()
+      if (signedClaims(supplied)) input.onRefusedBearer?.()
       return 'credential-refused'
     },
     readerRefused: (supplied) => stopped() || capabilityRefused(supplied, readerToken),

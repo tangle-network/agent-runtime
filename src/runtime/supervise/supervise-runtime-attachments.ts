@@ -137,6 +137,15 @@ export async function storeCoordinationSecret(
   }
 }
 
+/** Aborts when a box presents a bearer that is refused here. A secret lost before this turn is not
+ *  one of its own: the turn bound another, maybe at another provider. */
+export function coordinationSecretLost(
+  secrets: DriverSessionState['coordinationSecrets'],
+): AbortSignal {
+  const inUse = [...(secrets?.values() ?? [])].filter(({ ready }) => ready)
+  return AbortSignal.any(inUse.map(({ lost }) => lost.signal))
+}
+
 /** How long the end of a manager waits for the store to delete its secret. */
 const SECRET_DELETE_MS = 5_000
 

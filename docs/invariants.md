@@ -49,8 +49,9 @@ Scenario coverage lives in `tests/kernel/supervise-retained-owner-pending.test.t
   valid until its own expiry, unless `rotateCredential()` ended it in this process. The start of a
   turn never replaces the bearer of a bound holder.
 - If the box presents a bearer that is refused before any renewal of this process is acknowledged,
-  the turn is stopped and the attempt fails with what the holder answered. No later turn starts
-  until its holder acknowledged a bearer of this process.
+  the turn is cancelled, also while it runs, and the attempt fails with what the holder answered.
+  Only a credential of this run counts. No later turn starts until its holder acknowledged a bearer
+  of this process.
 - A signed bearer of the manager that arrives after its lease ended means no renewal reached its
   holder, or that its holder refused every new one. The manager stops, and the run's continuation
   names the cause; it never runs on without its coordination tools.

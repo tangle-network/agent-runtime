@@ -30,8 +30,6 @@ const RETRY_SOON = {
   unavailablePauseMs: 200,
   maxUnavailablePauseMs: 400,
 }
-// Signed, the bearer of the first coordinator is good in the second one too, while it has the key.
-const keyId = mode === 'restart-refused' ? phase : 'k'
 console.error(JSON.stringify({ phase: 'restart-helper-ready' }))
 const result = await supervise(
   {
@@ -87,10 +85,14 @@ const result = await supervise(
       }
     },
     coordination: {
+      // Signed, the bearer of the first coordinator is good in the second one until it runs out.
       authentication:
         mode === 'restart'
           ? true
-          : { signingKeys: { activeKeyId: keyId, keys: { [keyId]: keyId[0].repeat(48) } } },
+          : {
+              signingKeys: { activeKeyId: 'k', keys: { k: 'k'.repeat(48) } },
+              ...(mode === 'restart-refused' && phase === 'first' ? { ttlMs: 3000 } : {}),
+            },
       publicUrl: async ({ port }) => {
         await fetch(`${baseUrl}/fixture/coordination`, {
           method: 'POST',

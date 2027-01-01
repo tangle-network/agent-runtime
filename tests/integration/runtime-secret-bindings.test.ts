@@ -393,7 +393,9 @@ it('fails the attempt when the bearer that the box holds after a restart is refu
     priorProcessKilledAfterCommit: true,
     renewalMissed: true,
     earlierRefused: true,
-    // That turn had no tools, so it counts as none. The next one starts on an installed bearer.
+    // That turn has no tools, so it is cancelled while it still runs, and it counts as none. The
+    // next one starts on an installed bearer.
+    turnCancelled: true,
     failedAttempts: 1,
     earlierAccepted: false,
     creates: 1,
