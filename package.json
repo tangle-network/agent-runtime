@@ -121,6 +121,7 @@
     "access": "public"
   },
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks",
     "build": "tsdown --on-success 'mkdir -p dist/viewer && viewer_out=\"$PWD/dist/viewer\" && cd node_modules/@tangle-network/sandbox-ui && cp -R dist/workspace-viewer.js dist/styles.css dist/runtime-viewer dist/report-viewer.js LICENSE \"$viewer_out/\"'",
     "dev": "pnpm run build --watch",
     "prepublishOnly": "pnpm run build",

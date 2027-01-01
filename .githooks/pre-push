@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+# Pre-push runs the cheap local gate: lint and types. The full suite stays on
+# the release gate (`pnpm run release:check` / beelink-gate). Changed tests are
+# `pnpm test:affected`.
+set -eu
+
+if [ ! -x ./node_modules/.bin/biome ]; then
+  printf 'pre-push: install dependencies first (pnpm install --frozen-lockfile)\n' >&2
+  exit 1
+fi
+
+pnpm lint
+pnpm typecheck
