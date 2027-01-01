@@ -32,7 +32,7 @@ import { abortedByStorageFailure } from './run-persistence'
 import type { ExecutorConfig } from './runtime'
 import { recordScopeOwnerSecretLeft } from './scope-capabilities'
 import { reportScopeOwnerMachine } from './scope-owner-materialization'
-import { executionSeatStages } from './seat-chain'
+import { driveStages, executionSeatStages } from './seat-chain'
 import { executeDriverAttempt } from './supervise-driver-attempt'
 import { deleteCoordinationSecret } from './supervise-runtime-attachments'
 import type { DriveHarness } from './supervisor-agent'
@@ -136,6 +136,10 @@ export function driveHarnessFromBackend(
     })
   }
   if (backend.backend === 'provider') machineBoundDrives.add(drive)
+  driveStages.set(drive, () => ({
+    seat: manager.activeSeat?.stage,
+    provider: state.boundBackend.backend === 'provider' ? state.boundBackend.provider : undefined,
+  }))
   drive.resultArtifact = () => state.managerArtifact
   if (backend.backend === 'provider' && backend.outputFile !== undefined) {
     drive.withFileOutput = (submission, accept) => {

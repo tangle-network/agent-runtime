@@ -83,6 +83,7 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
     workerRouteNames: workerRouteNames.bind(null, state),
     liveWorkerIdNamed: liveWorkerIdNamed.bind(null, state),
     resolveContinuity: resolveContinuity.bind(null, state),
+    holdsKey: (key: string) => scopeNodeReaders.get(deps.opts.scope)?.holdsKey(key) === true,
     admitSpawn: admitSpawn.bind(null, state),
     returnWork: returnWork.bind(null, state),
     whyFinished: whyFinished.bind(null, state),
@@ -394,6 +395,7 @@ async function admitSpawn(state: AdmissionState, asSent: SpawnAdmission): Promis
     res.ok
       ? {
           ...startedSpawnReport(state, input, res, assignmentId),
+          ...input.accepted?.(effective),
           ...(input.authored === undefined ? {} : leadReport(opts, input.authored, effective)),
         }
       : refusedSpawnReport(state, res),
@@ -581,7 +583,6 @@ function startedSpawnReport(
     // The receipt for every resource the server read by path: the manager can check
     // the sha256 against its own file instead of trusting that the bytes arrived.
     ...(input.resourcesFromPath.length === 0 ? {} : { resourcesFromPath: input.resourcesFromPath }),
-    ...input.accepted,
   }
 }
 

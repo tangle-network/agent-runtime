@@ -286,6 +286,8 @@ export const scopeNodeReaders = new WeakMap<
     /** Resolves once the release that a settled manager's end started is over. At once for any
      *  other child. */
     readonly releaseEnded: (id: NodeId) => Promise<void>
+    /** Whether a worker was started under this key, in this process or a prior one. */
+    readonly holdsKey: (key: string) => boolean
     readonly childCount: number
     readonly counts: { readonly live: number; readonly queued: number }
     readonly freeSlots: number | null

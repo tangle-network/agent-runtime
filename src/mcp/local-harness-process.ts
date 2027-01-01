@@ -13,6 +13,7 @@ import {
   buildHarnessArgs,
   HARNESS_INVOCATIONS,
   type LocalHarness,
+  requireLocalHarness,
 } from './local-harness-invocation'
 
 /** @experimental */
@@ -164,10 +165,7 @@ export async function runLocalHarness(
   }
   const spawnImpl = options.spawn ?? spawn
 
-  const invocation = HARNESS_INVOCATIONS[harness]
-  if (!invocation) {
-    throw new Error(`runLocalHarness: unknown harness ${String(harness)}`)
-  }
+  const invocation = HARNESS_INVOCATIONS[requireLocalHarness(harness, 'runLocalHarness')]!
 
   const startedAt = Date.now()
   const requestedCommand = options.invocation?.command ?? invocation.command
