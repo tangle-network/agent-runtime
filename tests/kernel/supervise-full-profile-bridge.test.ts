@@ -3664,6 +3664,7 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
           check: (out: unknown) => (out as { content?: unknown } | null)?.content === 'RESULT=42',
           describe: 'the measured result',
         },
+        continuation: testContinuation(),
       },
     )
 
@@ -3721,6 +3722,7 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
           check: (out: unknown) => (out as { content?: unknown } | null)?.content === 'RESULT=42',
           describe: 'the measured result',
         },
+        continuation: testContinuation(),
       },
     )
 
@@ -3736,13 +3738,13 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     )
   })
 
-  it.each([
-    { maxUsd: 1, asked: ['pi-leader'] },
-    { maxUsd: undefined, asked: ['pi-leader', 'worker'] },
-  ])(
-    'sends a subscription worker without a price nothing when a limit covers it (run limit $maxUsd)',
-    async ({ maxUsd, asked }) => {
+  // A Bridge cannot enforce who pays, so the limit makes no difference here. The price a limit asks
+  // for is tested on a provider, in src/runtime/provider-workspace-retention.test.ts.
+  it.each([{ maxUsd: 1 }, { maxUsd: undefined }])(
+    'refuses a worker that names a subscription on a Bridge, and says why (run limit $maxUsd)',
+    async ({ maxUsd }) => {
       const requests: BridgeRequest[] = []
+      const replies: string[] = []
       const firstTurn = firstTurnOf()
       server = createBridgeServer(async (req, res) => {
         const body = await readJson(req)
@@ -3750,7 +3752,7 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
         const name = String(body.agent_profile.name)
         const coordination = body.runtime_attachments?.mcp['agent-runtime-coordination']
         if (coordination?.url && firstTurn(name)) {
-          await callCoordination(coordination.url, 'spawn_worker', {
+          const reply = await callCoordination(coordination.url, 'spawn_worker', {
             profile: {
               ...codexTestProfile('worker', 'Return the result.'),
               model: {
@@ -3761,6 +3763,7 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
             },
             task: 'Return RESULT=42.',
           })
+          replies.push(reply)
         }
         respondWithBridgeStream(res, body, successStream('RESULT=42'))
       })
@@ -3785,7 +3788,10 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
         },
       )
 
-      expect([...new Set(requests.map((request) => request.agent_profile.name))]).toEqual(asked)
+      expect(replies).toEqual([
+        expect.stringContaining('unsupported AgentProfile.model.metadata fields: credentialSource'),
+      ])
+      expect(requests.map((request) => request.agent_profile.name)).not.toContain('worker')
     },
   )
 
@@ -3823,7 +3829,12 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
         },
         brain: async () => {
           turn += 1
-          const usage = { usage: { input: 1, output: 1 }, costUsd: 0 }
+          // Without a receipt the lead's own cost is unknown, and that closes the limit at once.
+          const usage = {
+            usage: { input: 1, output: 1 },
+            costUsd: 0,
+            costProvenance: 'provider-receipt' as const,
+          }
           if (turn > 1) return { content: 'done', toolCalls: [], ...usage }
           const worker = {
             profile: {

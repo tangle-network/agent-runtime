@@ -15,7 +15,7 @@ import type {
   SpendGap,
   WorkerTraceEvidence,
 } from '../runtime/supervise/types'
-import { addSpend, cloneSpend, cloneTokenUsage, zeroSpend } from '../runtime/util'
+import { addSpend, cloneSpend, cloneTokenUsage, usdReported, zeroSpend } from '../runtime/util'
 import type { RuntimeDecisionKind, RuntimeHookTarget } from '../runtime-hooks'
 import { type ObserverRecord, verifyObserverRecords } from './observer-journal'
 
@@ -833,7 +833,8 @@ function withoutSpend(spend: Spend | undefined, part: Spend | undefined): Spend 
 }
 
 function isKnown(spend: Spend, flag: SpendFlag): boolean {
-  return spend[flag] !== false && (flag === 'usdKnown' || spend.tokens.tokensKnown !== false)
+  if (flag === 'usdKnown') return usdReported(spend)
+  return spend.tokensKnown !== false && spend.tokens.tokensKnown !== false
 }
 
 /** The spend, with each channel that is not complete marked as a floor. */
@@ -910,7 +911,7 @@ function subtractSpend(a: Spend, b: Spend): Spend {
     tokens,
     ...(a.tokensKnown === false || b.tokensKnown === false ? { tokensKnown: false } : {}),
     usd: Math.max(0, a.usd - b.usd),
-    ...(a.usdKnown === false || b.usdKnown === false ? { usdKnown: false } : {}),
+    ...(usdReported(a) && usdReported(b) ? {} : { usdKnown: false }),
     ...(a.usdEstimated !== undefined
       ? { usdEstimated: Math.max(0, a.usdEstimated - (b.usdEstimated ?? 0)) }
       : {}),
@@ -959,7 +960,7 @@ function usageOf(total: Spend, reasoning: number | undefined): PursuitNodeUsage 
 }
 
 function costOf(total: Spend): PursuitNodeCost {
-  const usdKnown = total.usdKnown !== false
+  const usdKnown = isKnown(total, 'usdKnown')
   const estimated = total.usdEstimated
   const provenance: PursuitCostProvenance = usdKnown
     ? estimated === undefined || estimated === 0
