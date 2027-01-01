@@ -31,11 +31,6 @@ export function bridgeTranscript(
     const signal = limitTimeoutSignal(settleMs)
     try {
       const work = async () => {
-        const admitted = [...runs.values()].map((run) => {
-          if (!run.requestDigest)
-            throw new Error(`Bridge run ${run.id} has no authenticated request digest`)
-          return { runId: run.id, requestDigest: run.requestDigest }
-        })
         const endings = await Promise.all(
           [...runs.values()].map((run) =>
             cancelBridgeRunToTerminal(
@@ -50,6 +45,12 @@ export function bridgeTranscript(
         // from its own evidence; this capture releases nothing.
         if (endings.includes('live'))
           throw new Error('Bridge native capture has no terminal proof for every admitted run')
+        // After the cancel: its answer names the digest of a run stopped before its first reply.
+        const admitted = [...runs.values()].map((run) => {
+          if (!run.requestDigest)
+            throw new Error(`Bridge run ${run.id} has no authenticated request digest`)
+          return { runId: run.id, requestDigest: run.requestDigest }
+        })
         return seam.harnessTranscript!({
           sessionId,
           harness: agentHarness(profile.harness)!,
