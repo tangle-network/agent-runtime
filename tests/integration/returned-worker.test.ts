@@ -13,6 +13,11 @@ import type { MakeWorkerAgent, SettledWorker } from '../../src/mcp/tools/coordin
 import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
 import { REBUILT_COMPUTER_NOTICE } from '../../src/runtime/supervise/leaf-continuation'
 import { BUDGET_CONTINUATION_TASK } from '../../src/runtime/supervise/retained-executor'
+import {
+  RunParkedError,
+  sleepScopeWait,
+  withRunParking,
+} from '../../src/runtime/supervise/run-parking'
 import { workerFromBackend } from '../../src/runtime/supervise/supervise-worker-backend'
 import type { SupervisorOpts } from '../../src/runtime/supervise/types'
 import { compileFixture } from '../helpers/compile-fixture'
@@ -406,6 +411,48 @@ it('leaves no computer of a returned worker that is cancelled before it starts',
   )
   expect(service.asked).not.toContain('wake writer')
   expect(service.turns()).toHaveLength(2)
+})
+
+it.each([
+  { provider: 'deletes', refuses: false },
+  { provider: 'does not delete', refuses: true },
+])('a run parks without the computer that its provider $provider', async ({ refuses }) => {
+  const directory = await freshDirectory()
+  const { service, context, makeWorkerAgent, run } = sleepingComputers(directory)
+  if (refuses)
+    service.beforeDestroy = () => {
+      throw new Error('502: Bad gateway')
+    }
+  const ended = await withRunParking(
+    { afterMs: 20 },
+    undefined,
+    'root',
+    context.journal,
+    Date.now,
+    undefined,
+    () =>
+      run(async (scope) => {
+        scope.spawn(makeWorkerAgent(workerProfile('writer')), 'Write it.', {
+          budget: perWorker,
+          label: 'writer',
+          returnable: true,
+        })
+        await scope.next()
+        await until(() => states(service)[0] === 'writer asleep')
+        await sleepScopeWait(scope, DAY, scope.signal, 'paused-root')
+        return 'did not park'
+      }),
+  ).catch((error: unknown) => error)
+  // Nobody is left to call the worker back.
+  expect(ended).toBeInstanceOf(RunParkedError)
+  expect(states(service)).toEqual(refuses ? ['writer asleep'] : [])
+
+  // The process that wakes the run asks again.
+  const next = sleepingComputers(directory)
+  await next.run(async () => 'finished', { resume: true })
+  expect(states(next.service)).toEqual([])
+  expect(next.service.asked).toEqual(refuses ? ['destroy writer'] : [])
+  expect(service.turns()).toHaveLength(1)
 })
 
 function runProcess(directory: string, phase: string) {

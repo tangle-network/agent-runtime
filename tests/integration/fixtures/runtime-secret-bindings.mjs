@@ -23,7 +23,7 @@ import './loopback-name.mjs'
 
 const [mode, certificate, key] = process.argv.slice(2)
 const RENEWAL_FAILS = ['renewal-unacknowledged', 'renewal-past-lease']
-const restarts = ['restart', 'restart-unacknowledged'].includes(mode)
+const restarts = ['restart', 'restart-unacknowledged', 'restart-refused'].includes(mode)
 const priorDelivery = ['legacy-store', 'local-claude', 'local-pi', 'trailing-dot'].includes(mode)
 const safeFailure = (text) =>
   String(text ?? '')
@@ -82,6 +82,7 @@ let prepared = false,
   updates = 0,
   renewalMisses = 0,
   earlierAccepted = false,
+  earlierRefused = false,
   fileTurns = 0,
   committedAccepted = false,
   expiredRefusedWhileRetrying = false,
@@ -398,7 +399,7 @@ const api = createServer(async (request, response) => {
       if (
         (mode === 'renewal-unacknowledged' && !renewalMisses) ||
         (mode === 'renewal-past-lease' && Date.now() < issuedAt + 2600) ||
-        (mode === 'restart-unacknowledged' && nativeTurns < 2) ||
+        (['restart-unacknowledged', 'restart-refused'].includes(mode) && nativeTurns < 2) ||
         ['file-turns', 'renewal-refused'].includes(mode)
       ) {
         renewalMisses++
@@ -594,7 +595,9 @@ const api = createServer(async (request, response) => {
       if (restarts) {
         const executionId = request.headers['x-execution-id'] ?? body.executionId
         if (nativeTurns) {
-          const unacknowledged = mode === 'restart-unacknowledged'
+          // The restarted coordinator of this mode no longer has the key of the earlier bearer.
+          const refuses = mode === 'restart-refused' && nativeTurns === 1
+          const unacknowledged = mode === 'restart-unacknowledged' || refuses
           if (!unacknowledged) {
             assert.ok(updates > 0)
             assert.notEqual(value, issued)
@@ -602,9 +605,10 @@ const api = createServer(async (request, response) => {
           }
           // Its proxy sends what it was last given: no re-key of the new value reached it.
           const accepted = await rpc(`Bearer ${unacknowledged ? issued : value}`)
-          assert.equal(accepted.status, 200)
+          assert.equal(accepted.status, refuses ? 401 : 200)
           assert.notEqual(accepted.body.result?.isError, true)
-          earlierAccepted = unacknowledged
+          if (refuses) earlierRefused = true
+          else earlierAccepted = unacknowledged
         }
         nativeTurns++
         const common = { sessionId: body.sessionId, executionId }
@@ -790,6 +794,8 @@ try {
           priorProcessKilledAfterCommit: true,
           rekeyBeforeResumedDispatch,
           earlierAccepted,
+          earlierRefused,
+          failedAttempts: ended.failedAttempts,
           renewalMissed: renewalMisses > 0,
           issuerPolicyPreserved: assertPolicyIdentity(),
           originalRootAuthorityReplayed: true,

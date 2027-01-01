@@ -387,6 +387,20 @@ it('resumes a committed retained run in a new process and rekeys before its next
     noRawCreate: true,
   })
 })
+it('fails the attempt when the bearer that the box holds after a restart is refused', async () => {
+  expect(await run('restart-refused')).toMatchObject({
+    resumed: true,
+    priorProcessKilledAfterCommit: true,
+    renewalMissed: true,
+    earlierRefused: true,
+    // That turn had no tools, so it counts as none. The next one starts on an installed bearer.
+    failedAttempts: 1,
+    earlierAccepted: false,
+    creates: 1,
+    nativeTurns: 3,
+    stored: 0,
+  })
+})
 it('resumes a lead whose box did not acknowledge the new bearer: the one it holds still works', async () => {
   expect(await run('restart-unacknowledged')).toMatchObject({
     resumed: true,

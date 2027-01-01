@@ -65,6 +65,7 @@ export async function storeCoordinationSecret(
     policy,
     ready: false,
     binding: bind,
+    lost: new AbortController(),
     stop: async () => {},
     release: async () => {
       const [stopped] = await Promise.allSettled([entry.stop()])
@@ -80,6 +81,10 @@ export async function storeCoordinationSecret(
     },
   }
   secrets.set(name, entry)
+  const lost = (cause: unknown) => {
+    entry.ready = false
+    entry.lost.abort(cause)
+  }
   try {
     entry.stop = await bind(async (headers) => {
       const value = headers.Authorization!.slice(7)
@@ -116,7 +121,7 @@ export async function storeCoordinationSecret(
           throw new EarlierCredentialHeldError(error)
         throw error
       }
-    })
+    }, lost)
     entry.ready = true
     return entry.policy
   } catch (cause) {

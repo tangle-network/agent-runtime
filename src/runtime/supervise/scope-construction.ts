@@ -25,8 +25,8 @@ import {
   childDrains,
   driverAttemptRecorders,
   driverHistoryReaders,
+  finishedWorkerReleases,
   heldEnvironmentsOf,
-  heldReleasers,
   liveTeamReaders,
   managerEnvironmentReleased,
   pauseRecorders,
@@ -94,7 +94,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     now,
     () => ownerMaterializationStates.get(scope)?.attemptId,
   )
-  const { releaseHeld, heldReleases } = createHeldChildRelease(args, now)
+  const { releaseHeld, heldReleases, unreleased } = createHeldChildRelease(args, now)
   const finishedWorkers = createFinishedWorkerRelease(args, now)
   const reachListeners = new Set<(reach: WorkerReach) => void>()
   const { spawn, recordKeyedSettlement, holdsKey, counts } = createScopeSpawner<Out>({
@@ -229,12 +229,20 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     admissionClosed = true
     dollarLimit ??= args.pool.readout().usdStop
   })
-  heldReleasers.set(scope, async () => {
-    await Promise.all([
-      finishedWorkers.settled(),
-      ...[...children.values()].map((child) => releaseHeld(child, 'scope-join')),
-    ])
-    await Promise.allSettled([...heldReleases])
+  finishedWorkerReleases.set(scope, {
+    settled: async () => {
+      await Promise.all([
+        finishedWorkers.settled(),
+        ...[...children.values()].map((child) => releaseHeld(child, 'scope-join')),
+      ])
+      await Promise.allSettled([...heldReleases])
+    },
+    unconfirmed: () => [
+      ...finishedWorkers.unconfirmed(),
+      ...[...unreleased]
+        .filter((child) => !child.cleanupConfirmed)
+        .map((child) => unconfirmedTeardownOf(child, false)),
+    ],
   })
   subtreeReaders.set(scope as Scope<unknown>, () => summarizeTeam(children.values(), dollarLimit))
   liveTeamReaders.set(scope as Scope<unknown>, () =>
