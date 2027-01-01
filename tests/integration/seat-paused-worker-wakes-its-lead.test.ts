@@ -12,8 +12,8 @@ import type {
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished } from 'vitest'
-import { supervise } from '../../src/runtime/supervise/supervise'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import { supervise } from '../../src/runtime/supervise/supervise'
 import { testContinuation } from '../helpers/continuation'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
