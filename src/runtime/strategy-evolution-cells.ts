@@ -164,9 +164,10 @@ function unknownAccounting(reason: string): SearchAttemptAccounting {
 }
 
 /** Free text as the ledger stores it: redacted with the share profile and bounded. The ledger
- *  refuses text that is empty or has outer whitespace, and a cut can leave a space at the end. */
+ *  refuses text that is empty, has outer whitespace or holds half a character. A cut can leave a
+ *  space or half an emoji at the end. */
 export function shareText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
-  const shared = redact(text, { profile: 'share' }).value.trim().slice(0, 300).trimEnd()
-  return shared || 'an error without a message'
+  const { value } = redact(text, { profile: 'share' })
+  return value.trim().slice(0, 300).toWellFormed().trimEnd() || 'an error without a message'
 }
