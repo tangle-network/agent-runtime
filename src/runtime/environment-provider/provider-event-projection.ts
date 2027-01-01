@@ -18,6 +18,7 @@ import {
 import { type AgentRunOutcome, createAgentRunOutcomeTracker } from '@tangle-network/sandbox/runtime'
 import { createHeldListWriter } from '../../durable/stored-list'
 import { recordValue } from '../../record-value'
+import { codexTurnUsageFrame } from '../harness-usage'
 import { isSandboxTerminalEvent, sandboxTerminalUsageField } from '../sandbox-events'
 import { ANSWER_INCOMPLETE } from '../sandbox-outcome'
 import { turnFailureOf, turnRemediationOf } from '../supervise/executor-outcome'
@@ -303,6 +304,18 @@ export function sandboxFramesFromEnvironmentEvent(
 ): SandboxEvent[] {
   const usage = usageSandboxEvent(event)
   if (!usage) return [native]
+  // A provider can copy a Codex frame's counts to the event without naming their scope. Read as a
+  // receipt of their own, they left every turn read live uncounted. Codex states the scope: the turn so
+  // far. The frame is read first, as a request, and the copy restates the total under its own id.
+  if (event.usageMode === undefined && codexTurnUsageFrame(native) !== undefined)
+    return [
+      native,
+      {
+        ...usage,
+        data: { ...usage.data, usageMode: 'cumulative' },
+        ...(event.id ? { id: `${event.id}:turn-total` } : {}),
+      },
+    ]
   return native.type === 'raw' && event.usageMode === 'cumulative'
     ? [native, usage]
     : [usage, native]
