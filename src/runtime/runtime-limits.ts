@@ -81,8 +81,9 @@ export const RUNTIME_LIMITS = Object.freeze([
     'silence',
     1800,
     'How long a running turn may go without output from its model while no tool call, subagent or ' +
-      'question is open. Applies only where the stream reports a tool call when the call starts, ' +
-      'so a quiet tool is not a silent model. Reached: the exact execution is stopped, and ' +
+      'question is open. Where the stream has not shown that it reports a tool call when the call ' +
+      'starts, a quiet tool could be taken for a silent model, so `open-tool-silence-seconds` ' +
+      'applies instead. Reached: the exact execution is stopped, and ' +
       'after the provider confirms the stop the turn goes on in the same session: a worker ' +
       'continues, up to `same-cause-attempts` silent turns in a row without text or a tool ' +
       'call, and a manager is driven again. A worker that writes a little in every silent turn starts the count again, so ' +
@@ -90,7 +91,10 @@ export const RUNTIME_LIMITS = Object.freeze([
       'ended is settled by its result, never run again. When a Bridge run ended and its result ' +
       'cannot be read, a worker stays pending and a manager is driven again. A stop the provider ' +
       'does not confirm is asked for again. A Bridge ' +
-      "backend's `modelSilenceMs` takes precedence.",
+      "backend's `modelSilenceMs` takes precedence. It also bounds a completion that Runtime " +
+      'streams from the Router itself, where keepalives are no output: the request is closed and ' +
+      'sent again, up to `same-cause-attempts` requests in a row. The closed one may be billed, ' +
+      'so its cost is unknown, and under a dollar limit no other is sent.',
   ),
   spec(
     'open-tool-silence-seconds',
@@ -102,7 +106,9 @@ export const RUNTIME_LIMITS = Object.freeze([
       'that hangs while its harness lives on. Any event starts it again, except the pings a ' +
       'Sandbox sends on a timer. A turn with anything else open is never cut: a subagent, a ' +
       'question, a tool of the coordinator or of another MCP server, or a tool Runtime does not ' +
-      'know. Applies where `model-silence-seconds` does, and reached it does the same: the ' +
+      'know. It also bounds a turn with nothing open while its stream has not shown that it ' +
+      'reports a tool call when the call starts: before the first call of a worker, and for a ' +
+      'harness that reports a call only at its end. Reached: the ' +
       'exact execution is stopped and the turn goes on in the same session.',
   ),
   spec(
@@ -247,7 +253,7 @@ export const RUNTIME_LIMITS = Object.freeze([
     'count',
     3,
     'Driver attempts in a row that fail with one unchanged cause and no progress, when the run ' +
-      'authors no driverRetry.maxCauseFailures; also silent turns of one worker, and the timed-out acquires of one sandbox that ' +
+      'authors no driverRetry.maxCauseFailures; also silent turns of one worker, silent answers of one Router request, and the timed-out acquires of one sandbox that ' +
       'never appeared. Reached: the node stops repeated-failure (an opted-in root pauses instead). ' +
       'A subscription usage limit never counts: it waits for its seat. A rate limit or placement ' +
       'refusal on a run with a deadline never counts.',

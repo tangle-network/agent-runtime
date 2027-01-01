@@ -9,7 +9,7 @@ import { readSeam } from './executor-seams'
 import { createInbox } from './inbox'
 import { attestRuntimeOwnedExecutor, newExecutionAttemptId } from './materialization'
 import type { ProfileCodeModeSettings, ProfileModelExecutionSettings } from './model-policy'
-import { routerRequestIdentity } from './router-executor-request'
+import { nodeUnderDollarLimit, routerRequestIdentity } from './router-executor-request'
 import { exactRouterModel, routerProfileExecution } from './router-profile-execution'
 import { runRouterToolLoop } from './router-tool-loop'
 import { createRouterTranscript } from './router-transcript'
@@ -133,6 +133,7 @@ export const routerToolsInlineExecutor: ExecutorFactory<unknown> = (spec, ctx) =
             enabledToolNames,
             maxTurns,
             requestIdentity,
+            underDollarLimit: () => nodeUnderDollarLimit(ctx),
             executor,
             inbox,
             transcript,

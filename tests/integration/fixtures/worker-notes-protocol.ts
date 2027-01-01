@@ -10,6 +10,7 @@ export type NoteScenario =
   | 'parked'
   | 'silent-worker'
   | 'silent-lead'
+  | 'silent-start'
 
 export interface CloudState {
   /** The input of each turn the lead was given. */
@@ -55,4 +56,5 @@ export interface CoordinatorInput {
   readonly heartbeatMs?: number
   readonly stallAfterMs?: number
   readonly modelSilenceSeconds?: number
+  readonly openToolSilenceSeconds?: number
 }

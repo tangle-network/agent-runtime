@@ -8,6 +8,8 @@ import {
   streamRouterChatWithTools,
   streamRouterChatWithUsage,
 } from '../router-client'
+import { routerTransportAttemptsFromError } from '../router-http-transport'
+import { askPastSilence, requestPastSilence } from '../router-silence'
 import { cloneTokenUsage, promptCacheTokenClasses, zeroTokenUsage } from '../util'
 import { linkAbort } from './abortable'
 import { localAbortCancellation } from './executor-local-cancellation'
@@ -23,6 +25,7 @@ import {
 import { addResourceSpend } from './resources'
 import {
   assertObservedRouterModel,
+  nodeUnderDollarLimit,
   routerGenerationOptions,
   routerRequestIdentity,
   routerTransportConfig,
@@ -70,49 +73,63 @@ export const routerInlineExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
         transcript.observe(messages)
         const started = Date.now()
         const linked = linkAbort(signal, controller.signal).signal
-        recordRuntimeOwnedProviderAttemptStart(executor)
-        const r = await observeModelRequest(executorObservation(ctx), model, () =>
-          runRouterTransport<RouterChatResult | RouterChatToolsResult>(
-            'routerInlineExecutor',
-            () =>
-              seam.tools
-                ? (profileExecution.stream === true
-                    ? streamRouterChatWithTools
-                    : routerChatWithTools)(
-                    routerTransportConfig(seam, model, profileExecution.retry),
-                    messages,
-                    seam.tools,
-                    {
-                      ...(profileExecution.temperature !== undefined
-                        ? { temperature: profileExecution.temperature }
-                        : {}),
-                      ...(linked ? { signal: linked } : {}),
-                      ...(profileExecution.toolChoice
-                        ? { toolChoice: profileExecution.toolChoice }
-                        : {}),
-                      ...routerGenerationOptions(profileExecution),
-                      ...requestIdentity,
-                    },
-                  )
-                : (profileExecution.stream === true
-                    ? streamRouterChatWithUsage
-                    : routerChatWithUsage)(
-                    routerTransportConfig(seam, model, profileExecution.retry),
-                    messages,
-                    {
-                      ...(profileExecution.temperature !== undefined
-                        ? { temperature: profileExecution.temperature }
-                        : {}),
-                      ...(linked ? { signal: linked } : {}),
-                      // Only "none" can reach the no-tool path: validation above rejects auto and
-                      // required without enabled tools, and "none" is a text-only completion here.
-                      ...(profileExecution.toolChoice === 'none' ? { toolChoice: 'none' } : {}),
-                      ...routerGenerationOptions(profileExecution),
-                      ...requestIdentity,
-                    },
-                  ),
-          ),
-        )
+        const ask = (identity: typeof requestIdentity) => {
+          recordRuntimeOwnedProviderAttemptStart(executor)
+          return observeModelRequest(executorObservation(ctx), model, () =>
+            runRouterTransport<RouterChatResult | RouterChatToolsResult>(
+              'routerInlineExecutor',
+              () =>
+                seam.tools
+                  ? (profileExecution.stream === true
+                      ? streamRouterChatWithTools
+                      : routerChatWithTools)(
+                      routerTransportConfig(seam, model, profileExecution.retry),
+                      messages,
+                      seam.tools,
+                      {
+                        ...(profileExecution.temperature !== undefined
+                          ? { temperature: profileExecution.temperature }
+                          : {}),
+                        ...(linked ? { signal: linked } : {}),
+                        ...(profileExecution.toolChoice
+                          ? { toolChoice: profileExecution.toolChoice }
+                          : {}),
+                        ...routerGenerationOptions(profileExecution),
+                        ...identity,
+                      },
+                    )
+                  : (profileExecution.stream === true
+                      ? streamRouterChatWithUsage
+                      : routerChatWithUsage)(
+                      routerTransportConfig(seam, model, profileExecution.retry),
+                      messages,
+                      {
+                        ...(profileExecution.temperature !== undefined
+                          ? { temperature: profileExecution.temperature }
+                          : {}),
+                        ...(linked ? { signal: linked } : {}),
+                        // Only "none" can reach the no-tool path: validation above rejects auto and
+                        // required without enabled tools, and "none" is a text-only completion here.
+                        ...(profileExecution.toolChoice === 'none' ? { toolChoice: 'none' } : {}),
+                        ...routerGenerationOptions(profileExecution),
+                        ...identity,
+                      },
+                    ),
+            ),
+          )
+        }
+        // Each silent answer may have cost something that no receipt says.
+        let silent = 0
+        let closedAttempts = 0
+        const r = await askPastSilence({
+          model,
+          underDollarLimit: () => nodeUnderDollarLimit(ctx),
+          ask: (before) => ask(requestPastSilence(requestIdentity, before)),
+          onSilent: (error) => {
+            silent += 1
+            closedAttempts += routerTransportAttemptsFromError(error) ?? 1
+          },
+        })
         if (r.model !== undefined) recordRuntimeOwnedProviderModel(executor, r.model)
         transcript.reply({ content: r.content, toolCalls: 'toolCalls' in r ? r.toolCalls : [] })
         const spent: Spend = {
@@ -126,15 +143,15 @@ export const routerInlineExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
               })
             : zeroTokenUsage(),
           usd: r.billedCostUsd ?? 0,
-          ...(r.usage ? {} : { tokensKnown: false }),
-          ...(r.billedCostUsd === undefined ? { usdKnown: false } : {}),
+          ...(r.usage && !silent ? {} : { tokensKnown: false }),
+          ...(r.billedCostUsd === undefined || silent ? { usdKnown: false } : {}),
           ms: Date.now() - started,
         }
         assertObservedRouterModel(r.model, model, 'routerInlineExecutor')
         const out = {
           content: r.content ?? '',
           ...(r.model !== undefined ? { model: r.model } : {}),
-          transportAttempts: r.transportAttempts,
+          transportAttempts: closedAttempts + r.transportAttempts,
           ...(r.costUsd !== undefined ? { estimatedCostUsd: r.costUsd } : {}),
           ...(r.cache ? { promptCache: r.cache } : {}),
           ...(r.usage?.reasoning !== undefined ? { reasoningTokens: r.usage.reasoning } : {}),
