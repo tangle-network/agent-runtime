@@ -432,14 +432,17 @@ describe('runWorktreeHarness profile materialization', () => {
           ) as Record<string, unknown>
           expect(settings).toHaveProperty('hooks')
           expect(options.invocation?.args).toEqual(
-            expect.arrayContaining([
-              '--mcp-config',
-              paths.mcp,
-              '--strict-mcp-config',
-              '--settings',
-              paths.settings,
-            ]),
+            expect.arrayContaining(['--mcp-config', paths.mcp, '--strict-mcp-config']),
           )
+          // One value: the profile's hooks, and the switches for the account's own tools.
+          const args = options.invocation?.args ?? []
+          expect(count(args.join('\n'), '--settings')).toBe(1)
+          expect(JSON.parse(args[args.indexOf('--settings') + 1] ?? '')).toEqual({
+            ...settings,
+            disableClaudeAiConnectors: true,
+            syncClaudeAiPlugins: false,
+            syncClaudeAiSkills: false,
+          })
           const prompt = options.invocation?.args[1] ?? ''
           expect(count(prompt, resourceInstructionMarker)).toBe(1)
           expect(prompt).not.toContain('DIRECT_SYSTEM_a3563f03')

@@ -20,7 +20,7 @@
 
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { rm, rmdir, stat } from 'node:fs/promises'
+import { readFile, rm, rmdir, stat } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import {
@@ -52,6 +52,7 @@ import {
   harnessSupportsReasoningEffort,
   type LocalHarness,
   requireLocalHarness,
+  withProfileFlags,
 } from './local-harness-invocation'
 import { type LocalHarnessResult, runLocalHarness } from './local-harness-process'
 import {
@@ -528,7 +529,12 @@ async function spawnProfiledHarness(args: {
     taskPrompt: args.taskPrompt,
     invocation: {
       ...invocation,
-      args: [...invocation.args, ...args.applied.flags.map(publicPlanString)],
+      args: await withProfileFlags(
+        args.harness,
+        invocation.args,
+        args.applied.flags.map(publicPlanString),
+        (relPath) => readFile(resolve(args.workspacePath, relPath), 'utf8'),
+      ),
     },
     env: { ...callerEnv(args.env), ...resolvePublicPlanEnv(args.applied.env) },
     ...(args.codexReproducible ? { codexReproducible: true } : {}),

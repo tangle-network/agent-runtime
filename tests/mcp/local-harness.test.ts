@@ -251,6 +251,29 @@ function retainTransportReceipt(name: string, receipt: unknown): void {
 }
 
 describe('runLocalHarness', () => {
+  it("starts Claude without its account's connectors, plugins and skills", async () => {
+    let started: { args: readonly string[]; env?: NodeJS.ProcessEnv } | undefined
+    await runLocalHarness({
+      harness: 'claude-code',
+      cwd: tmpdir(),
+      taskPrompt: 'task',
+      // A caller's environment never turns them on again.
+      env: { ENABLE_CLAUDEAI_MCP_SERVERS: 'true', CLAUDE_CODE_SYNC_SKILLS: '1' },
+      spawn: (_command, args, options) => {
+        started = { args, env: options.env }
+        return makeFakeChild({ exitCode: 0 })
+      },
+    })
+    const args = started?.args ?? []
+    expect(JSON.parse(args[args.indexOf('--settings') + 1] ?? '')).toEqual({
+      disableClaudeAiConnectors: true,
+      syncClaudeAiPlugins: false,
+      syncClaudeAiSkills: false,
+    })
+    expect(started?.env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false')
+    expect(started?.env?.CLAUDE_CODE_SYNC_SKILLS).toBeUndefined()
+  })
+
   it.each([
     { bom: false, blank: false },
     { bom: true, blank: false },
@@ -292,7 +315,11 @@ describe('runLocalHarness', () => {
         const receipt = JSON.parse(result.stdout)
         expect(result.exitCode).toBe(0)
         expect(result.stderr).toBe('human harness header\n')
-        expect(receipt.args).toEqual(['exec', blank ? taskPrompt : '-'])
+        // The apps and plugins of the account that signed in stay out of an agent's run.
+        // `connectors` is the old name of `apps`: left on in a config.toml, it turns them on again.
+        expect(receipt.args.slice(0, 2)).toEqual(['exec', blank ? taskPrompt : '-'])
+        for (const feature of ['apps', 'connectors', 'plugins', 'remote_plugin'])
+          expect(receipt.args).toContain(`features.${feature}=false`)
         expect(receipt.bytes).toBe(blank ? 0 : Buffer.byteLength(invocation.prompt) + (bom ? 3 : 0))
         expect(receipt.sha256).toBe(createHash('sha256').update(invocation.prompt).digest('hex'))
         expect(() => process.kill(receipt.pid, 0)).toThrow(

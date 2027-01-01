@@ -228,6 +228,58 @@ export function harnessMaterializesProfileMcp(harness: LocalHarness): boolean {
   return !('refused' in HARNESS_CONFIG_ROWS[harness].mcp)
 }
 
+/** A Codex sign-in brings the apps its owner connected (mail, chat, code). An agent gets the tools
+ * its profile names, not those. `connectors` is the old name of `apps`: Codex applies the names in
+ * alphabetical order, so one left on in a config.toml would turn the apps on again. */
+const CODEX_WITHOUT_ACCOUNT_APPS = ['apps', 'connectors', 'plugins', 'remote_plugin'].flatMap(
+  (feature) => ['-c', `features.${feature}=false`],
+)
+
+/** The same for a Claude sign-in: its connectors, and the plugins and skills of its account. They
+ * stand on the start line, above a project's own settings file. */
+const CLAUDE_WITHOUT_ACCOUNT_APPS = {
+  disableClaudeAiConnectors: true,
+  syncClaudeAiPlugins: false,
+  syncClaudeAiSkills: false,
+}
+
+/** What a harness needs in its environment for the same end; `undefined` removes a variable. */
+export const WITHOUT_ACCOUNT_APPS_ENV: Partial<
+  Record<LocalHarness, Readonly<Record<string, string | undefined>>>
+> = {
+  'claude-code': {
+    ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+    CLAUDE_CODE_SYNC_PLUGINS: undefined,
+    CLAUDE_CODE_SYNC_SKILLS: undefined,
+  },
+}
+
+/**
+ * A harness invocation's arguments with a materialized profile's flags behind them. Claude reads
+ * one `--settings`, and a profile with hooks brings its own file, so both become one value in
+ * which the account switches win.
+ */
+export async function withProfileFlags(
+  harness: LocalHarness,
+  args: readonly string[],
+  flags: readonly string[],
+  readWorkspaceFile: (relPath: string) => Promise<string>,
+): Promise<string[]> {
+  const at = flags.indexOf('--settings')
+  if (harness !== 'claude-code' || at < 0) return [...args, ...flags]
+  const path = flags[at + 1]
+  const rest = [...flags.slice(0, at), ...flags.slice(at + 2)]
+  if (path === undefined || rest.includes('--settings')) {
+    throw new Error('harnessInvocation: a Claude profile takes exactly one settings file')
+  }
+  const merged = JSON.stringify({
+    ...(JSON.parse(await readWorkspaceFile(path)) as Record<string, unknown>),
+    ...CLAUDE_WITHOUT_ACCOUNT_APPS,
+  })
+  const own = args.lastIndexOf('--settings') + 1
+  return [...args.slice(0, own), merged, ...args.slice(own + 1), ...rest]
+}
+
 export function buildHarnessArgs(
   harness: LocalHarness,
   taskPrompt: string,
@@ -251,6 +303,10 @@ export function buildHarnessArgs(
       throw new Error('harnessInvocation: codexReproducible requires the Codex harness')
     }
     args.push(...CODEX_REPRODUCIBLE_ARGS)
+  } else if (harness === 'codex') {
+    args.push(...CODEX_WITHOUT_ACCOUNT_APPS)
+  } else if (harness === 'claude-code') {
+    args.push('--settings', JSON.stringify(CLAUDE_WITHOUT_ACCOUNT_APPS))
   }
   return args
 }
