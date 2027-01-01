@@ -10,6 +10,7 @@ const json = (value: unknown) => fence('json', JSON.stringify(value))
 const bare = '{"approved":true}'
 const [draft, answer] = [{ approved: false }, { approved: true }]
 const quoted = { body: 'Use:\n```ts\nx()\n```' }
+const checks = Array.from({ length: 2000 }, (_, id) => ({ id }))
 const drafted = `Draft:\n${json(draft)}\n`
 
 type FinalJsonCase = readonly [rule: string, message: string, settles: unknown]
@@ -25,6 +26,11 @@ export const finalJsonCases: readonly FinalJsonCase[] = [
   ['a json fence inside a longer fence', `\`\`\`\`md\n${json(answer)}\n\`\`\`\``, answer],
   ['an object after prose', `Reasons.\n\n${JSON.stringify(answer, null, 2)}`, answer],
   ['an unlabelled fence after prose', `Reasons.\n${fence('', bare)}`, answer],
+  [
+    'a long list of objects, one on each line',
+    `Result:\n{"checks":[\n${checks.map((check) => JSON.stringify(check)).join(',\n')}\n]}`,
+    { checks },
+  ],
   ['a list in a json fence', json([1]), [1]],
 
   // A draft before the answer is superseded, by an empty object too.
@@ -67,7 +73,31 @@ export const finalJsonCases: readonly FinalJsonCase[] = [
   ['a cut-off later object', `${drafted}Corrected:\n{"approved`, refused],
   ['a cut-off opening brace', `${drafted}Corrected:\n{`, refused],
   ['a list cut off after its first member', `Result:\n{"checks":[\n${bare}`, refused],
+  ['an object cut off after its first key', `Result:\n{"review":\n${bare}`, refused],
+  ['an object cut off after a key and a space', `Result:\n{"review" :\n${bare}`, refused],
+  ['a list cut off after a null', `[null,\n${bare}`, refused],
+  ['a list cut off after a member, a space and a comma', `[{"id":1} ,\n${bare}`, refused],
+  ['a list cut off before a comma', `[{"id":1}\n${bare}`, refused],
+  ['a list cut off inside another list', `{"rows":[[1,2],\n[\n${bare}`, refused],
+  [
+    'an object cut off after a string with brackets',
+    `{"note":"a } and a ]",\n"review":\n${bare}`,
+    refused,
+  ],
+  ['an object cut off inside a string', `{"note":"All good\n${bare}`, refused],
+  [
+    'an object cut off after a string with open quotes',
+    `{"note":"say "hi"","review":\n${bare}`,
+    refused,
+  ],
   ['a list cut off after a later member', `{"checks":[\n{"id":1},\n${bare}`, refused],
+
+  // Prose before an object that leaves no JSON open.
+  ['a quoted word and a colon', `The "answer":\n${bare}`, answer],
+  ['a citation and a comma', `As shown in [1],\n${bare}`, answer],
+  ['a half-open interval', `For x in [0, 1):\n${bare}`, answer],
+  ['a quoted brace', `It starts with a "{" sign:\n${bare}`, answer],
+  ['code that was cut off', `if (x) {\n  return\n\n${bare}`, answer],
 
   // What follows an answer without competing with it.
   ['program output', `${json(answer)}\nIt printed:\n${fence('', '42')}`, answer],
