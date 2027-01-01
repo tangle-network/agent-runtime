@@ -9,6 +9,7 @@ import { environmentGone, environmentMissing } from '../retained-interactive-lif
 import { awaitAbortable } from '../retained-run-binding'
 import { releaseTarget } from '../retained-run-start'
 import type { TeardownAnswer } from '../supervise/deadline'
+import { environmentPlaceOf } from '../supervise/environment-places'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import type { EnvironmentTeardownReceipt } from '../supervise/types'
 import type { ProviderExecutorScope } from './provider-executor-state'
@@ -79,8 +80,15 @@ async function attemptDestroy(
       detail: "kept with its files for the run's owner",
       permanent: true,
     }
-  if (!state.destroyed && !state.environment && scope.retention?.continued && state.kept) {
-    // It ended before it reached the environment it was to go on in.
+  if (
+    !state.destroyed &&
+    !state.environment &&
+    scope.retention?.continued &&
+    state.kept &&
+    environmentPlaceOf(scope.ctx)?.handBack === undefined
+  ) {
+    // It ended before it reached the environment it was to go on in. A run that bounds its
+    // environments hands that one back to the worker before, whose workspace receipt decides.
     const { environmentId } = state.kept.at
     try {
       const options = cleanupSignal && { signal: cleanupSignal }
