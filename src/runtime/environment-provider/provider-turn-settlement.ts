@@ -4,7 +4,10 @@ import type { SandboxOutcomeCarrier } from '../sandbox-outcome'
 import { CheckUnavailableError } from '../supervise/completion-gate'
 import { errorText } from '../supervise/error-message'
 import { contentRef, turnFailureOf } from '../supervise/executor-outcome'
-import { RetainedExecutionPendingError } from '../supervise/retained-executor'
+import {
+  RetainedExecutionPendingError,
+  TranscriptNotSavedError,
+} from '../supervise/retained-executor'
 import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
 import { unaffordableSignal, unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
@@ -247,8 +250,9 @@ export class ProviderTurnSettlement {
     await this.commit(settled)
   }
 
-  /** Commit the result durably once; its transcript persists after it. A persistence throw
-   *  reaches `fail`, which reports the committed turn as pending and keeps the source. */
+  /** Commit the result durably once; its transcript persists after it. A transcript that could not
+   *  be saved keeps the source, and the turn is finished. Any other persistence throw reaches
+   *  `fail`, which reports the committed turn as pending. */
   private async commit(settled: ExecutorResult<unknown>): Promise<void> {
     const { args } = this
     this.commitStarted = true
@@ -258,8 +262,13 @@ export class ProviderTurnSettlement {
     }
     args.scope.state.fileOutput?.resultCommitted()
     this.settled = settled
-    if (this.retained)
-      await persistProviderHarnessTranscript(args.scope, args.task, settled, args.retention)
+    if (this.retained) {
+      try {
+        await persistProviderHarnessTranscript(args.scope, args.task, settled, args.retention)
+      } catch (error) {
+        if (!(error instanceof TranscriptNotSavedError)) throw error
+      }
+    }
     args.scope.state.pending = false
     args.scope.state.artifact = settled
   }

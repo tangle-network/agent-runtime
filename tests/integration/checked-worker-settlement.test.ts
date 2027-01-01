@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -108,8 +109,9 @@ it.each([
         }
       },
       create: async (input) => {
-        // Runtime gives a streamed turn's create no key.
-        const idempotencyKey = input.idempotencyKey ?? `streamed-${made.size}`
+        // Runtime gives a streamed turn's create no key. Runtime remembers by id, in this process,
+        // that a machine closed without proof, so no two cases may share an id, as no provider does.
+        const idempotencyKey = input.idempotencyKey ?? `streamed-${randomUUID()}`
         const environment = await native.create({ ...input, idempotencyKey })
         made.add(environment.id)
         pin(environment.id, input)

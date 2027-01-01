@@ -208,7 +208,14 @@ class ScopeSpawner<Out> {
     request: SpawnRequest<C>,
   ): KeyedReuse<C> | SpawnResult<C> {
     const { opts, recovery } = request
-    if (opts.returnTo !== undefined) return this.resolveReturn(request, opts.returnTo)
+    if (opts.returnTo !== undefined) {
+      if (opts.key !== undefined)
+        throw new ValidationError(
+          'scope.spawn: `returnTo` takes no `key`: a key names work that is done once, and a worker ' +
+            'that is called back works again',
+        )
+      return this.resolveReturn(request, opts.returnTo)
+    }
     if (opts.key === undefined) return {}
     const existing = this.keys.get(opts.key)
     if (existing?.state === 'in-doubt' && recovery?.spawned.id !== existing.id) {
@@ -448,6 +455,9 @@ class ScopeSpawner<Out> {
         reachableOnce()
       },
       onMachine: (report) => applyMachineReport(live, report, now(), this.deps.tellReach),
+      onTurnEnded: (ended) => {
+        live.turnEnded = ended
+      },
     })
     const executor = resolved.value(child.spec, ctx) as Executor<C>
     const ownedTreeRoot = runtimeOwnedNestedDriverTreeRoot(executor, args.root, id)
@@ -478,6 +488,10 @@ class ScopeSpawner<Out> {
     recordChildCancellation(live, executor, controller)
     child.admission.onStatus = (status) => {
       live.status = status === 'running' && live.machineWait !== undefined ? 'acquiring' : status
+    }
+    child.admission.onSeat = (open) => {
+      if (open) tellReachable()
+      else this.deps.tellReach({ id, state: 'seat-paused' })
     }
     child.admission.onStarted = () => setImmediate(tellReachable)
     children.set(id, live)

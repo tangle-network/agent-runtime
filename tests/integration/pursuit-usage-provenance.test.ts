@@ -357,8 +357,9 @@ describe('pursuit projection usage and totals', () => {
     const { server, url } = await usageServer()
     const context = createFileRunContext(runDir, { withDriver: true })
     const observer = new FileObserverJournal(join(runDir, 'observer.jsonl'), 'pursuit:floor')
+    // A share of what the hirer has left: a lead cannot give away tokens that it has used.
     const run = (scope: Scope<unknown>, agent: Agent<unknown, unknown>, label: string) =>
-      hire(scope, agent, label, { maxTokens: 20_000 })
+      hire(scope, agent, label, { maxTokens: Math.floor(scope.budget.tokensLeft / 2) })
     const lead = (name: string, act: (scope: Scope<unknown>) => Promise<unknown>) =>
       driverChild(
         testAgentProfile(name),
@@ -791,8 +792,14 @@ describe('pursuit projection usage and totals', () => {
                 label: `worker-${label}`,
                 budget: { maxIterations },
               })
-              if (!hired.ok) known.push(hired.reason)
-              else known.push((await scope.next())?.spent.usdKnown !== false)
+              if (!hired.ok) {
+                known.push(hired.reason)
+                continue
+              }
+              // A failed worker's settlement carries no use; its row in the tree does.
+              const settled = await scope.next()
+              const row = scope.view.nodes.find(({ id }) => id === settled?.handle.id)
+              known.push(row?.spent.usdKnown !== false)
             }
             stop = scope.budget.usdStop
             return 'root'

@@ -75,7 +75,8 @@ export interface SpawnOpts {
   /**
    * Go on in the environment and session of this finished child, with this spawn's task as its next
    * instruction. A NEW node with its own budget and result (`prior.state: 'continued'`). It needs
-   * the same profile. Throws when that child keeps no computer (any more).
+   * the same profile. Throws when that child keeps no computer (any more), and with a `key`, whose
+   * work is done once.
    */
   readonly returnTo?: NodeId
 }

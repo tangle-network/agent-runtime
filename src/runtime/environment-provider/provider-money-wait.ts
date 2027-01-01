@@ -44,6 +44,7 @@ import {
   computerHolder,
   computerOf,
   type KeptComputer,
+  type LostComputer,
   lostComputer,
   SWITCH_MS,
 } from './kept-computer'
@@ -73,6 +74,9 @@ export interface RefusedTurn {
 const iso = (ms: number): string => new Date(ms).toISOString()
 
 export class MoneyWait {
+  /** Its provider has the computer no longer, so no later process can go on in it. */
+  private gone = false
+
   constructor(
     private readonly scope: ProviderExecutorScope,
     private readonly signal: AbortSignal,
@@ -122,8 +126,8 @@ export class MoneyWait {
       await this.wake(computer, Math.max(SWITCH_MS, left), report)
     } catch (error) {
       this.throwIfAborted()
-      if ((await lostComputer(this.scope.provider, computer, error, this.signal)) === 'other files')
-        throw await this.otherFiles(error, retention, computer, moneySince)
+      const lost = await lostComputer(this.scope.provider, computer, error, this.signal)
+      if (lost !== undefined) throw await this.lost(lost, error, retention, computer, moneySince)
       await this.untilAwake(error, retention, refusedForMoney(false))
     } finally {
       state.waitingNote = undefined
@@ -141,20 +145,23 @@ export class MoneyWait {
     if (end !== undefined) throw this.ended(end, retention)
   }
 
-  /** End a worker that was to go on in a computer which came back with other files. */
-  async otherFiles(
+  /** End a worker that was to go on in a computer which is lost. */
+  async lost(
+    how: LostComputer,
     error: unknown,
     retention: RetainedExecutorContext,
     computer: KeptComputer,
     moneySince?: string,
   ): Promise<Error> {
-    const end = await this.endWithOtherFiles(unwoken(error, 0), retention, moneySince, computer)
+    const end = await this.endLost(how, unwoken(error, 0), retention, moneySince, computer)
     return this.ended(end, retention)
   }
 
-  /** The error of a worker without a refused turn to settle with. */
+  /** The error of a worker without a refused turn to settle with. A later resume has nothing to do
+   *  for one that never began or whose computer is gone, unless a turn of it may run. */
   private ended(end: string, retention: RetainedExecutorContext): Error {
-    if (!notBegun(retention)) return new Error(end)
+    const sent = retention.admissions.length > 0
+    if (sent || !(this.gone || notBegun(retention))) return new Error(end)
     this.scope.state.pending = false
     return new TurnNotStartedError(end, true)
   }
@@ -243,15 +250,8 @@ export class MoneyWait {
           this.throwIfAborted()
           last = unwoken(error, turn.attempt)
           const lost = await lostComputer(provider, computer, error, this.signal)
-          if (lost === 'other files')
-            return await this.endWithOtherFiles(last, retention, moneySince, computer)
-          if (lost === 'gone')
-            return await this.end(
-              last,
-              retention,
-              'The computer of this worker is gone at its provider. The worker had waited for ' +
-                `the payer's money since ${moneySince}.`,
-            )
+          if (lost !== undefined)
+            return await this.endLost(lost, last, retention, moneySince, computer)
         }
       }
     } finally {
@@ -299,13 +299,20 @@ export class MoneyWait {
     return await this.leave(last, retention, moneySince, computer, files)
   }
 
-  /** A computer that came back with files that are not the worker's gets no turn. */
-  private endWithOtherFiles(
+  /** A computer that is gone, or came back with files that are not the worker's, gets no turn. */
+  private endLost(
+    how: LostComputer,
     last: RefusedTurn,
     retention: RetainedExecutorContext,
     moneySince: string | undefined,
     computer: KeptComputer,
   ): Promise<string> {
+    if (how === 'gone') {
+      this.gone = true
+      const gone = 'The computer of this worker is gone at its provider'
+      const waited = moneySince ? `. It had waited for the payer's money since ${moneySince}` : ''
+      return this.end(last, retention, `${gone}${waited}.`)
+    }
     const line =
       'The computer of this worker did not come back with the files it had when it stopped, so ' +
       `it gets no further turn: ${last.cause}. What it has now is`

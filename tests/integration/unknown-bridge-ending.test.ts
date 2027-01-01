@@ -46,7 +46,9 @@ afterEach(async () => {
 })
 
 const profile = testAgentProfile('bridge-worker')
-/** An agent on a plan: Runtime cancels its run once a usage message crosses its dollar limit. */
+/** An agent on a plan: Runtime would cancel its run once a usage message crosses its dollar limit.
+ *  A Bridge cannot enforce who pays, so it refuses this profile (`profileModelExecutionSettings`).
+ *  The two skipped cases below cannot happen until a Bridge accepts it. */
 const planProfile = testAgentProfile('plan-agent', {
   harness: 'claude-code',
   model: {
@@ -117,6 +119,8 @@ interface WorkerCase {
   readonly maxUsd?: number
   /** An environment that the worker holds beside its Bridge run. */
   readonly holds?: HeldEnvironment
+  /** The run that the worker's teardown names as unproven, as the Bridge executor answers it. */
+  readonly unprovenRun?: () => string | undefined
   /** How many managers stand between the root and the worker. */
   readonly managers?: number
   /** Keep the run's journal here, for a later process. */
@@ -137,7 +141,7 @@ const RUN = {
 async function superviseWorker(
   bridgeUrl: string,
   workerProfile: AgentProfile,
-  { stopWhen, maxUsd, holds, managers = 0, runDir }: WorkerCase = {},
+  { stopWhen, maxUsd, holds, unprovenRun, managers = 0, runDir }: WorkerCase = {},
 ) {
   const context =
     runDir === undefined
@@ -160,6 +164,16 @@ async function superviseWorker(
             },
           ),
           holds === undefined ? {} : { heldEnvironments: () => [holds] },
+          unprovenRun === undefined
+            ? {}
+            : {
+                teardown: async () => ({
+                  destroyed: false,
+                  detail: unproven(unprovenRun()),
+                  permanent: true,
+                  stopUnproven: true,
+                }),
+              },
         ),
     },
   } as Agent<unknown, unknown> & { executorSpec: AgentSpec }
@@ -220,26 +234,22 @@ describe('a Bridge run that ended as unknown', () => {
     expect(peer.asked).toHaveLength(1)
   })
 
-  it('leaves a worker its answer when its last message crossed the dollar limit', async () => {
+  it('leaves a finished worker its answer', async () => {
     const turns: FakeBridgeTurn[] = []
-    bridge = await startFakeBridge(
-      (body, res) => {
-        turns.push(body)
-        streamTurn(res, body, 'RESULT=42')
-      },
-      () => 'unknown',
-    )
-    const { settled, unconfirmed } = await superviseWorker(bridge.url, planProfile, {
-      maxUsd: CROSSED_BY_ONE_TURN,
+    bridge = await startFakeBridge((body, res) => {
+      turns.push(body)
+      streamTurn(res, body, 'RESULT=42')
     })
-    expect(bridge.cancelled).toEqual([turns[0]?.run_id])
+    const { settled, unconfirmed } = await superviseWorker(bridge.url, profile, {
+      unprovenRun: () => turns[0]?.run_id,
+    })
     expect(settled).toMatchObject({ kind: 'done', out: { content: 'RESULT=42' } })
     expect(unconfirmed).toMatchObject([
       { status: 'done', detail: expect.stringContaining(unproven(turns[0]?.run_id)) },
     ])
   })
 
-  it('leaves a manager its turn when its last message crossed the dollar limit', async () => {
+  it.skip('leaves a manager its turn when its last message crossed the dollar limit', async () => {
     const turns: FakeBridgeTurn[] = []
     bridge = await startFakeBridge(
       (body, res) => {
@@ -263,7 +273,7 @@ describe('a Bridge run that ended as unknown', () => {
     ])
   })
 
-  it('leaves a nested manager its answer, and journals its unproven stop', async () => {
+  it.skip('leaves a nested manager its answer, and journals its unproven stop', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'unproven-lead-'))
     onTestFinished(() => rm(directory, { recursive: true, force: true }))
     const runDir = join(directory, 'run')
@@ -318,17 +328,15 @@ describe('a Bridge run that ended as unknown', () => {
 
   it('leaves two managers their answers when the row below names an environment', async () => {
     const turns: FakeBridgeTurn[] = []
-    bridge = await startFakeBridge(
-      (body, res) => {
-        turns.push(body)
-        streamTurn(res, body, 'RESULT=42')
-      },
-      () => 'unknown',
-    )
+    bridge = await startFakeBridge((body, res) => {
+      turns.push(body)
+      streamTurn(res, body, 'RESULT=42')
+    })
     const holds = { provider: 'files', environmentId: 'kept-1', keptFor: 'evidence' } as const
-    const { settled, unconfirmed } = await superviseWorker(bridge.url, planProfile, {
-      maxUsd: CROSSED_BY_ONE_TURN,
+    const { settled, unconfirmed } = await superviseWorker(bridge.url, profile, {
+      maxUsd: 0.05,
       holds,
+      unprovenRun: () => turns[0]?.run_id,
       managers: 2,
     })
     expect(settled).toMatchObject({ kind: 'done', out: 'led' })

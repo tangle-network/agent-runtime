@@ -84,6 +84,8 @@ export class ProviderExecutorState {
   transcriptPreservationRequired = false
   /** A capture existed but its durable writer failed. A later read alone cannot repay this debt. */
   transcriptPersistenceFailed = false
+  /** The save of that capture that runs now. */
+  transcriptRepair: Promise<void> | undefined
   /** Any open workspace, file-output or transcript custody debt keeps the source environment. */
   get sourcePreservationRequired(): boolean {
     return (

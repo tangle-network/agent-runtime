@@ -196,6 +196,9 @@ export interface ChildAdmission {
   readonly ticket: ReservationTicket
   rehomed?: Spend
   onStatus?: (status: NodeStatus) => void
+  /** Called when its model seat closes or its reopen time moves, after that is journaled, and when
+   *  it has a seat again. */
+  onSeat?: (open: boolean) => void
   /** Called once the executor took its first step, when it may have opened its inbox. */
   onStarted?: () => void
   prepareAccounting?: (closing?: boolean) => Promise<void>
@@ -236,6 +239,8 @@ export interface LiveChild {
   /** It waits for money between two turns. It is not stalled, and a run that stops leaves it to its
    *  resume. */
   waitsForMoney?: boolean
+  /** Its agent is done, and Runtime saves and checks the work: no silence of the agent's. */
+  turnEnded?: boolean
   failure?: RuntimeFailureCause
   runtime: NodeSnapshot['runtime']
   readonly ownedTreeRoot?: NodeId

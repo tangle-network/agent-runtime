@@ -1,6 +1,6 @@
 import { contentAddress, contentAddressInSlices } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
-import { persistHarnessTranscript } from '../harness-transcript'
+import { type HarnessTranscriptCapture, persistHarnessTranscript } from '../harness-transcript'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { budgetUsd, chargedTokens, usdLimitHolds } from '../util'
 import { budgetLeases, type ReservationTicket } from './budget'
@@ -15,6 +15,7 @@ import {
   type RetainedChildRecovery,
   type RetainedExecutorContext,
   type RetainedMoneyWait,
+  TranscriptNotSavedError,
 } from './retained-executor'
 import { MoneyRefusals, type RunMoney } from './run-money'
 import { DEFAULT_BUDGET_STOP_HOLD_MS } from './scope-capabilities'
@@ -89,6 +90,7 @@ export function createChildRetention({
   let inputSeq = recovery?.continuation?.inputSeq ?? ordinal
   let modelChanges: AcceptedModelChange[] = []
   let pauseSeq = 0
+  let unsavedCapture: HarnessTranscriptCapture | undefined
   // When the wait for money began that the running invocation follows, and the one its own refusal
   // is part of.
   const moneyWait = recovery?.continuation?.moneyWait
@@ -289,6 +291,10 @@ export function createChildRetention({
       // A settled invocation has already committed its result; a failed one may have none.
       // Capture remains legal after abort and finishes before a continuation journals its input.
       const harnessTranscript = await persistHarnessTranscript(capture, args.blobs)
+      const unsaved = harnessTranscript.status === 'unavailable' && capture.status !== 'unavailable'
+      // Each release saves it again, and one record names the gap.
+      if (unsaved && unsavedCapture === capture)
+        throw new TranscriptNotSavedError('provider transcript capture could not be persisted')
       await recordHarnessTranscriptEvidence({
         node: childNode(args, { id, attemptId, identity }),
         task,
@@ -300,9 +306,10 @@ export function createChildRetention({
         blobs: args.blobs,
         now,
       })
-      if (harnessTranscript.status === 'unavailable' && capture.status !== 'unavailable')
-        throw new ValidationError('provider transcript capture could not be persisted')
       readLive().transcriptEvidenceRecorded = true
+      unsavedCapture = unsaved ? capture : undefined
+      if (unsaved)
+        throw new TranscriptNotSavedError('provider transcript capture could not be persisted')
     },
     onPause,
     refusedForMoney,

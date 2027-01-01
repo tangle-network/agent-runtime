@@ -160,8 +160,11 @@ export function createWorkerObservation({
     )
     // Questions have their own closure rule (`questionPolicy`), so only results count here.
     // A steer the manager has not read is as unread as a result. The outcome of its own earlier tool
-    // call is not work it commissioned, so it never refuses a submission.
-    const queued = bus.queued(['settled', 'finding', 'lead-message', 'map'])
+    // call is not work it commissioned, so it never refuses a submission. Neither does Runtime's
+    // own note on what a worker waits for: that worker is counted here while it can still run.
+    const queued = bus
+      .queued(['settled', 'finding', 'lead-message', 'map'])
+      .filter(({ event }) => event.type !== 'finding' || event.finding.analyst !== 'machine')
     return { running, unqueued, queued }
   }
   // Each child has a unique id. If there are more children than receipts, at least

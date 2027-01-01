@@ -7,7 +7,6 @@ import {
   type AgentTurnInput,
   EnvironmentProviderError,
 } from '@tangle-network/agent-interface/environment-provider'
-import type { SleepingEnvironment } from '../../src/runtime/environment-provider/kept-computer'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
@@ -77,7 +76,7 @@ export function sleepingComputers(directory: string, patienceMs?: number) {
     const { id } = environment
     const { name } = computers()[id]!
     const declared = await base.capabilities()
-    const pair: Pick<SleepingEnvironment, 'sleep' | 'wake'> = {
+    const pair: Pick<AgentEnvironment, 'sleep' | 'wake'> = {
       sleep: async () => {
         service.asked.push(`sleep ${name}`)
         await service.beforeSleep(name)

@@ -18,7 +18,6 @@ import {
   EnvironmentProviderError,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished } from 'vitest'
-import type { SleepingEnvironment } from '../../src/runtime/environment-provider/kept-computer'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { providerAsSandboxClient } from '../../src/runtime/environment-provider/provider-sandbox-adapter'
 import { RunCancellationReason } from '../../src/runtime/supervise/abortable'
@@ -46,6 +45,9 @@ const BILL = {
   data: { usageMode: 'delta', costProvenance: 'provider-receipt' },
   usage: { ...USAGE, cost: 0.01 },
 } satisfies AgentEnvironmentEvent
+
+/** Without it Runtime has to count on frames that it did not see, so no cost is known. */
+const END = { id: 'end', type: 'done', data: {} } satisfies AgentEnvironmentEvent
 
 const TOOL_CALL = {
   type: 'message.part.updated',
@@ -87,6 +89,8 @@ async function service() {
     beforeGet: (_id: string): unknown => undefined,
     /** What happens before the provider takes a turn of the worker of this name. */
     beforeTurn: (_name: string): unknown => undefined,
+    /** What happens while the worker of this name is at work in a turn that the provider took. */
+    beforeAnswer: (_name: string): unknown => undefined,
     /** The model that the operator chose for the next turn, in the session of the last one. */
     chosen: undefined as string | undefined,
     /** What happens before the provider says which model was chosen. */
@@ -95,6 +99,8 @@ async function service() {
     pair: true,
     /** Whether a refused turn calls a tool before its refusal. */
     worksFirst: false,
+    /** Whether the calls before the refusal were paid, and billed. */
+    paidFirst: (): boolean => false,
     now: Date.now(),
     mostAwake: 0,
     turns: [] as Array<{
@@ -115,7 +121,7 @@ async function service() {
     seen.mostAwake = Math.max(seen.mostAwake, awake.size)
   }
   const filesOf = (id: string): string => replaced.get(id) ?? `the first files of ${id}`
-  const pair = ({ id }: AgentEnvironment): Pick<SleepingEnvironment, 'sleep' | 'wake'> => ({
+  const pair = ({ id }: AgentEnvironment): Pick<AgentEnvironment, 'sleep' | 'wake'> => ({
     sleep: async () => {
       seen.switches.push('sleep')
       const stop = () => void awake.delete(id)
@@ -182,21 +188,27 @@ async function service() {
     session: (...args: Parameters<NonNullable<AgentEnvironment['session']>>) => {
       const session = environment.session!(...args)
       const noMoney = refused.has(args[1]?.controlRef?.executionId ?? '')
+      const name = names.get(environment.id)!
       return {
         ...session,
         ...(seen.chosen && modelChange(seen.chosen)),
         // Only a turn that ran has a bill. A refused one reports no usage at all, and its model
         // says nothing unless calls before the refused one were paid.
         async *events(...options: Parameters<typeof session.events>) {
+          await seen.beforeAnswer(name)
           for await (const event of session.events(...options))
             if (!noMoney || event.type === 'status') yield event
-          if (!noMoney) yield BILL
+          if (!noMoney || seen.paidFirst()) yield BILL
           else if (seen.worksFirst) yield TOOL_CALL
+          yield END
         },
-        result: async () => ({
-          ...(await session.result()),
-          ...(noMoney ? { success: false, error: NO_MONEY } : { usage: USAGE }),
-        }),
+        result: async () => {
+          await seen.beforeAnswer(name)
+          return {
+            ...(await session.result()),
+            ...(noMoney ? { success: false, error: NO_MONEY } : { usage: USAGE }),
+          }
+        },
       }
     },
     destroy: async () => {
@@ -454,17 +466,22 @@ it('ends after an hour where its computer cannot sleep, and deletes it', async (
     free = resolve
   })
   seen.money = (name) => name === 'other'
+  let atWork = false
+  seen.beforeAnswer = (name) => {
+    if (name !== 'other') return undefined
+    atWork = true
+    return freed
+  }
   seen.beforeTurn = (name) => {
-    if (name === 'other') return freed
-    seen.now += HOUR / 3
-    return undefined
+    if (name === 'poor') seen.now += HOUR / 3
   }
   let reason = ''
   let left: string[] = []
   await run(async (scope) => {
     // While this one is at work, its money can still come back, so the refusals alone end nothing.
     scope.spawn(worker('other'), 'task', { budget })
-    await until(() => seen.turns.length === 1)
+    // Until the provider took its turn it still waits for a machine, and holds no money.
+    await until(() => atWork)
     scope.spawn(worker('poor'), 'task', { budget })
     const settled = await scope.next()
     if (settled?.kind === 'down') reason = settled.reason
@@ -910,6 +927,40 @@ it.each([
   const last = (await pauses(runDir)).at(-1)!
   expect(last.note).toContain(`kept in environment ${environmentId}`)
   expect(last.keptEnvironment?.state).toBe('left')
+})
+
+it('ends for good when its computer was deleted while no process ran', async () => {
+  const waiting = await service()
+  const { seen, provider, factory, worker, run, standing, wakes } = waiting
+  // Its first turn was paid in part, and the process dies as the computer is asked to start.
+  seen.paidFirst = () => seen.turns.length === 1
+  seen.beforeWake = () => unanswered()
+  const runDir = await killed(waiting, () => wakes() === 1)
+  for (const id of await standing()) await (await provider.get!(id))!.destroy!()
+  seen.money = () => true
+  const ended: unknown[] = []
+  await run(
+    async (scope) => {
+      const settled = await scope.next()
+      ended.push(settled?.kind, settled?.kind === 'down' && settled.retainedExecution)
+      // Its place is free again.
+      scope.spawn(worker('other'), 'task', { label: 'other', budget })
+      ended.push((await scope.next())?.kind)
+      return 'finished'
+    },
+    { resume: true, recoverExecutor: factory, environmentPlaces: 1 },
+    runDir,
+  )
+  // Nothing of it is left open for a later resume.
+  expect(ended).toEqual(['down', undefined, 'done'])
+  expect(seen.turns.map(({ name }) => name)).toEqual(['poor', 'poor', 'poor', 'other'])
+  const events = (await createFileRunContext(runDir).journal.loadTree('root'))!
+  const end = events.find((event) => event.kind === 'settled' && event.status === 'down')
+  if (end?.kind !== 'settled') throw new Error('the end of the worker was not recorded')
+  expect(end.reason).toContain('is gone at its provider')
+  // What it had paid is known in full, and is no lower bound.
+  expect(end.spent).toMatchObject({ iterations: 1, usd: 0.01, tokens: { input: 3, output: 2 } })
+  expect([end.spent.usdKnown, end.spent.tokensKnown]).not.toContain(false)
 })
 
 /** What a process leaves that dies as it deletes the computer of a worker with a saved result. */

@@ -48,9 +48,10 @@ const { result } = await supervisePursuit(
       ...(input.heartbeatMs === undefined ? {} : { heartbeatMs: input.heartbeatMs }),
     },
     ...(input.stallAfterMs === undefined ? {} : { stallAfterMs: input.stallAfterMs }),
-    ...(input.modelSilenceSeconds === undefined
-      ? {}
-      : { runtimeLimits: { 'model-silence-seconds': input.modelSilenceSeconds } }),
+    runtimeLimits: {
+      'model-silence-seconds': input.modelSilenceSeconds ?? null,
+      'open-tool-silence-seconds': input.openToolSilenceSeconds ?? null,
+    },
     // An observed run publishes its earlier settlements again after a restart.
     onCoordinationEvent: () => undefined,
     retainedAtSettlement: 'release',

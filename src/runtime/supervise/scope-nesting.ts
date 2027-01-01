@@ -277,6 +277,7 @@ export function makeNestedScopeSeam(
       nestedLease.blocked = false
       queuedResumeAt = undefined
       admission.onStatus?.('running')
+      admission.onSeat?.(true)
     }
     seatAdmissionPauses.set(scope, async (resumeAt) => {
       scope.signal.throwIfAborted()
@@ -290,6 +291,7 @@ export function makeNestedScopeSeam(
       if (queuedResumeAt !== resumeAt) {
         await transition('seat', resumeAt)
         queuedResumeAt = resumeAt
+        admission.onSeat?.(false)
       }
       await synchronize()
       return resume

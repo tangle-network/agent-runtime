@@ -14,6 +14,9 @@ export interface ExecutorObservation {
   event(target: 'agent.model' | 'agent.tool_call', payload: Record<string, unknown>): void
   /** Whether this execution has the machine it runs on. */
   machine(report: MachineReport): void
+  /** The agent's last turn is over, and Runtime reads and saves what it left. `false` when the
+   *  execution goes on in another turn after all. */
+  turnEnded(ended: boolean): void
 }
 
 export function executorObservation(
@@ -28,11 +31,13 @@ export function createExecutorObservation(
   node: Pick<ExecutorNodeContext, 'rootId' | 'parentId' | 'nodeId' | 'attemptId'>,
   onProgress: (event: ExecutorProgressEvent) => void,
   onMachine: (report: MachineReport) => void = () => {},
+  onTurnEnded: (ended: boolean) => void = () => {},
 ): ExecutorObservation {
   let sequence = 0
   return {
     progress: onProgress,
     machine: onMachine,
+    turnEnded: onTurnEnded,
     event(target, payload) {
       notifyRuntimeHookEvent(hooks, {
         id: `${node.nodeId}:${node.attemptId}:${target}:${sequence++}`,

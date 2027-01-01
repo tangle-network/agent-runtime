@@ -14,6 +14,7 @@ On terminal resume, original leaf descriptors can be adopted for cleanup under t
 Release confirms the exact native stop before destruction. Missing dispatch proof or an unknown stop keeps the source; unbound nested owners remain unconfirmed.
 An accepted result can be reused after environment deletion.
 A durable-store failure interrupts the controller and revokes further writes from that attempt.
+A transcript or tool trace that cannot be saved is the exception: it is only evidence, so its receipt says `transcript-persistence-failed` or `trace-persistence-failed` and the run goes on.
 Runtime joins local observers and preserves retained invocations for recovery using their original identity and deadline.
 The pursuit records a failure when storage permits, without creating its terminal `result.json` guard.
 After restoring storage, resume the same run; Runtime does not start a replacement invocation or a local restart loop.

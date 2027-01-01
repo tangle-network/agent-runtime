@@ -262,8 +262,8 @@ async function wakeContinued(
         if (unaffordableSignal(error) !== undefined && retention.refusedForMoney)
           return await money.untilAwake(error, retention, retention.refusedForMoney(false))
         const lost = await lostComputer(provider, kept, error, signal)
-        if (lost === 'other files') throw await money.otherFiles(error, retention, kept)
-        if (lost === 'gone' || !(await restart.retry(error, 'wake', true))) throw error
+        if (lost !== undefined) throw await money.lost(lost, error, retention, kept)
+        if (!(await restart.retry(error, 'wake', true))) throw error
         continue
       }
       if (kept.files?.restored || continued?.files === undefined) await started()
@@ -347,6 +347,7 @@ export async function* runProviderExecution(
       const ended = yield* streamProviderExecutor(
         invocationArgs(scope, invocation, linked.signal, carried, executionStartedAt, continued),
       )
+      if (ended.unavailable || ended.formatError) executorObservation(scope.ctx)?.turnEnded(false)
       const maxUsd = scope.node?.maxUsd
       if (
         maxUsd !== undefined &&

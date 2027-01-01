@@ -108,14 +108,29 @@ export function refreshedWake(
   }
 }
 
+/** One live worker as its manager's observation reports it. */
+interface StandingWorker {
+  readonly id?: unknown
+  readonly label?: unknown
+  readonly status?: unknown
+  readonly gate?: unknown
+  readonly resumeAt?: unknown
+  readonly willRunInThisRun?: unknown
+}
+
+const seatWait = (wait: Pick<StandingWorker, 'resumeAt' | 'willRunInThisRun'>): string =>
+  `its model seat${wait.resumeAt === undefined ? '' : ` until ${String(wait.resumeAt)}`}` +
+  (wait.willRunInThisRun === false ? ', too late to run in this run' : '')
+
+/** What a worker that does not run yet waits for. */
+function standingOf(worker: StandingWorker): string {
+  if (worker.status === 'acquiring') return 'no machine yet'
+  if (worker.gate === 'seat') return `waiting for ${seatWait(worker)}`
+  return worker.gate === 'budget' ? 'waiting for budget' : 'waiting for a slot'
+}
+
 /** Which workers run, and which cannot yet: those work and read nothing until they can. */
-export function workerStandingLines(
-  live: ReadonlyArray<{
-    readonly id?: unknown
-    readonly label?: unknown
-    readonly status?: unknown
-  }>,
-): string[] {
+export function workerStandingLines(live: ReadonlyArray<StandingWorker>): string[] {
   const named = (worker: (typeof live)[number], standing?: string) => {
     const about = [worker.label, standing].filter((text) => text !== undefined).join(', ')
     return about === '' ? String(worker.id) : `${String(worker.id)} (${about})`
@@ -130,12 +145,7 @@ export function workerStandingLines(
       ? []
       : [
           `Workers not running yet: ${waiting
-            .map((worker) =>
-              named(
-                worker,
-                worker.status === 'acquiring' ? 'no machine yet' : 'waiting for a slot',
-              ),
-            )
+            .map((worker) => named(worker, standingOf(worker)))
             .join('; ')}.`,
         ]),
   ]
@@ -203,6 +213,13 @@ function noteLine(event: CoordinationEvent): NoteLine | undefined {
         worker: fromWorker,
         text: `may be stuck${because(found.reason)}`,
         word: 'may be stuck',
+        urgent: true,
+      }
+    if (found.state === 'waiting-for-seat')
+      return {
+        worker: fromWorker,
+        text: `waits for ${seatWait(found)}. You can cancel_worker it or do the work yourself`,
+        word: 'waits for its model seat',
         urgent: true,
       }
     return found.state === 'started'

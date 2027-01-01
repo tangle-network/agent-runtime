@@ -524,6 +524,19 @@ function hasOnlyRawProcessCaptureGap(
   )
 }
 
+/** The environments a node was admitted to at this provider. */
+export function environmentIdsAt(owned: readonly SpawnEvent[], provider: string): Set<string> {
+  return new Set(
+    owned.flatMap((event) =>
+      event.kind === 'execution-admitted' &&
+      event.admission.phase === 'environment' &&
+      event.admission.provider === provider
+        ? [event.admission.environmentId]
+        : [],
+    ),
+  )
+}
+
 /** Environments that cannot execute another turn, whether absent or terminal at the provider. */
 export function unusableEnvironmentIds(owned: readonly SpawnEvent[]): ReadonlySet<string> {
   return new Set(

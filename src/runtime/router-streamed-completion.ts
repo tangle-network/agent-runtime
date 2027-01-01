@@ -14,7 +14,7 @@ import {
   toolCallProviderFields,
 } from './router-response'
 import { resolveRouterRetryPolicy } from './router-retry-policy'
-import { readChatCompletionChunksWithAttempts } from './router-sse-chunks'
+import { readChatCompletionChunksWithAttempts, streamedError } from './router-sse-chunks'
 
 /** A tool call being assembled across chunks: providers may fragment `arguments` arbitrarily. */
 interface StreamingToolCall {
@@ -115,14 +115,7 @@ export async function streamChatCompletion(
     transportAttempts,
     opts?.signal,
   )) {
-    if (chunk.error) {
-      throwRouterFailureWithAttempts(
-        new ValidationError(
-          `router stream error: ${chunk.error.message ?? chunk.error.type ?? 'unknown'}`,
-        ),
-        transportAttempts,
-      )
-    }
+    if (chunk.error) throwRouterFailureWithAttempts(streamedError(chunk.error), transportAttempts)
     const chunkModel = reportedModel(chunk.model)
     if (chunkModel !== undefined) {
       if (observedModel !== undefined && observedModel !== chunkModel) {

@@ -152,11 +152,22 @@ it('gives a lead with forty workers one note for each of its own steps', {
   expect(prompts).toHaveLength(1)
 })
 
-it('names a worker that has gone silent once, while the lead works', { timeout }, async () => {
-  const { steers } = await run('silent', { heartbeatMs: 1_500, stallAfterMs: 1_000 })
-  expect(steers).toHaveLength(2)
-  expect(steers[0]?.message).toContain('(hull) has shown no activity for')
-  expect(steers[1]?.message).toContain('(hull) finished')
+it('names a silent worker once, and not while Runtime saves what it left', {
+  timeout,
+}, async () => {
+  const { steers, endedAt, closingAt } = await run('silent', {
+    heartbeatMs: 1_500,
+    stallAfterMs: 1_000,
+  })
+  const silent = steers.filter(
+    ({ answer, message }) =>
+      answer === 'queued' && message.includes('(hull) has shown no activity for'),
+  )
+  expect(silent.filter(({ at }) => at < endedAt.hull!)).toHaveLength(1)
+  // The worker is done here, and only the deletion of its box is still open.
+  expect(closingAt).toBeGreaterThanOrEqual(endedAt.hull!)
+  expect(silent.filter(({ at }) => at >= closingAt!)).toEqual([])
+  expect(steers.at(-1)?.message).toContain('(hull) finished')
 })
 
 it('keeps the wake after the turn for a harness that would cut its work short to read a message', {
@@ -210,7 +221,23 @@ it('continues a worker whose model went silent, in its session, and waits for it
   expect(prompts).toHaveLength(1)
 })
 
-it('drives a lead again when its model went silent, and never cuts a stream that hides its tools', {
+it('continues a worker whose model went silent before its first tool call', {
+  timeout,
+}, async () => {
+  const { cancels, runs, prompts, runDir } = await run('silent-start', {
+    openToolSilenceSeconds: 2,
+  })
+  const hull = runs.filter(({ name }) => name === 'hull')
+  // Nothing has shown that this stream reports a tool when it starts, so it got the time of a tool.
+  expect(cancels).toEqual(['hull'])
+  expect(hull).toEqual([hull[0], hull[0]])
+  expect(prompts).toHaveLength(1)
+  expect(await readFile(join(runDir, 'spawn-journal.jsonl'), 'utf8')).toContain(
+    'the turn sent nothing for 2000 ms, and its stream has not shown whether a tool runs',
+  )
+})
+
+it('drives a lead again when its model went silent, and takes no hidden tool for a silent model', {
   timeout,
 }, async () => {
   const { cancels, runs, prompts, runDir } = await run('silent-lead', { modelSilenceSeconds: 1.5 })
