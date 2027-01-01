@@ -205,6 +205,7 @@ async function settleExecuted<C>(
   artifact: ExecutorResult<C>,
 ): Promise<PreSeqSettled> {
   const { live, executor, childAbort, opts } = attempt
+  live.turnEnded = true
   // Judge while the environment the work was made in still runs, and before this child counts as
   // settling. A cancel or deadline that lands during the judging does not undo finished work.
   let stoppedWhileJudged = false

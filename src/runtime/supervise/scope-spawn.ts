@@ -455,6 +455,9 @@ class ScopeSpawner<Out> {
         reachableOnce()
       },
       onMachine: (report) => applyMachineReport(live, report, now(), this.deps.tellReach),
+      onTurnEnded: (ended) => {
+        live.turnEnded = ended
+      },
     })
     const executor = resolved.value(child.spec, ctx) as Executor<C>
     const ownedTreeRoot = runtimeOwnedNestedDriverTreeRoot(executor, args.root, id)

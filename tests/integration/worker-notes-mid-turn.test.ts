@@ -152,11 +152,20 @@ it('gives a lead with forty workers one note for each of its own steps', {
   expect(prompts).toHaveLength(1)
 })
 
-it('names a worker that has gone silent once, while the lead works', { timeout }, async () => {
-  const { steers } = await run('silent', { heartbeatMs: 1_500, stallAfterMs: 1_000 })
-  expect(steers).toHaveLength(2)
-  expect(steers[0]?.message).toContain('(hull) has shown no activity for')
-  expect(steers[1]?.message).toContain('(hull) finished')
+it('names a silent worker once, and not while Runtime saves what it left', { timeout }, async () => {
+  const { steers, endedAt, closingAt } = await run('silent', {
+    heartbeatMs: 1_500,
+    stallAfterMs: 1_000,
+  })
+  const silent = steers.filter(
+    ({ answer, message }) =>
+      answer === 'queued' && message.includes('(hull) has shown no activity for'),
+  )
+  expect(silent.filter(({ at }) => at < endedAt.hull!)).toHaveLength(1)
+  // The worker is done here, and only the deletion of its box is still open.
+  expect(closingAt).toBeGreaterThanOrEqual(endedAt.hull!)
+  expect(silent.filter(({ at }) => at >= closingAt!)).toEqual([])
+  expect(steers.at(-1)?.message).toContain('(hull) finished')
 })
 
 it('keeps the wake after the turn for a harness that would cut its work short to read a message', {

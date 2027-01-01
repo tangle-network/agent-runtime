@@ -27128,7 +27128,7 @@ Epoch ms of the last metered usage event or executor-reported activity. For a wo
 
 > `readonly` **stalled**: `boolean`
 
-Live, not waiting for a worker slot or a machine, and idle past `stallAfterMs`.
+Live, its work not ended, not waiting for a slot or a machine, and idle past `stallAfterMs`.
 
 ##### stallAfterMs
 

@@ -347,6 +347,7 @@ export async function* runProviderExecution(
       const ended = yield* streamProviderExecutor(
         invocationArgs(scope, invocation, linked.signal, carried, executionStartedAt, continued),
       )
+      if (ended.unavailable || ended.formatError) executorObservation(scope.ctx)?.turnEnded(false)
       const maxUsd = scope.node?.maxUsd
       if (
         maxUsd !== undefined &&
