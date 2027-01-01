@@ -153,6 +153,12 @@ export function claudeAssistantUsageFrame(event: SandboxEvent) {
   return harnessFrame(event, 'assistant.usage')
 }
 
+/** Codex's own usage frame, sent after each model request. Its `usage` is the turn's total so far and
+ *  its `last` is that request's part. */
+export function codexTurnUsageFrame(event: SandboxEvent) {
+  return harnessFrame(event, 'thread/tokenUsage/updated')
+}
+
 /** Every model a turn called, its helpers' included, as Sandbox's `models_called` frame names
  *  them. A turn that a flagged request moved to another model names both. */
 export function modelsCalled(event: SandboxEvent): string[] {

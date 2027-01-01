@@ -104,6 +104,8 @@ export function inlineSandboxClient(
             const tokensOut = artifact.spent.tokens.output
             const costUsd = artifact.spent.usd
             const estimatedCostUsd = out?.estimatedCostUsd
+            // An incomplete count is still a count: keep what was used, marked as a floor.
+            const counted = artifact.spent.tokensKnown !== false || tokensIn > 0 || tokensOut > 0
             if (
               artifact.spent.iterations > 0 ||
               artifact.spent.tokensKnown === false ||
@@ -116,7 +118,7 @@ export function inlineSandboxClient(
               yield {
                 type: 'llm_call',
                 data: {
-                  ...(artifact.spent.tokensKnown === false ? {} : { tokensIn, tokensOut }),
+                  ...(counted ? { tokensIn, tokensOut } : {}),
                   ...(artifact.spent.usdKnown !== false ? { costUsd } : {}),
                   ...(artifact.spent.tokensKnown === false ? { tokensKnown: false } : {}),
                   ...(artifact.spent.usdKnown === false ? { costKnown: false } : {}),
