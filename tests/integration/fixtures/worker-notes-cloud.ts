@@ -204,6 +204,11 @@ function end(name: string, error?: string): void {
   finish(run, error === undefined ? { text: `The ${name} is done.` } : { error })
 }
 const notes = (count: number) => until(() => state.steers.length >= count)
+/** A note with this text reached the lead's turn. */
+const told = (text: string) =>
+  until(() =>
+    state.steers.some(({ answer, message }) => answer === 'queued' && message.includes(text)),
+  )
 
 const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
   async ends(lead) {
@@ -279,12 +284,13 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
   async silent(lead) {
     lead.says('I divide the work.')
     await lead.spawn('hull')
-    await lead.runs('bash', () => notes(1))
+    await lead.runs('bash', () => told('no activity'))
     lead.says('I leave it.')
     await lead.runs('bash', async () => {
+      // Time enough to name the same silence again.
       await delay(3_000)
       end('hull')
-      await notes(2)
+      await told('finished')
     })
     lead.says('It ended after all.')
     await lead.submits()
@@ -608,6 +614,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (!match || !box) return json(response, 503, { error: { message: 'not in this fixture' } })
   if (match[2] !== undefined) return runtime(box, match[2], url, request, response)
   if (request.method === 'DELETE') {
+    if (scenario === 'silent' && state.closingAt === undefined) {
+      // The worker has ended, and its box takes several times the silence bound to go.
+      state.closingAt = Date.now()
+      await delay(6_000)
+    }
     box.gone = true
     return json(response, 200, { id: box.id, outcome: 'destroyed', removal: 'complete' })
   }

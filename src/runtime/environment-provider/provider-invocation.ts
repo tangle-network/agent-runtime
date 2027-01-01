@@ -6,6 +6,7 @@ import type {
 } from '@tangle-network/agent-interface/environment-provider'
 import { dollarLimitPricingRefusal } from '../../pricing/router-prices'
 import type { RetainedRunHandle } from '../retained-run-types'
+import { executorObservation } from '../supervise/executor-observation'
 import { recordRuntimeOwnedProviderAttemptStart } from '../supervise/materialization'
 import { concreteProfileModel } from '../supervise/model-policy'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
@@ -124,6 +125,7 @@ export async function* streamProviderExecutor(
         // A stopped execution may end its stream without a result: its confirmed stop is the end.
         if ((await observer.silence.settled()) === undefined) throw error
       }
+      executorObservation(args.scope.ctx)?.turnEnded(true)
       yield* settlement.settle()
     } catch (error) {
       yield* settlement.fail(error)
