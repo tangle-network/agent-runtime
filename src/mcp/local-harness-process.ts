@@ -14,6 +14,7 @@ import {
   HARNESS_INVOCATIONS,
   type LocalHarness,
   requireLocalHarness,
+  WITHOUT_ACCOUNT_APPS_ENV,
 } from './local-harness-invocation'
 
 /** @experimental */
@@ -176,7 +177,11 @@ export async function runLocalHarness(
   options.signal?.throwIfAborted()
 
   // Some CLIs resolve cwd through PWD; pin it for both plain and isolated launches.
-  const baseEnv: NodeJS.ProcessEnv = { ...(options.env ?? process.env), PWD: cwd }
+  const baseEnv: NodeJS.ProcessEnv = {
+    ...(options.env ?? process.env),
+    ...WITHOUT_ACCOUNT_APPS_ENV[harness],
+    PWD: cwd,
+  }
   const isolated = options.codexReproducible
     ? await isolateCodexHome({
         baseEnv,

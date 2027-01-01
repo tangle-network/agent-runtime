@@ -21,6 +21,24 @@ const rows: ReadonlyArray<HarnessRow> = Object.values(HARNESS_ROWS)
 // Holds placeholder and replacement text, so a launch that expands the prompt fails the comparison.
 const PROMPT = 'say {prompt} in {workspace} for $& and "quotes"'
 
+/** What Runtime adds to a row's launch, so that the signed-in account brings no tools of its own. */
+const PROFILE_TOOLS_ONLY: Partial<Record<AgentHarnessId, ReadonlyArray<string>>> = {
+  codex: [
+    '-c',
+    'features.apps=false',
+    '-c',
+    'features.connectors=false',
+    '-c',
+    'features.plugins=false',
+    '-c',
+    'features.remote_plugin=false',
+  ],
+  'claude-code': [
+    '--settings',
+    '{"disableClaudeAiConnectors":true,"syncClaudeAiPlugins":false,"syncClaudeAiSkills":false}',
+  ],
+}
+
 /** The argv a row's exec recipe adds for one control, or undefined when it is not a flag there. */
 function flagArgs(slot: ControlSlot): ReadonlyArray<string> | undefined {
   const recipe = 'via' in slot ? slot : slot.exec
@@ -42,7 +60,7 @@ function profileFor(id: AgentHarnessId, model = modelFor(id)): AgentProfile {
 }
 
 it.each(rows.map((row) => [row.names.id, row] as const))(
-  'launches %s exactly as its registry row says, or refuses it before any workspace exists',
+  'launches %s exactly as its registry row says, with the tools of its profile only, or refuses it before any workspace exists',
   (id, row) => {
     const exec = row.wires.find((wire) => wire.kind === 'exec')
     const argv = exec === undefined ? null : exec.plain === undefined ? exec.args : exec.plain
@@ -74,6 +92,7 @@ it.each(rows.map((row) => [row.names.id, row] as const))(
     )
     // A wire that declares its unattended launch already holds the permission flag.
     const permission = exec?.unattendedArgs === undefined ? bypass : []
+    const added = PROFILE_TOOLS_ONLY[id] ?? []
     const invocation = harnessInvocation(id as LocalHarness, profileFor(id), PROMPT, {
       dangerouslySkipPermissions: true,
     })
@@ -82,13 +101,15 @@ it.each(rows.map((row) => [row.names.id, row] as const))(
       args: [
         ...launch,
         ...permission,
+        ...added,
         ...(id === 'pi' ? ['--provider', chosen.provider] : []),
         ...model.map((arg) => arg.replace('{model}', modelId)),
       ],
       prompt: PROMPT,
     })
     for (const flag of bypass) {
-      expect(invocation.args.filter((arg) => arg === flag)).toHaveLength(1)
+      const expected = 1 + added.filter((arg) => arg === flag).length
+      expect(invocation.args.filter((arg) => arg === flag)).toHaveLength(expected)
     }
 
     const stdinAt = HARNESS_INVOCATIONS[id as LocalHarness]?.stdinPromptArgIndex
