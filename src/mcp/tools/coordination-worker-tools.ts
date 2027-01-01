@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { agentProfileSchema } from '@tangle-network/agent-interface'
+import { agentProfileSchema, canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
 import {
   inheritedExecutionFields,
   managerStages,
@@ -86,8 +86,8 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       '`queued`: how many of your workers wait for a slot. Parallel workers finish the run ' +
       'sooner than one at a time. A worker runs `harness`, `model.provider`, a concrete ' +
       '`model.default` and `model.reasoningEffort`. Leave them out to run it on your own ' +
-      'harness, provider, model and effort, paid as you are: the result lists what was copied as ' +
-      '`inherited`. ' +
+      'harness, provider, model and effort: the result lists what was copied as `inherited`, and ' +
+      '`payerNote` says when the worker does not pay as you do. ' +
       'Copying happens only when every one of harness, provider and model you do name matches ' +
       'yours; to run another model, name the harness and provider for it too, and one refusal ' +
       'names every field still missing. The result also says whether the worker can start ' +
@@ -316,8 +316,8 @@ function successorRefusal({ opts, spawn, workers }: WorkerToolsCtx, successorOf:
   return undefined
 }
 
-const isKeyConflict = (reply: unknown): boolean =>
-  (reply as { error?: unknown } | undefined)?.error === 'key-conflict'
+const refusedWith = (reply: unknown, ...errors: readonly string[]): boolean =>
+  errors.includes(String((reply as { error?: unknown } | undefined)?.error))
 
 async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<unknown> {
   const { opts, spawn, workers } = ctx
@@ -326,6 +326,17 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
   const resolvedProfile = await resolveSpawnedProfile(ctx, a.profile)
   if ('refusal' in resolvedProfile) return resolvedProfile.refusal
   const { profile, authored, resolved } = resolvedProfile
+  const stages = opts.composeSpawnProfile && managerStages.get(opts.composeSpawnProfile)
+  if (
+    stages?.seatPending() &&
+    Object.keys(inheritedExecutionFields(authored, profile)).length > 0
+  ) {
+    return {
+      error: 'seat-unavailable' as const,
+      reason: `the fields you left out come from your own seat, and yours is still being chosen. This is temporary and nothing is wrong with the profile: call spawn_worker again unchanged in about ${TEMPORARY_RETRY_MS / 1000} s`,
+      retryAfterMs: TEMPORARY_RETRY_MS,
+    }
+  }
   // Continuity resolves BEFORE any assignment is minted or budget reserved, so a refused
   // resume touches nothing — same fail-closed discipline as the fences above.
   const continuity = spawn.resolveContinuity(parseContinuity(a.continuity), profile.name, key)
@@ -342,11 +353,8 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
     const refusal = successorRefusal(ctx, successorOf)
     if (refusal !== undefined) return refusal
   }
-  const stages = opts.composeSpawnProfile && managerStages.get(opts.composeSpawnProfile)
-  const admit = (child: typeof profile) => {
-    const inherited = inheritedExecutionFields(authored, child)
-    const payerNote = stages?.payerNote(child)
-    return spawn.admitSpawn({
+  const admit = (child: typeof profile) =>
+    spawn.admitSpawn({
       profile: child,
       args: a,
       task: a.task,
@@ -357,19 +365,36 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
       // magnetar-rust-20261018b's 13 workers were all labelled 'worker', so no view showed a role.
       defaultLabel: typeof child.name === 'string' && child.name.length > 0 ? child.name : 'worker',
       authored,
-      accepted: {
-        ...(Object.keys(inherited).length === 0 ? {} : { inherited }),
-        ...(payerNote === undefined ? {} : { payerNote }),
+      accepted: (effective) => {
+        // A graph node runs on its own profile, whatever was filled into the one that named it.
+        const replaced =
+          canonicalAgentProfileDigest(effective) !== canonicalAgentProfileDigest(child)
+        const inherited = replaced ? {} : inheritedExecutionFields(authored, child)
+        const payerNote = stages?.payerNote(effective)
+        return {
+          ...(Object.keys(inherited).length === 0 ? {} : { inherited }),
+          ...(payerNote === undefined ? {} : { payerNote }),
+        }
       },
     })
-  }
   const reply = await admit(profile)
-  if (key === undefined || !isKeyConflict(reply)) return reply
-  // A key names its first spawn for good. A manager that has moved to another seat since then, also
-  // over a restart, writes the same child and would be refused its own worker, or its result.
-  for (const child of stages?.onEachSeat(authored) ?? []) {
-    const earlier = await admit(detachedFrozen(agentProfileSchema.parse(child)))
-    if (!isKeyConflict(earlier)) return earlier
+  // The pre-flight answers before the key is looked up, so its refusal can hide a worker too.
+  const recorded =
+    key !== undefined &&
+    (refusedWith(reply, 'key-conflict') ||
+      (refusedWith(reply, 'preflight-refused') && spawn.holdsKey(key)))
+  if (!recorded || stages === undefined) return reply
+  // A key names its first spawn for good. A manager that has moved to another seat since then, or
+  // was resumed by a Runtime that fills more fields, writes the same child and would be refused its
+  // own worker, or its result.
+  const tried = new Set([canonicalAgentProfileDigest(profile)])
+  for (const filled of stages.onEachStage(authored)) {
+    const child = detachedFrozen(agentProfileSchema.parse(filled))
+    const digest = canonicalAgentProfileDigest(child)
+    if (tried.has(digest)) continue
+    tried.add(digest)
+    const earlier = await admit(child)
+    if (!refusedWith(earlier, 'key-conflict', 'preflight-refused')) return earlier
   }
   return reply
 }

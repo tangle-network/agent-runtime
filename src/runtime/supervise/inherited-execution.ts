@@ -161,10 +161,9 @@ export function withManagerPayer(
   }
 }
 
-/** What a manager on a credential of its own is told about a child that names no payer and does not
- *  run on the manager's stage. The contract decides that the Router pays, and the manager may not
- *  have meant it. A child that names the Router as its provider chose it, and one that names no
- *  provider is a reference another layer resolves. */
+/** What a manager on a credential of its own is told about a child that runs and names no payer: the
+ *  contract decides that the Router pays, and the manager may not have meant it. A child that names
+ *  the Router as its provider chose it, and one that names no provider is a check, not an agent. */
 export function otherPayerNote(parent: AgentProfile, child: AgentProfile): string | undefined {
   const payer = payerOf(parent)
   const provider = text(child.model?.provider)
@@ -178,8 +177,11 @@ export function otherPayerNote(parent: AgentProfile, child: AgentProfile): strin
 export interface ManagerStages {
   /** See {@link otherPayerNote}. */
   readonly payerNote: (child: AgentProfile) => string | undefined
-  /** The child as each seat of this manager fills it, in order; none for a manager without seats. */
-  readonly onEachSeat: (authored: AgentProfile) => ReadonlyArray<AgentProfile>
+  /** The child as each stage of this manager fills it, with and without the manager's payer: what an
+   *  earlier spawn of the same child may have recorded. Runtime 17.0.2 never copied the payer. */
+  readonly onEachStage: (authored: AgentProfile) => ReadonlyArray<AgentProfile>
+  /** The manager has seats and Runtime has not selected one yet, as after a restart. */
+  readonly seatPending: () => boolean
 }
 
 /** {@link ManagerStages} by the composer `supervise` built for that manager. */

@@ -457,8 +457,15 @@ export class SeatChain {
   }
 }
 
-/** The seat each manager that Runtime drives through `selectSeat` runs on now, by its drive. */
-export const driveSeats = new WeakMap<object, () => SeatStage | undefined>()
+/** What a manager that Runtime drives runs on now: its seat, once one is selected, and its
+ *  provider. */
+export interface DriveStage {
+  readonly seat: SeatStage | undefined
+  readonly provider: unknown
+}
+
+/** {@link DriveStage} by drive. A caller's own harness has none: Runtime cannot know what it runs on. */
+export const driveStages = new WeakMap<object, () => DriveStage>()
 
 /** Preserve the authored profile for identity; only the provider-facing copy changes stages. */
 export function seatExecutionProfile(profile: AgentProfile, stage: SeatStage): AgentProfile {

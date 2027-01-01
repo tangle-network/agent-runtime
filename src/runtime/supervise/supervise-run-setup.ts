@@ -37,7 +37,7 @@ import {
 import { createRootStreamSink } from './root-stream'
 import { createFileRunContext, createInMemoryRunContext } from './run-context'
 import { assertRecursiveReservationPolicy } from './scope'
-import { driveSeats, executionSeatStages, seatExecutionProfile } from './seat-chain'
+import { driveStages, executionSeatStages, seatExecutionProfile } from './seat-chain'
 import { assertValidBudget } from './spend-validation'
 import {
   assertPerWorkerAdmittable,
@@ -552,10 +552,10 @@ function managerDriverPlan(
   // its mount and receives the profile unchanged.
   const agentPreflight = composeSpawnPreflights(
     async (profile, context) => {
-      const { external, manager, backend } = childBackend(profile, options, managerBackend)
-      const custom = manager
-        ? external && hasCustomDriveHarness
-        : options.makeLeafAgent !== undefined
+      const { custom, backend } = childBackend(profile, options, {
+        managerBackend,
+        hasCustomDriveHarness,
+      })
       return modelSettingsSpawnPreflight(
         options.makeWorkerAgent === undefined && !custom,
         backend?.backend === 'provider' ? 'provider' : 'router',
@@ -620,25 +620,31 @@ function managerDriverPlan(
 }
 
 /** The backend that runs a child: the managers' own for a child Runtime drives as a manager, none
- *  for a manager on the Router, and the workers' for every other child. */
+ *  for a manager on the Router, and the workers' for every other child. `custom` when the caller's
+ *  own harness or leaf runs it instead. */
 function childBackend(
   profile: AgentProfile,
   options: SuperviseOptions,
-  managerBackend: ManagerDriverPlan['managerBackend'],
+  driver: Pick<ManagerDriverPlan, 'managerBackend' | 'hasCustomDriveHarness'>,
 ) {
   const external = isExternalSupervisor(profile)
   const manager =
     declaredRuntimeToolNames(profile).length > 0 ||
     (external && executionSeatStages(profile, options.useProfilePrimarySeat) !== undefined)
-  const backend = manager ? (external ? managerBackend : undefined) : options.backend
-  return { external, manager, backend }
+  return manager
+    ? {
+        custom: external && driver.hasCustomDriveHarness,
+        backend: external ? driver.managerBackend : undefined,
+      }
+    : { custom: options.makeLeafAgent !== undefined, backend: options.backend }
 }
 
 /**
  * A child the default worker seam runs takes the harness, provider, model and reasoning effort its
  * manager left out from the manager's own stage (`inheritOmittedExecution`), so a launch the engine
  * can complete is not refused for a field the engine already knows. On that stage it also takes who
- * pays (`withManagerPayer`), where its backend is a provider; no other backend accepts the field.
+ * pays (`withManagerPayer`), when it runs on the provider its manager runs on now. Another provider
+ * may hold no such credential and would refuse the child only at create, after the launch reply.
  *
  * A manager with seats fills from the seat it runs on when it spawns. The child's profile is its
  * recorded identity, so a child that is already waiting keeps the seat it was filled from.
@@ -677,12 +683,16 @@ function spawnProfileComposer(
     backendRunsHarness(options.backend)
   // The provider whose environment reads who pays from the child's own profile.
   const payingProvider = (child: AgentProfile) => {
-    const { backend } = childBackend(child, options, driver.managerBackend)
-    return backend?.backend === 'provider' && !isCheckNode(child) ? backend : undefined
+    const { custom, backend } = childBackend(child, options, driver)
+    return backend?.backend === 'provider' && !custom && !isCheckNode(child) ? backend : undefined
   }
   return (parent, drive) => {
-    const currentSeat = drive && driveSeats.get(drive)
-    const fillFrom = (stage: AgentProfile, authored: AgentProfile): AgentProfile => {
+    const runsOn = drive && driveStages.get(drive)
+    const fillFrom = (
+      stage: AgentProfile,
+      authored: AgentProfile,
+      managerPays: (provider: unknown) => boolean,
+    ): AgentProfile => {
       const composed = composeSpawnProfile ? composeSpawnProfile(authored) : authored
       const fills = !isCheckNode(composed) && runsOnManagerStage(stage, composed)
       const filled = fills ? inheritOmittedExecution(stage, composed, { harness }) : composed
@@ -693,20 +703,27 @@ function spawnProfileComposer(
         !inheritRights || executable.seats || !canLead(executable)
           ? executable
           : withInheritedSpawnRights(parent, executable)
-      const provider = fills ? payingProvider(child) : undefined
-      return provider
-        ? withManagerPayer(stage, child, { sharedBox: provider.shared !== undefined })
+      const backend = fills ? payingProvider(child) : undefined
+      return backend && managerPays(backend.provider)
+        ? withManagerPayer(stage, child, { sharedBox: backend.shared !== undefined })
         : child
     }
     const stageNow = (): AgentProfile => {
-      const seat = currentSeat?.()
+      const seat = runsOn?.().seat
       return seat === undefined ? parent : seatExecutionProfile(parent, seat)
     }
-    const compose = (authored: AgentProfile): AgentProfile => fillFrom(stageNow(), authored)
+    const compose = (authored: AgentProfile): AgentProfile =>
+      fillFrom(stageNow(), authored, (provider) => provider === runsOn?.().provider)
     managerStages.set(compose, {
       payerNote: (child) => (payingProvider(child) ? otherPayerNote(stageNow(), child) : undefined),
-      onEachSeat: (authored) =>
-        (parent.seats ?? []).map((seat) => fillFrom(seatExecutionProfile(parent, seat), authored)),
+      onEachStage: (authored) => {
+        const stages = parent.seats?.map((seat) => seatExecutionProfile(parent, seat)) ?? [parent]
+        return stages.flatMap((stage) =>
+          [true, false].map((pays) => fillFrom(stage, authored, () => pays)),
+        )
+      },
+      seatPending: () =>
+        parent.seats !== undefined && runsOn !== undefined && runsOn().seat === undefined,
     })
     return compose
   }

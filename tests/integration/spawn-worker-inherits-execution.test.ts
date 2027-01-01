@@ -28,8 +28,10 @@ async function callTool(url: string, name: string, args: unknown) {
 // knew: their own harness, provider, model and effort. Through the real tool server, a lead that
 // leaves them out gets a worker on its own stage and a reply that says what was copied and
 // whether the worker can lead; a lead that names another stage gets exactly what it named.
-// Who pays belongs to the stage: a profile without a credential source reads as `router`, so a
-// subscription lead's worker that got the other fields without it moved to paid Router use.
+// This lead runs on a caller's own harness, so Runtime cannot know whether the workers' provider
+// holds the lead's subscription: a worker names no payer, which reads as the Router, and the lead is
+// told. A graph, or the run's own resolver, may replace a worker's profile: the reply then speaks of
+// the profile that runs. `children-take-the-seat-in-use.test.ts` has the lead Runtime drives.
 it('fills what a lead left out from its own stage, says what it copied and whether the worker can lead', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'spawn-inherits-'))
   // Every profile the provider is asked to create a worker for.
@@ -44,6 +46,7 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
   }
   const replies: Record<string, Record<string, unknown>> = {}
   const prompt = (role: string) => ({ instructions: [`You are the ${role} worker.`] })
+  const pinned = testAgentProfile('pinned', { harness: 'codex', prompt: prompt('pinned') })
   /** The profile a worker was created with, found by its own instruction. */
   const ran = (role: string): any =>
     created.find((profile) =>
@@ -67,6 +70,7 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
         perWorker: { maxIterations: 1, maxTokens: 1_000 },
         driverRetry: { enabled: false },
         backend: { backend: 'provider', provider },
+        resolveSpawnProfile: (profile) => (profile.name === 'pinned' ? pinned : profile),
         driveHarness: (async ({ coordinationMcpUrl: url }) => {
           if (replies.bare !== undefined) return void (await callTool(url, 'stop', {}))
           // Names nothing about execution.
@@ -89,6 +93,11 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
             },
             task: 'compare',
           })
+          // Names only its role; the run replaces it with a whole profile.
+          replies.pinned = await callTool(url, 'spawn_worker', {
+            profile: { name: 'pinned', prompt: prompt('pinned') },
+            task: 'judge',
+          })
         }) as DriveHarness,
       },
     )
@@ -103,7 +112,6 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
       'model.provider': 'offline',
       'model.default': 'offline-test-model',
       'model.reasoningEffort': 'high',
-      'model.metadata.credentialSource': 'subscription',
     },
     canLead: false,
   })
@@ -115,40 +123,31 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
       harness: 'codex',
       'model.provider': 'offline',
       'model.default': 'offline-test-model',
-      'model.metadata.credentialSource': 'subscription',
     },
   })
   expect(replies.lower?.inherited).not.toHaveProperty(['model.reasoningEffort'])
   expect(replies.other).toHaveProperty('workerId')
   expect(replies.other).not.toHaveProperty('inherited')
-  // The Router pays for it, as the contract says, and the lead reads so.
-  expect(replies.other?.payerNote).toContain('"subscription"')
-  expect(replies.bare).not.toHaveProperty('payerNote')
+  expect(replies.pinned).toHaveProperty('workerId')
+  expect(replies.pinned).not.toHaveProperty('inherited')
+  for (const role of ['bare', 'lower', 'other', 'pinned']) {
+    expect(replies[role]?.payerNote, role).toContain('"subscription"')
+    expect(ran(role)?.model, role).not.toHaveProperty('metadata')
+  }
 
   // Each worker was created on exactly what its reply reported.
-  expect(created, JSON.stringify(created.map((profile) => profile.name))).toHaveLength(3)
+  expect(created, JSON.stringify(created.map((profile) => profile.name))).toHaveLength(4)
   expect(ran('bare')).toMatchObject({
     harness: 'codex',
-    model: {
-      provider: 'offline',
-      default: 'offline-test-model',
-      reasoningEffort: 'high',
-      metadata: { credentialSource: 'subscription' },
-    },
+    model: { provider: 'offline', default: 'offline-test-model', reasoningEffort: 'high' },
   })
   expect(ran('lower')).toMatchObject({
     harness: 'codex',
-    model: {
-      provider: 'offline',
-      default: 'offline-test-model',
-      reasoningEffort: 'low',
-      metadata: { credentialSource: 'subscription' },
-    },
+    model: { provider: 'offline', default: 'offline-test-model', reasoningEffort: 'low' },
   })
   expect(ran('other')).toMatchObject({
     harness: 'opencode',
     model: { provider: 'offline', default: 'offline-other-model' },
   })
   expect(ran('other')?.model).not.toHaveProperty('reasoningEffort')
-  expect(ran('other')?.model).not.toHaveProperty('metadata')
 })
