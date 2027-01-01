@@ -152,7 +152,9 @@ it('gives a lead with forty workers one note for each of its own steps', {
   expect(prompts).toHaveLength(1)
 })
 
-it('names a silent worker once, and not while Runtime saves what it left', { timeout }, async () => {
+it('names a silent worker once, and not while Runtime saves what it left', {
+  timeout,
+}, async () => {
   const { steers, endedAt, closingAt } = await run('silent', {
     heartbeatMs: 1_500,
     stallAfterMs: 1_000,
