@@ -19,7 +19,7 @@ import {
   withRunParking,
 } from '../../src/runtime/supervise/run-parking'
 import { workerFromBackend } from '../../src/runtime/supervise/supervise-worker-backend'
-import type { SupervisorOpts } from '../../src/runtime/supervise/types'
+import type { Agent, Scope, SupervisorOpts } from '../../src/runtime/supervise/types'
 import { compileFixture } from '../helpers/compile-fixture'
 import { type FakeBridgeTurn, startFakeBridge, streamTurn } from '../helpers/fake-cli-bridge'
 import {
@@ -413,46 +413,86 @@ it('leaves no computer of a returned worker that is cancelled before it starts',
   expect(service.turns()).toHaveLength(2)
 })
 
-it.each([
-  { provider: 'deletes', refuses: false },
-  { provider: 'does not delete', refuses: true },
-])('a run parks without the computer that its provider $provider', async ({ refuses }) => {
-  const directory = await freshDirectory()
-  const { service, context, makeWorkerAgent, run } = sleepingComputers(directory)
-  if (refuses)
-    service.beforeDestroy = () => {
-      throw new Error('502: Bad gateway')
-    }
-  const ended = await withRunParking(
-    { afterMs: 20 },
-    undefined,
-    'root',
-    context.journal,
-    Date.now,
-    undefined,
-    () =>
-      run(async (scope) => {
-        scope.spawn(makeWorkerAgent(workerProfile('writer')), 'Write it.', {
-          budget: perWorker,
-          label: 'writer',
-          returnable: true,
-        })
-        await scope.next()
-        await until(() => states(service)[0] === 'writer asleep')
-        await sleepScopeWait(scope, DAY, scope.signal, 'paused-root')
-        return 'did not park'
-      }),
+/** A run that may park, whose only worker has finished. */
+async function parkableRun(
+  computers: ReturnType<typeof sleepingComputers>,
+  afterMs: number,
+  act: (scope: Scope<unknown>, writer: Agent<unknown, unknown>, id: string) => Promise<unknown>,
+): Promise<unknown> {
+  const { context, makeWorkerAgent, run } = computers
+  const park = { afterMs }
+  return withRunParking(park, undefined, 'root', context.journal, Date.now, undefined, () =>
+    run(async (scope) => {
+      const writer = makeWorkerAgent(workerProfile('writer'))
+      const options = { budget: perWorker, label: 'writer', returnable: true }
+      const spawned = scope.spawn(writer, 'Write it.', options)
+      if (!spawned.ok) throw new Error(spawned.reason)
+      await scope.next()
+      return await act(scope, writer, spawned.handle.id)
+    }),
   ).catch((error: unknown) => error)
+}
+
+it.each([
+  { provider: 'deletes', refusals: 0, left: [], next: [] },
+  // Its stop failed, so it was asked for before the run parks.
+  { provider: 'deletes at the second request', refusals: 1, left: [], next: [] },
+  {
+    provider: 'does not delete',
+    refusals: Number.POSITIVE_INFINITY,
+    left: ['writer asleep'],
+    // The process that wakes the run asks again.
+    next: ['destroy writer'],
+  },
+])('a run parks without the computer that its provider $provider', async (row) => {
+  const directory = await freshDirectory()
+  const computers = sleepingComputers(directory)
+  const { service, context } = computers
+  const failed = () => {
+    throw new Error('502: Bad gateway')
+  }
+  const deletes = () => service.asked.filter((what) => what === 'destroy writer').length
+  service.beforeDestroy = () => deletes() <= row.refusals && failed()
+  if (row.refusals === 1) service.beforeSleep = failed
+  const ended = await parkableRun(computers, 20, async (scope) => {
+    await until(() => (row.refusals === 1 ? deletes() > 0 : states(service)[0] === 'writer asleep'))
+    await sleepScopeWait(scope, DAY, scope.signal, 'paused-root')
+    return 'did not park'
+  })
   // Nobody is left to call the worker back.
   expect(ended).toBeInstanceOf(RunParkedError)
-  expect(states(service)).toEqual(refuses ? ['writer asleep'] : [])
+  expect(states(service)).toEqual(row.left)
+  const events = (await context.journal.loadTree('root')) ?? []
+  const before = events.slice(
+    0,
+    events.findIndex(({ kind }) => kind === 'run-parked'),
+  )
+  const gone = before.some((event) => event.kind === 'environment-teardown' && event.destroyed)
+  expect(gone).toBe(row.left.length === 0)
 
-  // The process that wakes the run asks again.
   const next = sleepingComputers(directory)
   await next.run(async () => 'finished', { resume: true })
   expect(states(next.service)).toEqual([])
-  expect(next.service.asked).toEqual(refuses ? ['destroy writer'] : [])
+  expect(next.service.asked).toEqual(row.next)
   expect(service.turns()).toHaveLength(1)
+})
+
+it('keeps the computer of a finished worker in a pause that is too short to park', async () => {
+  const computers = sleepingComputers(await freshDirectory())
+  const { service } = computers
+  const ended = await parkableRun(computers, 400, async (scope, writer, returnTo) => {
+    await until(() => states(service)[0] === 'writer asleep')
+    await sleepScopeWait(scope, 600, scope.signal, 'paused-root')
+    expect(states(service)).toEqual(['writer asleep'])
+    const options = { budget: perWorker, label: 'writer', returnTo }
+    const back = scope.spawn(writer, 'Shorten it.', options)
+    expect(back).toMatchObject({ ok: true, prior: { state: 'continued' } })
+    expect((await scope.next())?.kind).toBe('done')
+    return 'did not park'
+  })
+  expect(ended).toMatchObject({ kind: 'winner', out: 'did not park' })
+  expect(service.turns().map(({ prompt }) => prompt)).toEqual(['Write it.', 'Shorten it.'])
+  expect(new Set(service.turns().map(({ environmentId }) => environmentId)).size).toBe(1)
 })
 
 function runProcess(directory: string, phase: string) {

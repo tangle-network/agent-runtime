@@ -94,7 +94,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     now,
     () => ownerMaterializationStates.get(scope)?.attemptId,
   )
-  const { releaseHeld, heldReleases, unreleased } = createHeldChildRelease(args, now)
+  const { releaseHeld, heldReleases, unreleased, releaseAgain } = createHeldChildRelease(args, now)
   const finishedWorkers = createFinishedWorkerRelease(args, now)
   const reachListeners = new Set<(reach: WorkerReach) => void>()
   const { spawn, recordKeyedSettlement, holdsKey, counts } = createScopeSpawner<Out>({
@@ -233,13 +233,14 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     settled: async () => {
       await Promise.all([
         finishedWorkers.settled(),
+        releaseAgain(scope),
         ...[...children.values()].map((child) => releaseHeld(child, 'scope-join')),
       ])
       await Promise.allSettled([...heldReleases])
     },
     unconfirmed: () => [
       ...finishedWorkers.unconfirmed(),
-      ...[...unreleased]
+      ...[...unreleased.keys()]
         .filter((child) => !child.cleanupConfirmed)
         .map((child) => unconfirmedTeardownOf(child, false)),
     ],

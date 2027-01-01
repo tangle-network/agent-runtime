@@ -288,6 +288,12 @@ export async function sleepScopeWait(
         idleSince = undefined
         continue
       }
+      const soon = context.now()
+      if ([...context.waits.values()].some((wait) => wait.wakeAt - soon <= wait.floor)) {
+        // A new idle time, or `afterMs: 0` would ask without a pause.
+        idleSince = undefined
+        continue
+      }
       // What an earlier process's finished workers still hold is asked for once more here.
       const releases = heldScopes(context).map((held) => finishedWorkerReleases.get(held))
       const asked = Promise.all(releases.map((release) => release?.settled()))

@@ -84,7 +84,10 @@ export const finishedWorkerReleases = new WeakMap<
 >()
 export const childDrains = new WeakMap<object, () => Promise<void>>()
 export const retainedSlotClosers = new WeakMap<object, () => Promise<void>>()
-export const teardownRetriers = new WeakMap<object, () => Promise<void>>()
+export const teardownRetriers = new WeakMap<
+  object,
+  (only?: ReadonlySet<LiveChild>) => Promise<void>
+>()
 export const teardownRetriable = new WeakMap<object, (release: boolean) => boolean>()
 /** The retained owner environments a scope's last release could not confirm destroyed. */
 const ownerUnconfirmedByScope = new WeakMap<object, ReadonlyArray<UnconfirmedTeardown>>()

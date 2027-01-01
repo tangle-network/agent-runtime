@@ -88,6 +88,7 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       '`model.default` and `model.reasoningEffort`. Leave them out to run it on your own ' +
       'harness, provider, model and effort: the result lists what was copied as `inherited`, and ' +
       '`payerNote` says when the worker does not pay as you do. ' +
+      '`seatNote` says when a resumed worker goes on on the seat you had before. ' +
       'Copying happens only when every one of harness, provider and model you do name matches ' +
       'yours; to run another model, name the harness and provider for it too, and one refusal ' +
       'names every field still missing. The result also says whether the worker can start ' +
@@ -355,7 +356,7 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
     const refusal = successorRefusal(ctx, successorOf)
     if (refusal !== undefined) return refusal
   }
-  const admit = (child: typeof profile) =>
+  const admit = (child: typeof profile, seatNote?: string) =>
     spawn.admitSpawn({
       profile: child,
       args: a,
@@ -376,6 +377,7 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
         return {
           ...(Object.keys(inherited).length === 0 ? {} : { inherited }),
           ...(payerNote === undefined ? {} : { payerNote }),
+          ...(seatNote === undefined ? {} : { seatNote }),
         }
       },
     })
@@ -390,7 +392,13 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
     prior !== undefined && a.resources === undefined
       ? [profile, ...onEachStage()].find((child) => spawn.goesOnAs(prior, child))
       : undefined
-  const reply = await admit(own ?? profile)
+  const reply = await (own === undefined || own === profile
+    ? admit(profile)
+    : admit(
+        own,
+        'this worker goes on with the profile it started with, on the seat you had then, not on ' +
+          'the one you use now',
+      ))
   // The pre-flight answers before the key is looked up, so its refusal can hide a worker too.
   const recorded =
     key !== undefined &&

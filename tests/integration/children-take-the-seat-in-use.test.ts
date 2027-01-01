@@ -360,6 +360,8 @@ it('goes on in the computer of a worker that the lead started before it moved', 
   expect(first.inherited).toMatchObject({ harness: 'claude-code' })
   expect(back).toMatchObject({ resumed: 'continued', priorWorkerId: first.workerId })
   expect(back.inherited).toEqual(first.inherited)
+  expect(first).not.toHaveProperty('seatNote')
+  expect(back.seatNote).toContain('on the seat you had then')
   const turns = service.turns()
   expect(turns.map(({ prompt }) => prompt)).toEqual([
     expect.stringContaining('Write it.'),
