@@ -163,7 +163,7 @@ it('keeps an accepted file turn pending when its transcript write fails', async 
       ended = resolve
     })
     const runId = 'native-file-output'
-    // Any failed store write seals this controller's persistence (guardRunPersistence), so the
+    // A failed write of this record seals the controller's persistence (guardRunPersistence), so the
     // run itself ends unavailable; the retained turn underneath must still end pending.
     const run = createSupervisor().run(
       {

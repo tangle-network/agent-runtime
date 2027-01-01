@@ -72,7 +72,7 @@ async function runProcess(
   session: 'native' | 'fresh' = 'native',
 ): Promise<void> {
   const controller = new AbortController()
-  const scope = { signal: controller.signal } as unknown as Scope<unknown>
+  const scope = { signal: controller.signal, budget: {} } as unknown as Scope<unknown>
   const durable: SpawnJournal = {
     loadTree: (root) => journal.loadTree(root),
     beginTree: (root, at) => journal.beginTree(root, at),

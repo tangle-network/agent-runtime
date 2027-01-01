@@ -415,7 +415,9 @@ async function settleRetainedPending<C>(
       trace,
       executor.metered?.(),
       undefined,
-      attempt.retainedOutputRef,
+      // An answer that was committed before the error stays readable.
+      attempt.retainedOutputRef ??
+        (live.waitsForMoney === true ? undefined : live.acceptedResult?.outRef),
       // #1244: 45 of these in one evening executed and left no artifact; this is the only record
       // their transcript can reach.
       await attempt.persistTranscript(),

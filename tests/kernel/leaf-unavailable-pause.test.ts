@@ -631,7 +631,7 @@ describe('a leaf whose model provider refuses its turn for capacity', () => {
         return put(ref, value)
       }
     }
-    const running = fixture.run(async (scope) => {
+    await fixture.run(async (scope) => {
       scope.spawn(fixture.worker(), 'task', {
         key: 'work',
         budget: { maxIterations: 1, maxTokens: 100 },
@@ -639,14 +639,9 @@ describe('a leaf whose model provider refuses its turn for capacity', () => {
       await scope.next()
       return 'completed'
     })
-    if (fault === 'persistence-failure')
-      await expect(running).rejects.toThrow(/durable state unavailable/)
-    else await running
     if (fault === 'unconfirmed-stop') expect(reads).toBe(0)
     else expect(reads).toBeGreaterThan(0)
     expect(await fixture.liveEnvironments()).toHaveLength(1)
-    // Storage failure closes the durable writer; no later receipt can be promised.
-    if (fault === 'persistence-failure') return
     const wrappers = await Promise.all(
       (await fixture.leafEvents())
         .filter((event) => event.kind === 'execution-evidence')

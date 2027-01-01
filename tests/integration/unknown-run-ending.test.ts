@@ -141,6 +141,7 @@ async function workerOn(
     event.kind === 'settled' ? [event.harnessTranscript] : [],
   )
   return {
+    answer: settled?.outRef && (await context.blobs.get(settled.outRef)),
     receipt: settled?.harnessTranscript,
     closed,
     requests,
@@ -239,7 +240,7 @@ it('keeps the environment after a proven ending when the host says that the agen
 
 it('saves a whole copy again instead of replacing it with a later incomplete one', async () => {
   let reads = 0
-  const { receipt, closed, kept } = await workerOn(
+  const { answer, receipt, closed, kept } = await workerOn(
     'completed',
     async (request) => {
       const copy = await nativeCopy(request)
@@ -250,7 +251,9 @@ it('saves a whole copy again instead of replacing it with a later incomplete one
     },
     { saveFails: true },
   )
+  // The transcript is only evidence: the run goes on, and the worker's answer can be read.
   expect(receipt).toMatchObject({ status: 'unavailable', reason: 'transcript-persistence-failed' })
+  expect(answer).toBeTruthy()
   expect(closed.at(-1)).toMatchObject({ status: 'available', coverageComplete: true, missing: [] })
   expect(reads).toBe(1)
   expect(kept).toBe(false)
