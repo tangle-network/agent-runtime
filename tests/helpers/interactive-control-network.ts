@@ -124,7 +124,7 @@ export async function interactiveControlServer() {
     new Promise((resolve) => {
       const id = ++message
       work.set(id, resolve)
-      actor.stdin.write(JSON.stringify({ id, kind, value }) + '\n')
+      actor.stdin.write(`${JSON.stringify({ id, kind, value })}\n`)
     })
   let control: AgentInteractiveSessionControlClaim = {
     refDigest: canonicalCandidateDigest(ref),

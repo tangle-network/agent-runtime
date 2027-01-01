@@ -22,7 +22,7 @@ export function jsonDataProblem(value: unknown, visiting = new Set<object>()): s
   for (const key of keys) {
     if (array && key === 'length') continue
     const property = typeof key === 'string' ? descriptors[key] : undefined
-    if (!property || !property.enumerable || !('value' in property))
+    if (!property?.enumerable || !('value' in property))
       return 'JSON data cannot contain symbols, hidden properties or accessors'
     if (array && (!/^(0|[1-9]\d*)$/.test(key as string) || Number(key) >= value.length))
       return 'arrays may contain only indexed JSON values'

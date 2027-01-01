@@ -222,7 +222,7 @@ export function createCoordinationListener(
     if (ctx.state.readPaths.has(req.url ?? '')) return readHandler(req, res)
     if (ctx.state.controlPaths.has(req.url ?? '')) return operatorHandler(req, res)
     for (const base of ctx.state.mailPaths) {
-      if (!(req.url ?? '').startsWith(base + '/')) continue
+      if (!(req.url ?? '').startsWith(`${base}/`)) continue
       const capabilityId = (req.url ?? '').slice(base.length + 1)
       const mailbox = coord.peerMail
       if (!/^[0-9a-f]{32}$/.test(capabilityId) || !mailbox?.hasCapability(capabilityId)) {

@@ -291,7 +291,7 @@ it('refuses shared, host-dependent and malformed source instead of rewriting ano
     SOURCE.replace('    profile:\n', '    profile: profile.yaml\n    unused:\n'),
     SOURCE.replace('    profile:\n', '    seat: selected-by-host\n    profile:\n'),
     SOURCE.replace('    profile:\n', '    needs: [google-drive]\n    profile:\n'),
-    SOURCE.replace('default: offline/local-process', 'default: "${params.model}"'),
+    SOURCE.replace('default: offline/local-process', `default: "\${params.model}"`),
     SOURCE.replace('harness: cli-base\n', ''),
     SOURCE.replace('  - id: review', '  - id: build'),
     SOURCE.replace('profile:\n', 'profile: !custom\n'),
@@ -313,7 +313,7 @@ it('refuses lossy or private candidates before any source is returned', () => {
     { ...baseline, name: 'another-node' },
     { ...baseline, unexpectedProfileField: true },
     { ...baseline, model: { default: 'offline/local-process' } },
-    { ...baseline, prompt: { systemPrompt: '${trigger.message}' } },
+    { ...baseline, prompt: { systemPrompt: `\${trigger.message}` } },
     {
       ...baseline,
       mcp: { catalog: { command: 'catalog-server', env: { API_KEY: 'private-value' } } },

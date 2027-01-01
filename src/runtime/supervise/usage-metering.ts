@@ -57,7 +57,8 @@ export function newUsageTotals(priorSpent?: Spend): UsageTotals {
  */
 export function meterUsageEvent(totals: UsageTotals, ev: UsageEvent): void {
   if (ev.kind === 'subscription-turn') {
-    ;(totals.subscriptionTurns ??= []).push(ev.receipt)
+    totals.subscriptionTurns ??= []
+    totals.subscriptionTurns.push(ev.receipt)
     return
   }
   if (ev.kind === 'resource') {

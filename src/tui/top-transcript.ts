@@ -177,7 +177,7 @@ export async function readTopAgentInspection({
     reason: 'Transcript evidence does not include a workspace inventory',
     entries: [],
   }
-  if (!evidence || evidence.status !== 'available')
+  if (evidence?.status !== 'available')
     return {
       coverage: {
         status: 'missing',

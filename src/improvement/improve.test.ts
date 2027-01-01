@@ -136,7 +136,7 @@ describe('improve code execution', () => {
       const serverFile = 'mcp-server.cjs'
       const formatterFile = 'reply.cjs'
       const formatter = "module.exports = (name) => 'improved ' + name\n"
-      const withFormatter = server.replace('`hello ${name}`', "require('./reply.cjs')(name)")
+      const withFormatter = server.replace(`\`hello \${name}\``, "require('./reply.cjs')(name)")
       writeFileSync(join(repo.repoRoot, serverFile), server)
       repo.git(['add', serverFile])
       repo.git(['commit', '-qm', 'Add the greeting tool'])
@@ -215,7 +215,7 @@ describe('improve code execution', () => {
                 writeFileSync(join(worktreePath, formatterFile), formatter)
                 writeFileSync(file, withFormatter)
               } else {
-                writeFileSync(file, server.replace('hello ${name}', 'alternative ${name}'))
+                writeFileSync(file, server.replace(`hello \${name}`, `alternative \${name}`))
               }
               return { applied: true, summary: 'updated the greeting implementation' }
             },

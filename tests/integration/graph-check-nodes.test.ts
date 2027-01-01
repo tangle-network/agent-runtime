@@ -387,7 +387,7 @@ budget: { maxIterations: 2 }
 check: { node: intake, pointer: /pass, equals: true }
 `
   const loaded = await loadGraphFile(join(directory, 'trigger.yaml'), { source })
-  const trigger = { body: '$(touch escaped); "quoted"\n${HOME}', deliveryId: 'event-1' }
+  const trigger = { body: `$(touch escaped); "quoted"\n\${HOME}`, deliveryId: 'event-1' }
   const options = {
     backend: { backend: 'bridge' as const, bridgeUrl: 'http://127.0.0.1:1', bridgeBearer: '', cwd },
     runDir: join(directory, 'run'),
@@ -659,7 +659,7 @@ it('a box check whose log stream ends before its exit reads the retained output 
 
 it('retains complete redacted check logs in run evidence after cloud cleanup on success and failure', async () => {
   for (const exit of [0, 7]) {
-    const trigger = { body: '$(touch escaped); "quoted"\n${HOME}', deliveryId: `event-${exit}` }
+    const trigger = { body: `$(touch escaped); "quoted"\n\${HOME}`, deliveryId: `event-${exit}` }
     const result = await boxCheck('', true, { exit, trigger })
     expect(result.requests).toContain('DELETE /v1/sandboxes/sandbox-check-box')
     const receipt = result.evidence
@@ -864,7 +864,7 @@ it('resumes a committed command binding after a driver kill and refuses a change
     expect(before.at(-1)?.kind).toBe('execution-bound')
     expect(before.filter((e) => e.kind === 'materialized')).toHaveLength(1)
     if (corrupt) {
-      await writeFile(file, JSON.stringify({ ...receipt, output: 'changed' }) + '\n')
+      await writeFile(file, `${JSON.stringify({ ...receipt, output: 'changed' })}\n`)
       await expect(runner('resume')).rejects.toThrow(
         /committed check receipt is missing or changed/,
       )

@@ -68,7 +68,7 @@ function nativeSessionFile(sessionId: string) {
   ]
   return {
     id,
-    bytes: Buffer.from(records.map((record) => JSON.stringify(record)).join('\n') + '\n'),
+    bytes: Buffer.from(`${records.map((record) => JSON.stringify(record)).join('\n')}\n`),
   }
 }
 

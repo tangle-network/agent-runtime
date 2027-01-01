@@ -531,7 +531,7 @@ it('a forceful interrupt revokes a running codemode program and its nested effec
       await new Promise((resolve) => setTimeout(resolve, 15))
       return { ok: true }
     },
-    complete: async (body) => {
+    complete: async (_body) => {
       turn += 1
       if (turn === 1) {
         // Long-running program: without the per-turn interrupt signal linked into the
@@ -606,7 +606,7 @@ describe('profile-declared code mode (the graph-node path)', () => {
       routerKey: 'offline',
       tools: [readTool],
       // NOTE: no codeMode here — the profile below is the ONLY declaration.
-      executeToolCall: async (name, args) => {
+      executeToolCall: async (_name, args) => {
         seen.push(String(args.value))
         return { value: Number(args.value) }
       },

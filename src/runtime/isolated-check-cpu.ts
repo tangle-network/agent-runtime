@@ -160,15 +160,18 @@ export async function createIsolatedCheckCpuSession(): Promise<IsolatedCheckCpuS
       async close() {
         if (state.closed) return
         if (state.busy) throw new Error('CPU session has an active check')
-        return (state.closing ??= (async () => {
-          try {
-            await emptyGroup(state)
-            await rmdir(target)
-            state.closed = true
-          } finally {
-            state.closing = undefined
-          }
-        })())
+        if (state.closing === undefined) {
+          state.closing = (async () => {
+            try {
+              await emptyGroup(state)
+              await rmdir(target)
+              state.closed = true
+            } finally {
+              state.closing = undefined
+            }
+          })()
+        }
+        return state.closing
       },
     })
     sessions.set(session, state)

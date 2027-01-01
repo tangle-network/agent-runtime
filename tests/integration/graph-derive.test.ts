@@ -56,8 +56,8 @@ const source = {
     { id: 'summary', profile, derive: {} },
   ],
   entry: [
-    { node: 'left', task: '${trigger.left}' },
-    { node: 'right', task: '${trigger.right}' },
+    { node: 'left', task: `\${trigger.left}` },
+    { node: 'right', task: `\${trigger.right}` },
   ],
   edges: [
     { kind: 'routes', from: ['left', 'right'], to: 'merge', directive },
@@ -244,7 +244,7 @@ it('recomputes a derive node when the executor that runs it or the run check cha
       source: JSON.stringify({
         graph: 'derive-one',
         nodes: [{ id: 'answer', profile, derive: {} }],
-        entry: [{ node: 'answer', task: '${trigger.q}' }],
+        entry: [{ node: 'answer', task: `\${trigger.q}` }],
         edges: [{ kind: 'routes', from: 'answer', to: { finish: 'done' }, directive }],
         budget: { maxIterations: 10 },
         check: { node: 'answer', pointer, exists: true },

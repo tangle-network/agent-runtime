@@ -5,7 +5,7 @@ const [name, mode] = process.argv.slice(2)
 if (!name || !mode) throw new Error('worker requires name and mode')
 fs.appendFileSync(
   'json-worker-processes.jsonl',
-  JSON.stringify({ pid: process.pid, name, mode, ...JSON.parse(process.argv[4] ?? '{}') }) + '\n',
+  `${JSON.stringify({ pid: process.pid, name, mode, ...JSON.parse(process.argv[4] ?? '{}') })}\n`,
 )
 const output: Record<string, unknown> =
   mode === 'sql-conformance'

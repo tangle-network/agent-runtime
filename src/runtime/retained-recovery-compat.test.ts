@@ -77,7 +77,7 @@ describe('context-transfer recovery authority', () => {
                 sessionId: receipt.sessionId,
                 executionId: receipt.executionId,
                 runId: receipt.runId,
-                requestDigest: 'sha256:' + 'a'.repeat(64),
+                requestDigest: `sha256:${'a'.repeat(64)}`,
               },
               status: async () => 'running' as const,
               async *events() {},

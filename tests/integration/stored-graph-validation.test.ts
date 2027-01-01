@@ -26,7 +26,7 @@ it('validates compiled file data through the actual registry and deliverable con
     const authored = {
       params: { message: { type: 'string', default: 'from the authored parameter file' } },
       nodes: [{ id: 'worker', profile: testAgentProfile('worker') }],
-      entry: [{ node: 'worker', task: { message: '${params.message}' } }],
+      entry: [{ node: 'worker', task: { message: `\${params.message}` } }],
       edges: [],
       budget: { maxIterations: 3, maxTokens: 100 },
       check: { node: 'worker', pointer: '/ok', equals: true },

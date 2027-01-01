@@ -496,7 +496,8 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
       })
     })
     if (!capacityOutage) throw new Error('the placement case sets no outage')
-    const since = (outageSince.acquisition ??= Date.now())
+    outageSince.acquisition ??= Date.now()
+    const since = outageSince.acquisition
     const { refusal } = capacityOutage
     if (refusal === 'silent' && silentCreates++ > 0) {
       if (silentCreates <= 3) return note('capacity-create-unanswered', { key })
@@ -732,8 +733,7 @@ async function runtime(
         )
         .at(-1)
       if (
-        !previous ||
-        previous.status !== 'completed' ||
+        previous?.status !== 'completed' ||
         canonicalCandidateDigest(previous.runControlRef) !==
           canonicalCandidateDigest(input.previousRun)
       )
@@ -910,11 +910,13 @@ async function runtime(
       if (status === 'queued') {
         const selection = { request: instruction, acknowledgement }
         if (live) {
-          ;(current.liveModelControls ??= []).push({
+          current.liveModelControls ??= []
+          current.liveModelControls.push({
             type: 'session.model_change',
             data: { sessionId, executionId: current.executionId, ...selection },
           })
-          ;(current.reportedModels ??= []).push(instruction.modelChange.model)
+          current.reportedModels ??= []
+          current.reportedModels.push(instruction.modelChange.model)
         } else staged.set(current.executionId, selection)
       }
       return json(response, 200, acknowledgement)
@@ -1054,7 +1056,8 @@ function capacityRefused(
   if (scenario !== 'json-observation-long-capacity-success') return false
   if (capacityOutage === undefined) throw new Error('the capacity case sets no outage')
   if (!capacityOutage.phases.includes(phase)) return false
-  const since = (outageSince[phase] ??= Date.now())
+  outageSince[phase] ??= Date.now()
+  const since = outageSince[phase]
   if (!held && Date.now() - since >= capacityOutage.ms) {
     note('capacity-recovered', { environmentId, phase, elapsedMs: Date.now() - since })
     return false

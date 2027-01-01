@@ -222,7 +222,8 @@ export async function createFencedSqlRunContext(
             // Split the two halves of structuredClone. The send captures mutable input
             // synchronously. The single writer receives in the same order, on a fresh
             // turn if capture used the slice. A refused send queues no data or write.
-            const { port1, port2 } = (copies ??= new MessageChannel())
+            copies ??= new MessageChannel()
+            const { port1, port2 } = copies
             const slice = replaySlice()
             try {
               port1.postMessage(entry)

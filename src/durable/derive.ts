@@ -462,7 +462,10 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
    */
   const arm = (key: string, signal: AbortSignal | undefined) => {
     let set = waiters.get(key)
-    if (set === undefined) waiters.set(key, (set = new Set()))
+    if (set === undefined) {
+      set = new Set()
+      waiters.set(key, set)
+    }
     const armed = set
     let wakeup: () => void = () => undefined
     let timer: ReturnType<typeof setTimeout> | undefined

@@ -69,7 +69,7 @@ it('checks real processes with trusted node context and replays only driver-owne
   await mkdir(cwd)
   const content = {
     nodes: ['build', 'review'].map((id) => ({ id, profile: testAgentProfile(id) })),
-    entry: [{ node: 'build', task: { message: '${trigger.message}' } }],
+    entry: [{ node: 'build', task: { message: `\${trigger.message}` } }],
     edges: [
       {
         kind: 'routes' as const,
@@ -81,7 +81,7 @@ it('checks real processes with trusted node context and replays only driver-owne
     budget: { maxIterations: 12, maxTokens: 1000 },
     deliverable: {
       checkRef: 'command',
-      command: { command: '${trigger.command}', timeoutMs: 5000 },
+      command: { command: `\${trigger.command}`, timeoutMs: 5000 },
     },
   }
   const stored: StoredGraph = { ...content, digest: graphDigest(content) }
@@ -99,7 +99,7 @@ it('checks real processes with trusted node context and replays only driver-owne
     const loaded = await loadGraph(registry, stored.digest)
     if (!loaded) throw new Error('registered graph missing')
     const graph = graphFromStored(loaded, { trigger })
-    const literal = 'printf "${HOME} ${trigger.other}"'
+    const literal = `printf "\${HOME} \${trigger.other}"`
     expect(
       graphFromStored(loaded, { trigger: { ...trigger, command: literal } }).deliverable.command
         ?.command,

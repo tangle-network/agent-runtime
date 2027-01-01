@@ -701,17 +701,20 @@ describe('supervisePursuit root stream', () => {
     let observed: Promise<void> | undefined
     const capture = () => {
       if (!seen) return Promise.resolve()
-      return (observed ??= (async () => {
-        await waitForState(
-          directory,
-          async () => {
-            seen.duringTurn = (await stream.read()).length
-            return seen.duringTurn >= rootProgress.length
-          },
-          signal,
-        )
-        await seen.midTurn?.()
-      })())
+      if (observed === undefined) {
+        observed = (async () => {
+          await waitForState(
+            directory,
+            async () => {
+              seen.duringTurn = (await stream.read()).length
+              return seen.duringTurn >= rootProgress.length
+            },
+            signal,
+          )
+          await seen.midTurn?.()
+        })()
+      }
+      return observed
     }
     const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
       ...environment,
