@@ -55,8 +55,8 @@ export function createCoordinationCredentials(input: {
   readonly isClosed: () => boolean
   /** This actor's signed bearer arrived expired: no renewal reached its holder. */
   readonly onExpiredBearer?: () => void
-  /** A bearer of this actor was refused. Its signature proves it. Without its key, it counts until
-   *  an earlier bearer was accepted. */
+  /** A bearer of this actor was refused. Its signature proves it. One that this authority cannot
+   *  prove counts until a bearer that its holder was given was accepted. */
   readonly onRefusedBearer?: () => void
 }): CoordinationCredentials {
   const auth = typeof input.authentication === 'object' ? input.authentication : undefined
@@ -72,7 +72,7 @@ export function createCoordinationCredentials(input: {
     staged: ReturnType<typeof issue> | undefined,
     prior: ReturnType<typeof issue> | undefined
   let allowLegacy = true,
-    earlierAccepted = false,
+    heldAccepted = false,
     rotated = false
   const revoked = new Map<string, number>()
   const grants = createHash('sha256')
@@ -144,11 +144,10 @@ export function createCoordinationCredentials(input: {
   }
   const matches = (supplied: Buffer, expected: Buffer) =>
     supplied.length === expected.length && timingSafeEqual(supplied, expected)
-  /** What a bearer for this run and actor says, and whether its signature is right. `signed` is
-   *  undefined when this authority does not have its key. */
+  /** What a bearer for this run and actor says, and whether a key of this authority signed it. */
   const readBearer = (
     supplied: Buffer,
-  ): { claims: Record<string, unknown>; signed: boolean | undefined } | undefined => {
+  ): { claims: Record<string, unknown>; signed: boolean } | undefined => {
     if (!signingKeys || supplied.length > 8192) return undefined
     try {
       const parts = supplied.toString().split('.')
@@ -157,7 +156,7 @@ export function createCoordinationCredentials(input: {
         claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
       if (typeof claims?.key !== 'string' || claims.run !== run || claims.actor !== actor)
         return undefined
-      if (!Object.hasOwn(signingKeys.keys, claims.key)) return { claims, signed: undefined }
+      if (!Object.hasOwn(signingKeys.keys, claims.key)) return { claims, signed: false }
       const expected = createHmac('sha256', signingKeys.keys[claims.key]!).update(payload).digest()
       const signature = Buffer.from(parts[1]!, 'base64url')
       const signed = signature.toString('base64url') === parts[1] && matches(signature, expected)
@@ -169,7 +168,11 @@ export function createCoordinationCredentials(input: {
   const valid = (supplied: Buffer): boolean => {
     if (revoked.has(supplied.toString())) return false
     for (const value of [current, staged, prior])
-      if (value && Date.now() < value.expiresAt && matches(supplied, value.token)) return true
+      if (value && Date.now() < value.expiresAt && matches(supplied, value.token)) {
+        // The address check presents `current`, so only the offered one says what a holder has.
+        if (value === staged) heldAccepted = true
+        return true
+      }
     const earlier = allowLegacy ? readBearer(supplied) : undefined
     if (!earlier?.signed) return false
     const { claims } = earlier
@@ -186,7 +189,7 @@ export function createCoordinationCredentials(input: {
       return false
     }
     const accepted = input.lifetimeExpiresAt === undefined || expiry <= input.lifetimeExpiresAt
-    earlierAccepted ||= accepted
+    heldAccepted ||= accepted
     return accepted
   }
   const capabilityRefused = (supplied: Buffer, expected: Buffer) =>
@@ -208,7 +211,7 @@ export function createCoordinationCredentials(input: {
       if (input.scopeSignal.aborted) return 'scope-stopped'
       if (valid(supplied)) return undefined
       const bearer = readBearer(supplied)
-      if (bearer && (bearer.signed ?? !earlierAccepted)) input.onRefusedBearer?.()
+      if (bearer && (bearer.signed || !heldAccepted)) input.onRefusedBearer?.()
       return 'credential-refused'
     },
     readerRefused: (supplied) => stopped() || capabilityRefused(supplied, readerToken),
