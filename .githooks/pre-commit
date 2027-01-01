@@ -12,12 +12,22 @@ fi
 #   (2) regenerate the generated primitive catalog when staged changes touch
 #       exports — the self-healing companion to the docs:check CLASS-7 freshness
 #       gate, so a forgotten regen never red-builds CI.
-# Activated by `prepare` (git config core.hooksPath .githooks). No-op when a
-# step's tools/inputs are absent.
+# `prepare` turns these hooks on, except in CI and on a machine that already has
+# hooks of its own. No-op when a step's tools/inputs are absent.
 
 # (1) biome auto-fix on staged source files.
 if [ -x ./node_modules/.bin/biome ]; then
   files=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(ts|tsx|js|jsx|json|jsonc)$' || true)
+  # Adding a file stages all of it. One with edits left out of this commit stays as it is staged.
+  partial=$(git diff --name-only)
+  if [ -n "$files" ] && [ -n "$partial" ]; then
+    whole=$(printf '%s\n' "$files" | grep -Fxv -e "$partial" || true)
+    if [ "$whole" != "$files" ]; then
+      printf 'pre-commit: not fixed, because they also have edits you did not stage:\n%s\n' \
+        "$(printf '%s\n' "$files" | grep -Fx -e "$partial")" >&2
+    fi
+    files=$whole
+  fi
   if [ -n "$files" ]; then
     printf '%s\n' "$files" | xargs ./node_modules/.bin/biome check --write --no-errors-on-unmatched
     printf '%s\n' "$files" | xargs git add
@@ -32,6 +42,11 @@ if [ "$CI" != "true" ] && [ "$SKIP_DOCS_REGEN" != "1" ]; then
   exports_changed=$(git diff --cached --diff-filter=ACMR -- src | grep -E '^[+-]' | grep -vE '^[+-][+-][+-]' | grep -E 'export[[:space:]]+(const|function|class|type|interface|enum|namespace|abstract|declare|default|async|let|var)|export[[:space:]]*[*{]' || true)
   pkg_exports_changed=$(git diff --cached --diff-filter=ACMR -- package.json | grep -E '^[+-]' | grep -vE '^[+-][+-][+-]' | grep -E '"exports"|"\./' || true)
   if [ -n "$exports_changed" ] || [ -n "$pkg_exports_changed" ]; then
+    # The regenerated catalog replaces the file and is added whole.
+    if ! git diff --quiet -- docs/api/primitive-catalog.md; then
+      printf 'pre-commit: docs/api/primitive-catalog.md has edits you did not stage. Stage or restore them first, or set SKIP_DOCS_REGEN=1.\n' >&2
+      exit 1
+    fi
     printf 'pre-commit: exports changed — regenerating primitive catalog (builds; set SKIP_DOCS_REGEN=1 to skip)\n'
     # The catalog generator resolves the own surface through dist, so build first.
     # Fail loud: a stale/empty catalog would defeat the gate it exists to satisfy.
