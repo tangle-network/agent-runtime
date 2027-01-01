@@ -100,6 +100,8 @@ async function service() {
     pair: true,
     /** Whether a refused turn calls a tool before its refusal. */
     worksFirst: false,
+    /** Whether the calls before the refusal were paid, and billed. */
+    paidFirst: (): boolean => false,
     now: Date.now(),
     mostAwake: 0,
     turns: [] as Array<{
@@ -197,7 +199,7 @@ async function service() {
           await seen.beforeAnswer(name)
           for await (const event of session.events(...options))
             if (!noMoney || event.type === 'status') yield event
-          if (!noMoney) yield BILL
+          if (!noMoney || seen.paidFirst()) yield BILL
           else if (seen.worksFirst) yield TOOL_CALL
           yield END
         },
@@ -926,6 +928,40 @@ it.each([
   const last = (await pauses(runDir)).at(-1)!
   expect(last.note).toContain(`kept in environment ${environmentId}`)
   expect(last.keptEnvironment?.state).toBe('left')
+})
+
+it('ends for good when its computer was deleted while no process ran', async () => {
+  const waiting = await service()
+  const { seen, provider, factory, worker, run, standing, wakes } = waiting
+  // Its first turn was paid in part, and the process dies as the computer is asked to start.
+  seen.paidFirst = () => seen.turns.length === 1
+  seen.beforeWake = () => unanswered()
+  const runDir = await killed(waiting, () => wakes() === 1)
+  for (const id of await standing()) await (await provider.get!(id))!.destroy!()
+  seen.money = () => true
+  const ended: unknown[] = []
+  await run(
+    async (scope) => {
+      const settled = await scope.next()
+      ended.push(settled?.kind, settled?.kind === 'down' && settled.retainedExecution)
+      // Its place is free again.
+      scope.spawn(worker('other'), 'task', { label: 'other', budget })
+      ended.push((await scope.next())?.kind)
+      return 'finished'
+    },
+    { resume: true, recoverExecutor: factory, environmentPlaces: 1 },
+    runDir,
+  )
+  // Nothing of it is left open for a later resume.
+  expect(ended).toEqual(['down', undefined, 'done'])
+  expect(seen.turns.map(({ name }) => name)).toEqual(['poor', 'poor', 'poor', 'other'])
+  const events = (await createFileRunContext(runDir).journal.loadTree('root'))!
+  const end = events.find((event) => event.kind === 'settled' && event.status === 'down')
+  if (end?.kind !== 'settled') throw new Error('the end of the worker was not recorded')
+  expect(end.reason).toContain('is gone at its provider')
+  // What it had paid is known in full, and is no lower bound.
+  expect(end.spent).toMatchObject({ iterations: 1, usd: 0.01, tokens: { input: 3, output: 2 } })
+  expect([end.spent.usdKnown, end.spent.tokensKnown]).not.toContain(false)
 })
 
 /** What a process leaves that dies as it deletes the computer of a worker with a saved result. */

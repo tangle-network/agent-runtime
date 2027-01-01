@@ -74,6 +74,9 @@ export interface RefusedTurn {
 const iso = (ms: number): string => new Date(ms).toISOString()
 
 export class MoneyWait {
+  /** Its provider has the computer no longer, so no later process can go on in it. */
+  private gone = false
+
   constructor(
     private readonly scope: ProviderExecutorScope,
     private readonly signal: AbortSignal,
@@ -154,9 +157,11 @@ export class MoneyWait {
     return this.ended(end, retention)
   }
 
-  /** The error of a worker without a refused turn to settle with. */
+  /** The error of a worker without a refused turn to settle with. A later resume has nothing to do
+   *  for one that never began or whose computer is gone, unless a turn of it may run. */
   private ended(end: string, retention: RetainedExecutorContext): Error {
-    if (!notBegun(retention)) return new Error(end)
+    const sent = retention.admissions.length > 0
+    if (sent || !(this.gone || notBegun(retention))) return new Error(end)
     this.scope.state.pending = false
     return new TurnNotStartedError(end, true)
   }
@@ -303,6 +308,7 @@ export class MoneyWait {
     computer: KeptComputer,
   ): Promise<string> {
     if (how === 'gone') {
+      this.gone = true
       const gone = 'The computer of this worker is gone at its provider'
       const waited = moneySince ? `. It had waited for the payer's money since ${moneySince}` : ''
       return this.end(last, retention, `${gone}${waited}.`)
