@@ -56,6 +56,13 @@ export async function storeCoordinationSecret(
   }
   let revision: string | undefined,
     adopted = false
+  // A manager that moved renews only the secret of the provider it runs on now. Its end still
+  // deletes the other one.
+  for (const other of secrets.values()) {
+    if (other.provider === provider.name) continue
+    other.ready = false
+    await other.stop()
+  }
   const prior = secrets.get(name)
   if (prior?.binding === bind && prior.ready) return prior.policy
   // One that never became ready may have reached the store without an answer. The next offer has the

@@ -147,13 +147,21 @@ export async function recordScopeOwnerMaterialization(
   )
 }
 
+/** Whether the seat chain chose where this node ran, which can be at another provider than the one
+ *  it was started with. What changes without a new seat is still refused. */
+export const ranOnSeat = (owned: readonly SpawnEvent[]): boolean =>
+  owned.some((event) => event.kind === 'seat-segment')
+
 async function publishOwnerMaterialization(
   state: OwnerMaterializationState,
   runtime: NodeSnapshot['runtime'],
   declaration: import('./types').ExecutorMaterialization,
   bindingInput: ExecutorExecutionBinding,
 ): Promise<void> {
-  if (runtime !== state.runtime) {
+  if (
+    runtime !== state.runtime &&
+    !ranOnSeat(await loadNodeEvents(state.journal, state.retainedRoot, state.nodeId))
+  ) {
     await rejectOwnerMaterialization(state)
     throw new ValidationError(
       `scope owner materialization runtime ${JSON.stringify(runtime)} does not match ${JSON.stringify(state.runtime)}`,
@@ -491,7 +499,7 @@ export async function restoreScopeOwnerAcceptedExecution(scope: Scope<unknown>):
   if (
     receipt.status !== 'known' ||
     binding.status !== 'known' ||
-    receipt.runtime !== state.runtime ||
+    (receipt.runtime !== state.runtime && !ranOnSeat(owned)) ||
     receipt.authoredProfileDigest !== state.authoredProfileDigest ||
     binding.materializationReceiptDigest !== canonicalCandidateDigest(receipt) ||
     ((state.receipt ?? state.prior) !== undefined &&
