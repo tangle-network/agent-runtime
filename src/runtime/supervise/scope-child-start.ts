@@ -12,6 +12,7 @@ import type {
   RetainedInteractiveAdmission,
   RetainedRunEnvironmentAdmission,
 } from '../retained-run-types'
+import { runtimeLimitMs } from '../runtime-limits'
 import { zeroSpend } from '../util'
 import { RunCancellationReason } from './abortable'
 import { budgetLeases } from './budget'
@@ -31,7 +32,11 @@ import { judgeWork } from './judgement'
 import type { MachineReport } from './machine-wait'
 import { authoredAgentIdentity } from './materialization'
 import { isLiveNodeStatus } from './node-status'
-import { type RetainedChildRecovery, retainedExecutorSeamKey } from './retained-executor'
+import {
+  type ContinuedEnvironment,
+  type RetainedChildRecovery,
+  retainedExecutorSeamKey,
+} from './retained-executor'
 import { nestedTeardownScopes } from './scope-capabilities'
 import type { createChildRetention } from './scope-child-retention'
 import {
@@ -75,7 +80,8 @@ import { type TraceContext, workerTraceSeamKey } from './worker-trace'
 
 type ChildRetention = ReturnType<typeof createChildRetention>
 
-/** A budget-stopped node's held environment and session, continued by a same-key spawn. */
+/** A settled node's held environment and session, continued by a same-key spawn after a budget stop
+ *  or by a return of the finished node. */
 export interface HeldContinuation {
   readonly from: LiveChild
   readonly admission: RetainedRunEnvironmentAdmission
@@ -136,6 +142,7 @@ export function childExecutorContext(
   },
 ): ExecutorContext {
   const { id, recovery, continuing, opts } = child
+  const from = continuing?.held.continuation
   const interactiveBindingDir = args.interactiveBindingDir
   const observation = createExecutorObservation(
     args.hooks,
@@ -166,7 +173,12 @@ export function childExecutorContext(
           ? recovery.continuation
           : continuing !== undefined
             ? // The successor's first invocation runs in the held environment and session.
-              { executionId: id, priorSession: continuing.admission }
+              {
+                executionId: id,
+                priorSession: continuing.admission,
+                continued: continuedFrom(from?.continued as ContinuedEnvironment | undefined),
+                ...(opts.returnTo === undefined ? {} : from?.input),
+              }
             : undefined,
       ),
       [nestedScopeSeamKey]: makeNestedScopeSeam(
@@ -236,6 +248,7 @@ export function liveChildRecord<C>(
     readonly traceRoots: TraceRootWriter
     readonly recoveryReady: Promise<void> | undefined
     readonly readEnvironmentAdmission: LiveChild['readEnvironmentAdmission']
+    readonly mayReturn: LiveChild['mayReturn']
     readonly now: () => number
   },
 ): LiveChild {
@@ -371,6 +384,7 @@ export function liveChildRecord<C>(
     teardownAttempts: 0,
     abortChild: (reason?: unknown): void => controller.abort(reason),
     readEnvironmentAdmission: start.readEnvironmentAdmission,
+    ...(start.mayReturn === undefined ? {} : { mayReturn: start.mayReturn }),
   }
   return live
 }
@@ -409,7 +423,7 @@ export function commitSpawnRecord<C>(
   workerTrace: TraceContext | undefined,
   now: () => number,
 ): Promise<void> {
-  const { id, task, identity, ordinal, spec } = child
+  const { id, task, identity, ordinal, spec, opts, continuing } = child
   const profileRef = contentAddress(spec.profile)
   const taskRef = identity?.taskDigest === undefined ? undefined : contentAddress(task)
   return args.blobs
@@ -426,6 +440,7 @@ export function commitSpawnRecord<C>(
           kind: 'execution-input',
           id,
           taskRef,
+          ...(opts.returnTo === undefined ? {} : continuing?.held.continuation.input),
           seq: ordinal,
           at: new Date(now()).toISOString(),
         })
@@ -449,6 +464,13 @@ export function commitSpawnRecord<C>(
     })
 }
 
+/** What the node before hands over. The spawn record is written later than this, so it names these
+ *  files too. */
+function continuedFrom(from: ContinuedEnvironment | undefined): ContinuedEnvironment | undefined {
+  const files = from?.computer?.files
+  return files ? { ...from, files } : from
+}
+
 function spawnedEvent<C>(
   args: ScopeArgs,
   child: AdmittedChild,
@@ -458,6 +480,7 @@ function spawnedEvent<C>(
   now: () => number,
 ): SpawnEvent {
   const { id, opts, identity, successorOf, continuing, modelSubstitution } = child
+  const from = continuing?.held.continuation.continued as ContinuedEnvironment | undefined
   return {
     kind: 'spawned',
     attemptId: child.attemptId,
@@ -475,6 +498,7 @@ function spawnedEvent<C>(
           continues: {
             ofWorker: continuing.from.id,
             environmentId: continuing.admission.environmentId,
+            ...(from?.computer?.files && { files: from.computer.files }),
           },
         }),
     budget: opts.budget,
@@ -610,7 +634,9 @@ export async function resolveChildSettlement(
   live.resolved = resolution
   if (live.held !== undefined) {
     if (resolution.kind === 'done') {
-      const timer = setTimeout(() => void releaseHeld(live, 'hold-ceiling'), holdMs)
+      const ms = live.held.returnable ? runtimeLimitMs('returned-worker-seconds') : holdMs
+      const release = () => void releaseHeld(live, 'hold-ceiling')
+      const timer = setTimeout(release, Math.min(ms, 2 ** 31 - 1))
       timer.unref?.()
       live.held.clearCeiling = () => clearTimeout(timer)
     } else {

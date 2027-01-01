@@ -112,7 +112,7 @@ interface SpawnRequest<C> {
   prepared?: PreparedAgent<C>
 }
 
-/** What a keyed spawn resumes from: a retried down node, or a held over-budget environment. */
+/** What a spawn resumes from: a retried down node, or the environment that a settled one held. */
 interface KeyedReuse<C> {
   readonly prior?: SpawnPrior<C>
   readonly continuing?: HeldContinuation
@@ -208,6 +208,7 @@ class ScopeSpawner<Out> {
     request: SpawnRequest<C>,
   ): KeyedReuse<C> | SpawnResult<C> {
     const { opts, recovery } = request
+    if (opts.returnTo !== undefined) return this.resolveReturn(request, opts.returnTo)
     if (opts.key === undefined) return {}
     const existing = this.keys.get(opts.key)
     if (existing?.state === 'in-doubt' && recovery?.spawned.id !== existing.id) {
@@ -258,6 +259,34 @@ class ScopeSpawner<Out> {
         environmentId: from.held.continuation.environmentId,
       },
     }
+  }
+
+  /** The finished child that this spawn calls back, with what it kept. */
+  private resolveReturn<C extends Out>(request: SpawnRequest<C>, id: NodeId): KeyedReuse<C> {
+    const from = this.deps.children.get(id)
+    const held = from?.held?.returnable ? from.held : undefined
+    const admission = from?.readEnvironmentAdmission?.()
+    const profile = prepareOnce(request).identity?.profileDigest
+    if (from === undefined || held === undefined || admission === undefined)
+      throw new ValidationError(`scope.spawn: worker '${id}' keeps no computer to go on in`)
+    if (profile === undefined || profile !== from.identity?.profileDigest)
+      throw new ValidationError(`scope.spawn: worker '${id}' goes on only with its own profile`)
+    return {
+      continuing: { from, admission, held },
+      prior: {
+        state: 'continued',
+        priorId: id,
+        environmentId: held.continuation.environmentId,
+      },
+    }
+  }
+
+  /** Whether a finished child of this scope could still get another round. */
+  private takesMoreWork(): boolean {
+    const { args, isAdmissionClosed } = this.deps
+    if (args.signal.aborted || args.readWindow !== undefined || isAdmissionClosed()) return false
+    const { usdStop, tokensCapped, tokensLeft } = args.pool.readout()
+    return usdStop === undefined && (tokensCapped === false || tokensLeft > 0)
   }
 
   private assertRecoveryMatches<C extends Out>(
@@ -441,6 +470,9 @@ class ScopeSpawner<Out> {
       traceRoots,
       recoveryReady,
       readEnvironmentAdmission: retention.readEnvironmentAdmission,
+      mayReturn: opts.returnable
+        ? () => !controller.signal.aborted && this.takesMoreWork()
+        : undefined,
       now,
     })
     recordChildCancellation(live, executor, controller)
@@ -506,7 +538,9 @@ class ScopeSpawner<Out> {
       // A recovered continuation replays its own invocation's task, and a keyed continuation
       // tells the held session to go on; the spawn identity above stays the node's original task.
       recovery?.continuation?.task ??
-        (continuing === undefined ? request.task : BUDGET_CONTINUATION_TASK),
+        (continuing === undefined || opts.returnTo !== undefined
+          ? request.task
+          : BUDGET_CONTINUATION_TASK),
       opts,
       args.pool,
       ticket,
@@ -606,10 +640,25 @@ class ScopeSpawner<Out> {
             metered: unreportedSpend(resolution.metered, live.admission.rehomed),
           }
         await this.deps.publishSettlement(live, resolution)
+        this.letSleep(live)
         return resolution
       })
     ;(live as { settled: Promise<PreSeqSettled> }).settled = settled
     this.deps.watchSettlement(live)
+  }
+
+  /** Ask the computer of a finished worker to sleep until its manager calls the worker back. Its
+   *  result is out, and nobody waits for the stop. One that does not confirm it may run on and cost
+   *  money, so it is deleted. */
+  private letSleep(live: LiveChild): void {
+    const { held } = live
+    if (!held?.returnable || held.continuation.sleep === undefined) return
+    const drop = () => {
+      if (live.held === held) void this.deps.releaseHeld(live, 'hold-ceiling')
+    }
+    held.continuation.sleep().then((asleep) => {
+      if (!asleep) drop()
+    }, drop)
   }
 
   /** Free what a start armed: its worker slot, its deadline watch, and its abort cascade. */

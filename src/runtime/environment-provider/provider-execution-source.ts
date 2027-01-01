@@ -268,7 +268,8 @@ async function retainedExecution(
     // The create may have taken long: the last reading of the limit before the turn is sent.
     const dollarStop =
       unsent && admission.phase === 'environment' ? retention.dollarStop?.() : undefined
-    if (dollarStop !== undefined) throw new TurnNotStartedError(dollarStop, false)
+    if (dollarStop !== undefined)
+      throw new TurnNotStartedError(`budget-exhausted: ${dollarStop}`, false)
     if (restore?.requireVerified && admission.phase === 'environment') {
       // Every fresh or replayed dispatch awaits its environment admission. Refuse here while
       // the old checkpoint is still the only authority to run the task on a new allocation.
@@ -320,7 +321,7 @@ async function retainedExecution(
     const dollarStop = placing() ? retention.dollarStop?.() : undefined
     if (dollarStop !== undefined) {
       if (nothingCreated) args.scope.state.pending = false
-      throw new TurnNotStartedError(dollarStop, nothingCreated)
+      throw new TurnNotStartedError(`budget-exhausted: ${dollarStop}`, nothingCreated)
     }
     try {
       const recovering = args.recovering || (reattach && admissions.length > 0)
@@ -462,7 +463,10 @@ export async function providerExecutionSource(
   await verifyModelSendBudget(expectedBudget, environment)
   const dollarStop = args.retention?.dollarStop?.()
   if (dollarStop !== undefined)
-    return rejectUnusedEnvironment(environment, new TurnNotStartedError(dollarStop, true))
+    return rejectUnusedEnvironment(
+      environment,
+      new TurnNotStartedError(`budget-exhausted: ${dollarStop}`, true),
+    )
   executorObservation(args.scope.ctx)?.machine({ state: 'ready' })
   return { environment, events: environment.stream(selectedTurn) }
 }

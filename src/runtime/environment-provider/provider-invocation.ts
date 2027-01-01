@@ -77,14 +77,12 @@ export async function* streamProviderExecutor(
   const authoredTurn = invocationTurn(args)
   if (authoredTurn.previousRun !== undefined)
     throw new ValidationError('provider task mapping cannot replace the retained predecessor')
-  const selection = args.retention?.modelSelection
-  const turn = selection
-    ? {
-        ...authoredTurn,
-        model: selection.request.modelChange.model,
-        ...(args.retention?.previousRun && { previousRun: args.retention.previousRun }),
-      }
-    : authoredTurn
+  const { modelSelection: selection, previousRun } = args.retention ?? {}
+  const turn = {
+    ...authoredTurn,
+    ...(selection && { model: selection.request.modelChange.model }),
+    ...(previousRun && { previousRun }),
+  }
   if (
     (args.node?.maxUsd !== undefined || args.node?.underDollarLimit) &&
     [args.profile, args.createProfile].some(

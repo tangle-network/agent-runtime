@@ -142,6 +142,21 @@ It has `keptEnvironment` only with `state: 'stopped'`, from the confirmed stop o
 After a restart only a `stopped` computer gives up its place; any other may run, so its stop is asked for first.
 The next turn after a restart runs on the model that was chosen during the wait, as it does without one.
 
+A manager can give a finished worker its work back: `steer_agent` to that worker, or `spawn_worker` with `continuity: 'resume'`, starts a new worker in the same environment, with its files and its conversation, a new budget and its own result (`SpawnOpts.returnable`, `SpawnOpts.returnTo`).
+The manager gets the finished worker's result first; then the computer sleeps, if the provider's environment offers `sleep` and `wake`, and gives its environment place to another worker.
+A wake waits for a place, for room and for money as a new worker does, and is asked for again after any other failure until the new worker's deadline, or for `capacityRetryWindowMs` without one. If the computer does not start again, the new worker gets no turn: it settles down with the reason, its environment is deleted, and the earlier result stays readable.
+A computer that comes back with other files than its last stop left gets no turn, for this worker as for one that waited for money. It is stopped and kept, because what it has can be the only copy; the worker settles down and the reason names the computer. No resume deletes it.
+If the provider rebuilt the computer from a backup, the new worker's task begins by saying so.
+The computer is deleted when the manager ends, on `cancel_worker`, after `returned-worker-seconds` (a day), and at once when the provider does not confirm the stop or the run has no budget left for another round.
+Where the provider has no such pair, the environment is deleted when the worker finishes.
+Only leaf workers of the running manager process can be called back: not one that holds Runtime tools, such as a manager, not the items of a map or the nodes of a route, and none that finished before a restart.
+A manager that moved to another seat still gets the same worker back: the worker goes on with the profile it ran, on the earlier seat.
+A finished worker on a Bridge keeps no computer in Runtime, so no message reaches it. `spawn_worker` with the same profile and `continuity: 'resume'` goes on in its conversation, and the refused `steer_agent` says so.
+The first confirmed stop names the files of the computer (`filesystemId`), and `files` in every later row of the wait keeps that name for the next `wake`.
+A called-back worker, and one that goes on with more budget, writes a `paused` row with the signal `computer-started` before its first turn, when its `spawned` row does not name the files, when the computer was rebuilt, or when it never slept.
+If the provider rebuilt the computer from a backup, the row has `files.restored`, and the next turn begins by telling the leaf that files outside its home directory may be missing.
+If the computer comes back with other files, or the provider cannot say which, the leaf gets no further turn: its computer is stopped and kept, it settles down at once, and the reason says why.
+
 A shared-box worker (`sharedBoxPlacement`) takes the same pause inside its own turn.
 Its refused `opencode run` ends, and the worker waits by the same rule in its own directory.
 It then runs `opencode run --session <id>` with the same continuation instruction.

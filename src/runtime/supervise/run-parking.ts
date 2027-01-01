@@ -283,7 +283,20 @@ export async function sleepScopeWait(
         continue
       }
       if (context.now() - idleSince < context.afterMs) continue
-      // What an earlier process's finished workers still hold is asked for once more here.
+      // Without their computers, finished workers of this process cannot be called back. A run that
+      // cannot park now keeps them.
+      const recorded = (await context.journal.loadTree(context.runId)) ?? []
+      if ((await invocationUnresolved(context, recorded)) || !runIdle(context)) {
+        idleSince = undefined
+        continue
+      }
+      const soon = context.now()
+      if ([...context.waits.values()].some((wait) => wait.wakeAt - soon <= wait.floor)) {
+        // A new idle time, or `afterMs: 0` would ask without a pause.
+        idleSince = undefined
+        continue
+      }
+      // What finished workers still hold, of this process or an earlier one, goes back here.
       context.asked ??= Promise.all(
         heldScopes(context).map((held) => finishedWorkerReleases.get(held)?.settled()),
       ).finally(() => {

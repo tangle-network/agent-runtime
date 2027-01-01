@@ -45,6 +45,7 @@ import {
 import { createSandboxUsageLedger } from '../sandbox-events'
 import { concreteProfileModel } from '../supervise/model-policy'
 import type { SandboxClient } from '../types'
+import { type SleepingEnvironment, sleepingPair } from './kept-computer'
 import {
   createProviderFailureLedger,
   isTerminalEnvironmentEvent,
@@ -53,7 +54,6 @@ import {
   sandboxFramesFromEnvironmentEvent,
   textFromEnvironmentEvent,
 } from './provider-event-projection'
-import type { SleepingEnvironment } from './provider-money-wait'
 import {
   assertRuntimeMcpAttachments,
   hasRuntimeMcpAttachments,
@@ -244,8 +244,15 @@ export function environmentAsSandboxInstance(
     requireTerminalEvent: boolean
   },
 ): SandboxInstance {
-  const sleeps = environment.sleep !== undefined && environment.wake !== undefined
+  const pair = sleepingPair(environment)
   let status: AgentEnvironmentStatus = 'running'
+  let filesystemId: string | undefined
+  const stop = async (signal?: AbortSignal): Promise<string> => {
+    const slept = await pair!.sleep({ signal })
+    status = 'stopped'
+    filesystemId ??= slept.filesystemId
+    return filesystemId
+  }
   const box = {
     id: environment.id,
     name: environment.name,
@@ -254,7 +261,7 @@ export function environmentAsSandboxInstance(
     },
     async refresh(): Promise<void> {
       await environment.refresh?.()
-      if (sleeps) status = await environment.status()
+      if (pair) status = await environment.status()
     },
     async *streamPrompt(
       message: string | PromptInputPart[],
@@ -406,14 +413,19 @@ export function environmentAsSandboxInstance(
           },
         }
       : {}),
-    ...(sleeps
+    ...(pair
       ? {
           async stop(stopOptions?: { signal?: AbortSignal }): Promise<void> {
-            await environment.sleep?.({ signal: stopOptions?.signal })
-            status = 'stopped'
+            await stop(stopOptions?.signal)
           },
+          // The port has no word for a rebuilt computer. One with other files is refused.
           async resume(resumeOptions?: { signal?: AbortSignal }): Promise<void> {
-            await environment.wake?.({ signal: resumeOptions?.signal })
+            const signal = resumeOptions?.signal
+            const back = await pair.wake({
+              filesystemId: filesystemId ?? (await stop(signal)),
+              signal,
+            })
+            filesystemId = back.filesystemId
             status = 'running'
           },
         }

@@ -160,6 +160,8 @@ export interface WorkerSpawnContext {
    *  it to hand the successor its predecessor's workspace or retained output; Runtime mounts
    *  nothing on its behalf. Independent of `resume`, which re-attaches the same node's session. */
   readonly successorOf?: string
+  /** The finished worker whose computer and conversation this worker goes on in. */
+  readonly returnTo?: string
   /** What the manager said would show this worker's output is good (`spawn_worker`'s `goodWhen`). */
   readonly goodWhen?: GoodWhen
   /** Present only when a map route started this spawn ({@link MapOnSettleRoute}) — authored by
@@ -676,6 +678,9 @@ export interface SpawnAdmission {
   readonly key: string | undefined
   readonly continuity: Exclude<ResolvedContinuity, { readonly error: string }>
   readonly successorOf: string | undefined
+  /** Go on with this finished worker, in its own computer and conversation. Its `returnable` was
+   *  read by the caller. */
+  readonly returnTo?: string
   /** The receipt for every resource the server read by path. */
   readonly resourcesFromPath: ReadonlyArray<unknown>
   readonly defaultLabel: string

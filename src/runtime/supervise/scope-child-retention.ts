@@ -227,6 +227,7 @@ export function createChildRetention({
           executionId: string
           priorSession: RetainedRunEnvironmentAdmission
           priorSpent?: Spend
+          continued?: RetainedExecutorContext['continued']
           moneyWait?: RetainedMoneyWait
         } & Partial<CarriedModelSelection>)
       | undefined,
@@ -251,6 +252,7 @@ export function createChildRetention({
           ...(continuing.modelSelection && { modelSelection: continuing.modelSelection }),
           ...(continuing.previousRun && { previousRun: continuing.previousRun }),
           ...(continuing.moneyWait && { moneyWait: continuing.moneyWait }),
+          ...(continuing.continued && { continued: continuing.continued }),
         }),
     modelChanges,
     admissions,
@@ -259,8 +261,13 @@ export function createChildRetention({
       return admission.deadlineAtMs
     },
     ...(holdOnSettle === undefined ? {} : { holdOnSettle }),
-    // A continued worker already has its machine and goes on with work that was admitted.
-    ...(continuing === undefined ? { dollarStop: () => args.pool.readout().usdStop } : {}),
+    // Whether the run can pay for another round shows once this one is settled (`mayReturn`).
+    holdForReturn: () => holdMs > 0 && opts.returnable === true,
+    // A continued worker already has its machine and goes on with work that was admitted. One that
+    // is called back is new work.
+    ...(continuing === undefined || (continuing.continued && opts.returnTo !== undefined)
+      ? { dollarStop: () => args.pool.readout().usdStop }
+      : {}),
     ...(markRecoveryReady && continuing === undefined ? { onReady: markRecoveryReady } : {}),
     onAdmission,
     onResult,
@@ -300,11 +307,12 @@ export function createChildRetention({
     onPause,
     refusedForMoney,
     ...(continuing?.moneyWait?.refusedRun && {
-      startInvocation: async (selection: CarriedModelSelection | undefined) => {
+      startInvocation: async (task: unknown, selection: CarriedModelSelection | undefined) => {
         const { executionId, priorSession, priorSpent } = continuing
-        const task = recovery?.continuation?.task
         await journalInput(contentAddress(task), task, inputSeq, selection)
-        readLive().waitsForMoney = false
+        const live = readLive()
+        live.waitsForMoney = false
+        live.executionTask = task
         return retainedContext({
           executionId,
           priorSession,

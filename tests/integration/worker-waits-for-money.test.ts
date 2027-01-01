@@ -11,15 +11,18 @@ import {
   type AgentExactRunControlRef,
   canonicalCandidateDigest,
 } from '@tangle-network/agent-interface'
-import type {
-  AgentEnvironment,
-  AgentEnvironmentEvent,
-  AgentEnvironmentProvider,
+import {
+  type AgentEnvironment,
+  type AgentEnvironmentEvent,
+  type AgentEnvironmentProvider,
+  EnvironmentProviderError,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished } from 'vitest'
+import type { SleepingEnvironment } from '../../src/runtime/environment-provider/kept-computer'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { providerAsSandboxClient } from '../../src/runtime/environment-provider/provider-sandbox-adapter'
 import { RunCancellationReason } from '../../src/runtime/supervise/abortable'
+import { REBUILT_COMPUTER_NOTICE } from '../../src/runtime/supervise/leaf-continuation'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import {
   RunParkedError,
@@ -65,13 +68,17 @@ async function service() {
   const names = new Map<string, string>()
   const refused = new Set<string>()
   const awake = new Set<string>()
+  /** The files that a computer has instead of its first ones. */
+  const replaced = new Map<string, 'backup' | 'empty disk'>()
   const seen = {
     /** Whether the payer has money for the worker of this name. */
     money: (_name: string): boolean => false,
     /** What the provider answers before it starts a computer. */
     beforeWake: (): unknown => undefined,
+    /** What a start finds instead of the files that the computer had. */
+    comesBack: (): 'backup' | 'empty disk' | undefined => undefined,
     /** What the provider does when it is asked to stop a computer. */
-    beforeSleep: (_stop: () => void): unknown => undefined,
+    beforeSleep: (_stop: () => void, _id: string): unknown => undefined,
     /** What the provider does when it is asked to delete a computer. */
     beforeDestroy: (): unknown => undefined,
     /** What the provider answers to a lookup, which starts no computer here. */
@@ -95,25 +102,37 @@ async function service() {
       executionId: string | undefined
       model: string | undefined
       after: string | undefined
+      prompt: string
     }>,
     switches: [] as string[],
+    /** The files that each start had to find. */
+    wanted: [] as string[],
   }
   const runs = (id: string) => {
     awake.add(id)
     seen.mostAwake = Math.max(seen.mostAwake, awake.size)
   }
-  const pair = (environment: AgentEnvironment) => ({
+  const filesOf = (id: string): string => replaced.get(id) ?? `the first files of ${id}`
+  const pair = ({ id }: AgentEnvironment): Pick<SleepingEnvironment, 'sleep' | 'wake'> => ({
     sleep: async () => {
       seen.switches.push('sleep')
-      const stop = () => void awake.delete(environment.id)
-      await seen.beforeSleep(stop)
+      const stop = () => void awake.delete(id)
+      await seen.beforeSleep(stop, id)
       stop()
+      return { filesystemId: filesOf(id) }
     },
-    wake: async () => {
+    wake: async ({ filesystemId }) => {
       seen.now += HOUR
       seen.switches.push('wake')
+      seen.wanted.push(filesystemId)
+      const other = seen.comesBack()
+      if (other !== undefined) replaced.set(id, other)
       await seen.beforeWake()
-      runs(environment.id)
+      runs(id)
+      const files = filesOf(id)
+      if (files === filesystemId) return { files: 'same', filesystemId }
+      if (files === 'backup') return { files: 'restored', filesystemId: files }
+      throw new EnvironmentProviderError('conflict', `it came back with an ${files}`)
     },
   })
   /** A session in which the operator chose a model for its next turn. */
@@ -141,7 +160,9 @@ async function service() {
       const name = names.get(environment.id)!
       const { sessionId, executionId, model, previousRun } = turn
       const after = previousRun?.executionId
-      seen.turns.push({ name, environmentId: environment.id, sessionId, executionId, model, after })
+      const prompt = String(turn.prompt)
+      const environmentId = environment.id
+      seen.turns.push({ name, environmentId, sessionId, executionId, model, after, prompt })
       await seen.beforeTurn(name)
       const sent = await environment.dispatch!(turn)
       if (!seen.money(name)) refused.add(sent.controlRef!.executionId!)
@@ -288,6 +309,12 @@ it('sleeps for hours, lets another worker use its place, and goes on where it st
     undefined,
   ])
   expect(rows[3]!.note).toContain('Its computer sleeps with its files')
+  // The confirmed stop names the files. Each later row keeps that name, and each start uses it.
+  const [files] = seen.wanted
+  expect(rows.map((row) => row.files)).toEqual(
+    rows.map((_, index) => (index < 3 ? undefined : { filesystemId: files })),
+  )
+  expect(new Set(seen.wanted).size).toBe(1)
   expect(new Set(rows.map((row) => row.moneySince)).size).toBe(1)
   expect(rows.map((row) => row.cause)).toContainEqual(expect.stringContaining('no room'))
 })
@@ -343,7 +370,8 @@ it('wakes a computer whose stop was not confirmed before it sends a turn', async
   const { seen, worker, run, wakes } = await service()
   seen.money = () => wakes() > 0
   seen.beforeSleep = (stop) => {
-    // It stops all the same, only its answer is lost.
+    if (seen.switches.length > 1) return
+    // It stops all the same, only its answer is lost, and with it the name of its files.
     stop()
     throw new Error('the connection was lost')
   }
@@ -355,7 +383,7 @@ it('wakes a computer whose stop was not confirmed before it sends a turn', async
   })
   // A turn to a stopped computer throws here.
   expect(kind).toBe('done')
-  expect(seen.switches).toEqual(['sleep', 'wake', 'destroy'])
+  expect(seen.switches).toEqual(['sleep', 'sleep', 'wake', 'destroy'])
 })
 
 it('ends after a day without money, with its files in a computer that sleeps', async () => {
@@ -633,26 +661,27 @@ it.each([
 })
 
 it.each([
-  { stop: 'was not due yet', dies: 'model', error: undefined },
-  { stop: 'was not asked for yet', dies: 'sleep', error: undefined },
-  { stop: 'had failed', dies: 'wake', error: new Error('the provider could not stop it') },
+  { stop: 'was not due yet', due: false, error: undefined },
+  { stop: 'was not asked for yet', due: true, error: undefined },
+  { stop: 'had failed', due: true, error: new Error('the provider could not stop it') },
   {
     stop: 'was refused for money',
-    dies: 'wake',
+    due: true,
     error: Object.assign(new Error('refused'), { status: 402, code: 'INSUFFICIENT_BALANCE' }),
   },
 ])('frees no place of a computer that still runs after a restart: its stop $stop', async (row) => {
   const { directory, seen, awake, factory, worker, run, pauses } = await service()
   const process = new AbortController()
   const never = () => new Promise(() => {})
-  let asking = 0
+  const reached = new Set<string>()
   // The first short pause is over, and the process dies before the next turn's input is written.
-  if (row.dies === 'model') seen.chosen = 'offline/chosen-model'
+  if (!row.due) seen.chosen = 'offline/chosen-model'
   seen.beforeModel = (signal) => {
-    asking += 1
+    reached.add(`model ${reached.size}`)
     return unanswered(signal)
   }
-  seen.beforeSleep = () => {
+  seen.beforeSleep = (_stop, id) => {
+    reached.add(id)
     // The row is written, and the process dies before the provider stops the computer.
     if (row.error === undefined) return never()
     throw row.error
@@ -666,7 +695,8 @@ it.each([
     },
     { retainedAtSettlement: 'keep', signal: process.signal },
   )
-  await until(() => asking + seen.switches.filter((change) => change === row.dies).length === 2)
+  // Past a stop that failed, each worker has gone on to its next try.
+  await until(() => reached.size === 2 && (!row.error || seen.switches.length > 3))
   const runDir = join(directory, 'killed')
   await cp(join(directory, 'run'), runDir, { recursive: true })
   process.abort(new Error('the process stops'))
@@ -755,6 +785,120 @@ it.each([
     model: 'offline/chosen-model',
     after: refused.executionId,
   })
+})
+
+/** Run one worker until `reached`, copy what a process that dies there leaves, and stop it. */
+async function killed(
+  { directory, worker, run }: Awaited<ReturnType<typeof service>>,
+  reached: () => boolean,
+): Promise<string> {
+  const process = new AbortController()
+  const before = run(
+    async (scope) => {
+      scope.spawn(worker('poor'), 'task', { budget })
+      await scope.next()
+      return 'finished'
+    },
+    { retainedAtSettlement: 'keep', signal: process.signal },
+  )
+  await until(reached)
+  const runDir = join(directory, 'killed')
+  await cp(join(directory, 'run'), runDir, { recursive: true })
+  process.abort(new Error('the process stops'))
+  await before.catch(() => undefined)
+  return runDir
+}
+
+it.each([
+  { process: 'goes on', wanted: ['first', 'backup'] },
+  // Nothing says yet that it was rebuilt, and the next stop names the files of the backup.
+  { process: 'dies during the start', wanted: ['first', 'first'] },
+  { process: 'dies before the next input', wanted: ['first', 'backup'] },
+])('tells the worker once that its computer was rebuilt: the process $process', async (row) => {
+  const waiting = await service()
+  const { seen, factory, worker, run, pauses, wakes } = waiting
+  let restarted = false
+  let asking = false
+  seen.money = () => wakes() > 1
+  seen.comesBack = () => (wakes() === 1 ? 'backup' : undefined)
+  seen.beforeWake = () => {
+    if (row.process === 'dies during the start' && !restarted) return unanswered()
+    if (row.process === 'dies before the next input') seen.chosen = 'offline/chosen-model'
+    return undefined
+  }
+  seen.beforeModel = (signal) => {
+    asking = true
+    return restarted ? undefined : unanswered(signal)
+  }
+  let options: Partial<SupervisorOpts> = {}
+  let runDir: string | undefined
+  if (row.process !== 'goes on') {
+    const starts = row.process === 'dies during the start'
+    runDir = await killed(waiting, () => (starts ? wakes() === 1 : asking))
+    restarted = true
+    options = { resume: true, recoverExecutor: factory }
+  }
+  let kind: string | undefined
+  await run(
+    async (scope) => {
+      if (!restarted) scope.spawn(worker('poor'), 'task', { budget })
+      kind = (await scope.next())?.kind
+      return 'finished'
+    },
+    options,
+    runDir,
+  )
+  expect(kind).toBe('done')
+  const first = `the first files of ${seen.turns[0]!.environmentId}`
+  expect(seen.wanted).toEqual(row.wanted.map((files) => (files === 'first' ? first : files)))
+  // The first turn after the rebuild begins with it, and no other.
+  const told = seen.turns.map(({ prompt }) => prompt.startsWith(`${REBUILT_COMPUTER_NOTICE} Your`))
+  expect(told).toEqual([false, false, false, true, ...(restarted ? [] : [false])])
+  const rows = await pauses(runDir)
+  expect(rows.find((pause) => pause.note?.includes('was rebuilt from a backup'))?.files).toEqual({
+    filesystemId: 'backup',
+    restored: true,
+  })
+})
+
+it.each([
+  { process: 'goes on', restarts: false },
+  { process: 'dies during the start', restarts: true },
+])('ends at once when the computer has other files: the process $process', async ({ restarts }) => {
+  const waiting = await service()
+  const { seen, awake, factory, worker, run, pauses, standing, wakes } = waiting
+  seen.comesBack = () => 'empty disk'
+  let runDir: string | undefined
+  if (restarts) {
+    seen.beforeWake = () => unanswered()
+    runDir = await killed(waiting, () => wakes() === 1)
+    seen.beforeWake = () => undefined
+  }
+  // There is money now, so only the files keep the next turn back.
+  seen.money = () => wakes() > 0
+  const asked = seen.switches.length
+  let reason = ''
+  await run(
+    async (scope) => {
+      if (!restarts) scope.spawn(worker('poor'), 'task', { budget })
+      const settled = await scope.next()
+      if (settled?.kind === 'down') reason = settled.reason
+      return 'finished'
+    },
+    restarts ? { resume: true, recoverExecutor: factory } : {},
+    runDir,
+  )
+  const { environmentId } = seen.turns[0]!
+  expect(reason).toContain('did not come back with the files it had when it stopped')
+  expect(reason).toContain('it came back with an empty disk')
+  // Three refused turns and no other. The computer is stopped again, and stays with its owner.
+  expect(seen.turns).toHaveLength(3)
+  expect(seen.switches.slice(asked)).toEqual(['sleep', 'wake', 'sleep'])
+  expect(awake.size).toBe(0)
+  expect(await standing()).toEqual([environmentId])
+  const last = (await pauses(runDir)).at(-1)!
+  expect(last.note).toContain(`kept in environment ${environmentId}`)
+  expect(last.keptEnvironment?.state).toBe('left')
 })
 
 /** What a process leaves that dies as it deletes the computer of a worker with a saved result. */

@@ -3,19 +3,28 @@ import { harnessTranscriptUnavailable } from '../harness-transcript'
 import { freezeControlRef } from '../retained-run-binding'
 import { runtimeLimitCount } from '../runtime-limits'
 import { linkAbort } from '../supervise/abortable'
+import { executorObservation } from '../supervise/executor-observation'
+import { hostRestartReconnect } from '../supervise/host-restart'
+import { COMPUTER_STARTED } from '../supervise/leaf-continuation'
 import {
   finalizeRuntimeOwnedPendingExecutor,
   runtimeOwnedExecutorMaterialization,
 } from '../supervise/materialization'
-import type { CarriedModelSelection, RetainedExecutorContext } from '../supervise/retained-executor'
+import {
+  type CarriedModelSelection,
+  type RetainedExecutorContext,
+  TurnNotStartedError,
+} from '../supervise/retained-executor'
 import { nextModelSelection } from '../supervise/retained-owner-model-selection'
 import type { MaterializedResources, Spend, UsageEvent } from '../supervise/types'
 import {
   reportedResetAt,
+  unaffordableSignal,
   unavailablePauseMs,
   unavailableResumeAt,
 } from '../supervise/upstream-unavailable'
 import { budgetUsd, errorMessage, sleep, usdLimitHolds } from '../util'
+import { computerHolder, lostComputer, SWITCH_MS } from './kept-computer'
 import type { ProviderExecutorScope } from './provider-executor-state'
 import { formatCorrection, isFormatCorrection } from './provider-format-correction'
 import {
@@ -23,7 +32,7 @@ import {
   type StreamProviderExecutorArgs,
   streamProviderExecutor,
 } from './provider-invocation'
-import { MoneyWait } from './provider-money-wait'
+import { MoneyWait, REBUILT } from './provider-money-wait'
 import { profileOnModel } from './provider-turn-input'
 import { ValidationError } from './provider-validation-error'
 
@@ -199,6 +208,83 @@ function beginWorkspaceExecution(scope: ProviderExecutorScope): void {
 }
 
 /**
+ * Start the computer that this worker goes on in, before its first turn. The start is asked for
+ * again after any failure that can pass, until the worker's deadline or for as long as an
+ * admission waits; for money it waits as a money wait does. A computer that does not start ends
+ * this worker: its environment is then deleted, and the earlier worker's result stays readable. One
+ * that comes back with other files is stopped and kept for the run's owner.
+ */
+async function wakeContinued(
+  { state, provider, options, ctx }: ProviderExecutorScope,
+  retention: RetainedExecutorContext,
+  money: MoneyWait,
+  signal: AbortSignal,
+): Promise<void> {
+  const { kept } = state
+  const { deadlineMs = 0, continued, moneyWait } = retention
+  // Journaled before the turn, so that a resume sends the same one, to a computer with the same
+  // files, and asks for no stop under it.
+  const started = (): Promise<void> =>
+    money.keptOnStop(async () =>
+      retention.onPause?.({
+        attempt: 0,
+        signal: COMPUTER_STARTED,
+        cause: kept?.files?.restored ? REBUILT : 'Its computer runs with its files',
+        attemptMs: 0,
+        pauseMs: 0,
+        madeProgress: false,
+        ...(kept?.files && { files: kept.files }),
+      }),
+    )
+  // One that was kept only for more budget never slept.
+  if (kept === undefined || kept.state === 'awake') {
+    if (moneyWait === undefined && !continued?.awake) await started()
+    return
+  }
+  const restart = hostRestartReconnect(
+    signal,
+    deadlineMs,
+    options.capacityRetryWindowMs,
+    (refusal, nextAttemptAt) =>
+      executorObservation(ctx)?.machine({ state: 'refused', refusal, nextAttemptAt }),
+    () => options.firstPlacementWait === 'until-placed',
+  )
+  try {
+    for (;;) {
+      const dollarStop = retention.dollarStop?.()
+      if (dollarStop !== undefined) throw new Error(`budget-exhausted: ${dollarStop}`)
+      state.waitingNote = 'its computer starts again with its files'
+      try {
+        const left = deadlineMs > 0 ? deadlineMs - Date.now() : Number.POSITIVE_INFINITY
+        await kept.wake(computerHolder(ctx), signal, Math.max(SWITCH_MS, left))
+      } catch (error) {
+        signal.throwIfAborted()
+        if (unaffordableSignal(error) !== undefined && retention.refusedForMoney)
+          return await money.untilAwake(error, retention, retention.refusedForMoney(false))
+        const lost = await lostComputer(provider, kept, error, signal)
+        if (lost === 'other files') throw await money.otherFiles(error, retention, kept)
+        if (lost === 'gone' || !(await restart.retry(error, 'wake', true))) throw error
+        continue
+      }
+      if (kept.files?.restored || continued?.files === undefined) await started()
+      return
+    }
+  } catch (error) {
+    signal.throwIfAborted()
+    // Its own turn was not sent, so nothing of it is left to reconcile.
+    if (retention.admissions.length > 0) throw error
+    state.pending = false
+    if (error instanceof TurnNotStartedError) throw error
+    throw new TurnNotStartedError(
+      `the computer it was to go on in did not start again: ${errorMessage(error)}`,
+      true,
+    )
+  } finally {
+    state.waitingNote = undefined
+  }
+}
+
+/**
  * One execution is one or more invocations: the first runs `task`; a later one continues it in the
  * same environment after the upstream refused a turn for capacity.
  */
@@ -226,11 +312,19 @@ export async function* runProviderExecution(
       await money.afterRestart(retention, retention.moneyWait)
       // Its next turn is not admitted yet, so nothing is left to reconcile.
       if (retention.admissions.length === 0) state.pending = false
+      invocation.task = money.nextTask(task)
       const { startInvocation } = retention
       if (startInvocation !== undefined)
         invocation.retention = await money.keptOnStop(async () =>
-          startInvocation(await nextInvocationModel(scope, retention, linked.signal)),
+          startInvocation(
+            invocation.task,
+            await nextInvocationModel(scope, retention, linked.signal),
+          ),
         )
+    }
+    if (retention?.continued !== undefined) {
+      await wakeContinued(scope, retention, money, linked.signal)
+      invocation.task = money.nextTask(invocation.task)
     }
     for (let attempt = 1; ; attempt += 1) {
       const continued = attempt > 1
@@ -396,8 +490,9 @@ async function pauseForContinuation(
   // Cancelled or past its deadline during the pause: the refused turn's committed result is
   // the execution's outcome, and the kept environment is released by teardown.
   signal.throwIfAborted()
+  const task = money.nextTask(scope.continuationTask)
   const start = async (): Promise<RetainedExecutorContext> =>
-    continueInvocation(scope.continuationTask, await nextInvocationModel(scope, retention, signal))
+    continueInvocation(task, await nextInvocationModel(scope, retention, signal))
   const next = await (refusal.money ? money.keptOnStop(start) : start())
   if (next.executionId === undefined) {
     throw new ValidationError(
@@ -407,7 +502,7 @@ async function pauseForContinuation(
   return {
     idle,
     invocation: {
-      task: scope.continuationTask,
+      task,
       retention: next,
       executionId: next.executionId,
       recovering: false,

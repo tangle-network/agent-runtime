@@ -9,6 +9,7 @@ import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
 import { unaffordableSignal, unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
 import { budgetUsd, usdLimitHolds } from '../util'
+import { computerOf } from './kept-computer'
 import { destroyExecutorEnvironment } from './provider-environment-teardown'
 import {
   failedTurnOutcome,
@@ -326,7 +327,8 @@ export class ProviderTurnSettlement {
     }
   }
 
-  /** A keyed turn that ended over budget keeps its environment for a re-spawn with more budget. */
+  /** A keyed turn that ended over budget keeps its environment for a re-spawn with more budget, and
+   *  a finished one for its return. */
   private held(): boolean {
     const { retention } = this.args
     return (
@@ -336,7 +338,17 @@ export class ProviderTurnSettlement {
       this.unavailable === undefined &&
       this.formatError === undefined &&
       retention?.preserveEnvironment !== true &&
-      retention?.holdOnSettle?.(this.settled.spent) === true
+      (retention?.holdOnSettle?.(this.settled.spent) === true || this.returnable())
+    )
+  }
+
+  private returnable(): boolean {
+    const { retention, scope } = this.args
+    return (
+      retention?.holdForReturn?.() === true &&
+      this.settled?.outcome === undefined &&
+      !scope.state.sourcePreservationRequired &&
+      computerOf(scope, this.environment)?.state === 'awake'
     )
   }
 
@@ -364,7 +376,11 @@ export class ProviderTurnSettlement {
     await args.scope.state.fileOutput?.settled()
     await this.stopEndedHarness()
     const held = this.held()
-    if (held) args.scope.state.holdingForContinuation = true
+    if (held) {
+      const { retention, scope } = args
+      scope.state.holdingForContinuation = true
+      scope.state.heldModel = retention?.modelChanges?.at(-1) ?? retention?.modelSelection
+    }
     if (this.destroys(held)) {
       const cleanup = await destroyExecutorEnvironment(this.args.scope)
       if (cleanup.destroyed) return

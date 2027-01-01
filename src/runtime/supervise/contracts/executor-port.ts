@@ -7,6 +7,7 @@ import type { ExecutorProgress } from '../progress'
 import type { TraceSource } from '../trace-source'
 import type { Spend } from './accounting'
 import type { UsageEvent } from './execution-events'
+import type { SpawnEvent } from './spawn-journal'
 
 /**
  * The leaf runtime — ONE open interface, not a closed union. `execute` returns a
@@ -174,10 +175,11 @@ export interface Executor<Out> {
    */
   executionStopped?(): boolean
   /**
-   * The environment a settled turn kept because it ended over its budget, so a keyed re-spawn can
-   * run the next turn in the same environment and harness session. `undefined` once nothing is
-   * held. `release` destroys it; `handOver` gives it to the successor node, after which this
-   * executor never destroys it. The scope asks for it through `RetainedExecutorContext.holdOnSettle`.
+   * The environment a settled turn kept, so a later node can run the next turn in the same
+   * environment and harness session: a keyed re-spawn after a budget stop, or a finished worker's
+   * return (`SpawnOpts.returnTo`). `undefined` once nothing is held. `release` destroys it;
+   * `handOver` gives it to the successor node, after which this executor never destroys it. The
+   * scope asks for it through `RetainedExecutorContext.holdOnSettle` and `holdForReturn`.
    */
   heldForContinuation?(): HeldForContinuation | undefined
   /**
@@ -389,15 +391,27 @@ export interface HeldEnvironment {
   readonly keptFor?: 'resume' | 'evidence' | 'continuation'
 }
 
-/** A budget-stopped turn's environment, held for a keyed continuation ({@link Executor.heldForContinuation}). */
+/** A settled turn's environment, held for the node that continues it
+ *  ({@link Executor.heldForContinuation}). */
 export interface HeldForContinuation {
   readonly provider: string
   readonly environmentId: string
   release(signal?: AbortSignal): Promise<{ destroyed: boolean; detail?: string }>
   handOver(): void
+  /** Stop its computer with its files until the worker is called back. False: the provider did not
+   *  confirm the stop. `release` ends a stop that is under way. Absent on a budget stop, and where
+   *  the provider cannot stop a computer and start it again. */
+  sleep?(): Promise<boolean>
+  /** What a returned worker's first turn carries on: the turn before it and its chosen model. */
+  readonly input?: Pick<
+    Extract<SpawnEvent, { kind: 'execution-input' }>,
+    'modelSelection' | 'previousRun'
+  >
+  /** What the successor's executor takes over. Only the executor that wrote it reads it. */
+  readonly continued?: unknown
 }
 
-/** Why a held budget-stop environment was released: its hold ceiling ran out, its manager
+/** Why a held environment was released: its hold ceiling ran out, its manager
  *  cancelled the worker, or the scope reached its join barrier. Journaled on `environment-teardown`. */
 export type HeldRelease = 'hold-ceiling' | 'cancel-worker' | 'scope-join'
 

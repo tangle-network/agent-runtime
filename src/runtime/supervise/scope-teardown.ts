@@ -3,9 +3,12 @@ import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { NATIVE_STOP_UNCONFIRMED } from '../environment-close-answer'
+import { awaitAbortable } from '../retained-run-binding'
+import { limitTimeoutSignal } from '../runtime-limits'
 import { errMessage } from './error-message'
 import { journaledCustody } from './journaled-custody'
 import { isTerminalNodeStatus } from './node-status'
+import { releaseDestroyMs } from './retained-owner-release'
 import { owners, releaseTimeLeft } from './retained-owner-state'
 import {
   closeRetainedSlots,
@@ -58,7 +61,9 @@ async function nameUnreachedMachines(
 export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
   // In flight, so the join barrier waits for a ceiling or cancel release that already started.
   const heldReleases = new Set<Promise<boolean>>()
-  /** Release the environment a settled child holds after a budget stop, once, and journal why. */
+  /** The finished children whose environment the provider did not delete. */
+  const unreleased = new Map<LiveChild, { provider: string; environmentId: string }>()
+  /** Release the environment a settled child holds, once, and journal why. */
   function releaseHeld(child: LiveChild, reason: HeldRelease): Promise<boolean> {
     const held = child.held
     if (held === undefined) return Promise.resolve(false)
@@ -66,10 +71,14 @@ export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
     held.clearCeiling?.()
     const release = (async () => {
       const answer = await held.continuation
-        .release()
+        .release(limitTimeoutSignal(releaseDestroyMs()))
         .catch((error: unknown) => ({ destroyed: false, detail: errMessage(error) }))
       if (answer.destroyed) child.cleanupConfirmed = true
-      else if (answer.detail !== undefined) child.teardownDetail = answer.detail
+      else {
+        const { provider, environmentId } = held.continuation
+        unreleased.set(child, { provider, environmentId })
+        if (answer.detail !== undefined) child.teardownDetail = answer.detail
+      }
       await appendEnvironmentTeardown(
         args.journal,
         args.root,
@@ -90,7 +99,29 @@ export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
     return release
   }
 
-  return { releaseHeld, heldReleases }
+  /** Ask once more for what the provider did not delete before, and journal what is gone now. */
+  async function releaseAgain(scope: object): Promise<void> {
+    const left = new Set(unreleased.keys())
+    if (left.size === 0) return
+    const asked = Promise.resolve(teardownRetriers.get(scope)?.(left))
+    const bound = Math.min(releaseDestroyMs(), RETAINED_RELEASE_TIMEOUT_MS)
+    await awaitAbortable(asked, limitTimeoutSignal(bound)).catch(() => undefined)
+    for (const child of left) {
+      const at = unreleased.get(child)
+      if (at === undefined || !child.cleanupConfirmed) continue
+      unreleased.delete(child)
+      await appendEnvironmentTeardown(
+        args.journal,
+        args.root,
+        child.id,
+        { ...at, destroyed: true },
+        new Date(now()).toISOString(),
+        'scope-join',
+      ).catch(() => undefined)
+    }
+  }
+
+  return { releaseHeld, heldReleases, unreleased, releaseAgain }
 }
 
 export function bindChildTeardown<Out>(
@@ -118,6 +149,7 @@ export function bindChildTeardown<Out>(
       if (
         !isTerminalNodeStatus(child.status) ||
         child.cleanupConfirmed ||
+        child.held?.returnable ||
         child.teardownPermanent === true ||
         child.askTeardown === undefined
       ) {
@@ -157,9 +189,10 @@ export function bindChildTeardown<Out>(
       return nested === undefined ? [] : [nested]
     }),
   )
-  teardownRetriers.set(scope, async () => {
+  teardownRetriers.set(scope, async (only) => {
+    const asked = retriableTeardowns().filter((child) => only?.has(child) ?? true)
     await Promise.all(
-      retriableTeardowns().map((child) => {
+      asked.map((child) => {
         child.teardownRetry ??= (async () => {
           try {
             // Descendants first: a manager's teardown confirms only once its own tree has.

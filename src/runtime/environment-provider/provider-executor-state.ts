@@ -7,7 +7,7 @@ import { type HarnessTranscriptCapture, harnessTranscriptUnavailable } from '../
 import type { RetainedRunHandle } from '../retained-run-types'
 import { RunCancellationReason } from '../supervise/abortable'
 import type { TeardownAnswer } from '../supervise/deadline'
-import type { RetainedExecutorContext } from '../supervise/retained-executor'
+import type { AcceptedModelChange, RetainedExecutorContext } from '../supervise/retained-executor'
 import type { createPushTraceSource } from '../supervise/trace-source'
 import type {
   EnvironmentTeardownReceipt,
@@ -16,6 +16,7 @@ import type {
   ExecutorNodeContext,
   ExecutorResult,
 } from '../supervise/types'
+import type { KeptComputer } from './kept-computer'
 import type { ProviderExecutorOptions } from './provider-executor-admission'
 import type { ProviderFileOutput } from './provider-file-output'
 import type { providerMaterialization } from './provider-materialization'
@@ -46,10 +47,13 @@ export class ProviderExecutorState {
   }
   /** What the execution waits for between two turns; its lead reads it as `WorkerProgress.note`. */
   waitingNote: string | undefined
-  /** Its computer, as its wait for money left it. `unsure`: a stop or a start was asked for and
-   *  not confirmed. Unless `awake`, only the wait asks anything of it: a request could start it. */
-  computer: 'awake' | 'unsure' | 'stopped' = 'awake'
-  /** It ended without money after its longest wait, and its files are only in its environment. */
+  /** Its computer, once it was asked to stop or to start. */
+  kept: KeptComputer | undefined
+  /** Unless `awake`, only a wake or a stop asks anything of it: any request could start it. */
+  get computer(): KeptComputer['state'] {
+    return this.kept?.state ?? 'awake'
+  }
+  /** Its worker ended, and the files in its environment can be the only copy. */
   keptForItsFiles = false
   pending = false
   /**
@@ -66,9 +70,11 @@ export class ProviderExecutorState {
   /** Set once the stream destroyed the environment: a later `teardown` would issue a SECOND
    *  delete, which the provider answered 409 to. */
   destroyed = false
-  /** Set when the settled turn kept its environment for a keyed continuation; cleared when the
-   *  environment is released or handed to the successor node. */
+  /** Set when the settled turn kept its environment for the node that continues it; cleared when the
+   *  environment is released or handed to that node. */
   holdingForContinuation = false
+  /** The model that turn ended on, when one was chosen in its session. */
+  heldModel: AcceptedModelChange | undefined
   workspaceEnvironmentId: string | undefined
   workspaceCleanupPromise: Promise<TeardownAnswer> | undefined
   retainedReleasePromise: Promise<ReadonlyArray<EnvironmentTeardownReceipt>> | undefined

@@ -7,7 +7,11 @@ import { recordValue } from '../../record-value'
 import { agentHarness } from '../harness-role'
 import { type DeliverableSpec, gateFactoryOnDeliverable } from './completion-gate'
 import { profileBridgeWireModel, profileProviderModel } from './model-policy'
-import { retainedExecutorContext, retainedExecutorSeamKey } from './retained-executor'
+import {
+  changedRetention,
+  retainedExecutorContext,
+  retainedExecutorSeamKey,
+} from './retained-executor'
 import {
   bindReusableExecutorExecutionId,
   bridgeRuntimeAttachmentsKey,
@@ -208,14 +212,13 @@ function providerResumeContext(
     ...ctx,
     seams: {
       ...ctx.seams,
-      [retainedExecutorSeamKey]: {
-        ...retention,
+      [retainedExecutorSeamKey]: changedRetention(retention, {
         ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
-        onAdmission: async (admission: Parameters<typeof retention.onAdmission>[0]) => {
+        onAdmission: async (admission) => {
           await retention.onAdmission(admission)
           if (admission.phase === 'environment') sessionByWorker.set(workerId, admission.sessionId)
         },
-      },
+      }),
     },
   }
 }

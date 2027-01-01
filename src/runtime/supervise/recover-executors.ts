@@ -12,6 +12,10 @@ import { materializeTreeView } from '../../durable/spawn-journal/tree-view'
 import { RuntimeRunStateError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { reportedFailureCause } from '../failure-cause'
+import type {
+  RetainedRunAdmission,
+  RetainedRunEnvironmentAdmission,
+} from '../retained-run-types'
 import { addSpend, chargedTokens, zeroSpend } from '../util'
 import { workerCancelSources } from './abortable'
 import {
@@ -23,7 +27,7 @@ import {
 } from './budget'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { notJudgedBeforeSettlement } from './judgement'
-import { LEAF_CONTINUATION_TASK } from './leaf-continuation'
+import { afterRebuild, COMPUTER_STARTED, LEAF_CONTINUATION_TASK } from './leaf-continuation'
 import { addResourceSpend, withBudgetResources } from './resources'
 import {
   BUDGET_CONTINUATION_TASK,
@@ -288,7 +292,7 @@ async function prepareInterruptedExecutors(
         ...(fault === undefined ? {} : { fault }),
         ...(budgetViolation === undefined ? {} : { budgetViolation }),
       })
-      const unreleased = await finishedWorker(node, recorded, current, events, opts, now)
+      const unreleased = await finishedWorker(node, recorded, current, events, terminal, opts, now)
       if (unreleased !== undefined) finished.push(unreleased)
       continue
     }
@@ -353,9 +357,8 @@ async function prepareInterruptedExecutors(
         ? await leafContinuation(node, owned, latestInput, opts, refusedRun)
         : latestInput !== undefined &&
             node.continues !== undefined &&
-            admissions.length === 0 &&
             node.ownedTreeRoot === undefined
-          ? heldContinuation(node, events, latestInput)
+          ? heldContinuation(node, events, latestInput, admissions, task)
           : undefined
     const settled = current.flatMap((event) => (event.kind === 'reconciled' ? [event] : [])).at(-1)
     // Its manager or an operator cancelled this worker. The end of the whole run also cancels its
@@ -445,7 +448,7 @@ async function settledWorkers(
       (event): event is RecordedResult => event.kind === 'execution-result',
     )
     if (recorded === undefined) continue
-    const unreleased = await finishedWorker(node, recorded, current, events, opts, now)
+    const unreleased = await finishedWorker(node, recorded, current, events, terminal, opts, now)
     if (unreleased !== undefined) finished.push(unreleased)
   }
   return finished
@@ -462,6 +465,7 @@ async function finishedWorker(
   recorded: RecordedResult,
   current: SpawnEvent[],
   events: SpawnEvent[],
+  terminal: ReadonlySet<NodeId>,
   opts: ResumeStores,
   now: () => number,
 ): Promise<FinishedWorker | undefined> {
@@ -470,7 +474,24 @@ async function finishedWorker(
     event.kind === 'execution-admitted' ? [event.admission] : [],
   )
   const environment = admissions.find((admission) => admission.phase === 'environment')
-  const gone = current.some(
+  const next = events.find(
+    (event) =>
+      event.kind === 'spawned' &&
+      event.continues?.ofWorker === node.id &&
+      event.continues.environmentId === environment?.environmentId,
+  )
+  const later = next === undefined ? [] : events.filter((event) => event.id === next.id)
+  // A later worker that ended before the environment was its own leaves it to this one, unless it
+  // left the files to the run's owner.
+  const continued =
+    next !== undefined &&
+    (!terminal.has(next.id) ||
+      later.some(
+        (event) =>
+          (event.kind === 'execution-admitted' && event.admission.phase === 'environment') ||
+          (event.kind === 'paused' && event.keptEnvironment?.state === 'left'),
+      ))
+  const gone = [...current, ...later].some(
     (event) =>
       event.kind === 'teardown-confirmed' ||
       (event.kind === 'environment-teardown' &&
@@ -493,12 +514,6 @@ async function finishedWorker(
           (ref) => ref.keptFor === 'evidence' && ref.environmentId === environment?.environmentId,
         )),
   )
-  const continued = events
-    .slice(events.indexOf(node) + 1)
-    .some(
-      (event) =>
-        event.kind === 'spawned' && event.continues?.environmentId === environment?.environmentId,
-    )
   if (
     !recoverExecutor ||
     node.ownedTreeRoot !== undefined ||
@@ -574,15 +589,9 @@ async function leafContinuation(
   }
   await assertRecordedResult(node, priorResult, owned, opts)
   // A pause before that result is one that this invocation's own turn ended.
-  const waits = moneyWaitOf(owned.slice(owned.indexOf(priorResult)))
-  const { provider, environmentId } = priorSession
-  const moneyWait: RetainedMoneyWait | undefined = waits && {
-    since: waits.since,
-    ...(waits.admitted
-      ? {}
-      : { keptEnvironment: { provider, environmentId, stopped: waits.stopped } }),
-    ...(refusedRun && { refusedRun }),
-  }
+  // An input that is not journaled yet told the worker nothing.
+  const journaled = refusedRun === undefined ? owned : before
+  const moneyWait = moneyWaitOf(journaled.slice(owned.indexOf(priorResult)), priorSession)
   const task = await opts.blobs.get(latestInput.taskRef)
   if (task === undefined || contentAddress(task) !== latestInput.taskRef) {
     throw new RuntimeRunStateError(`continuation task for '${node.id}' is missing or corrupt`)
@@ -595,22 +604,35 @@ async function leafContinuation(
     priorSpent: priorResult.spent,
     ...(latestInput.modelSelection && { modelSelection: latestInput.modelSelection }),
     ...(latestInput.previousRun && { previousRun: latestInput.previousRun }),
-    ...(moneyWait && { moneyWait }),
+    ...(moneyWait && { moneyWait: { ...moneyWait, ...(refusedRun && { refusedRun }) } }),
   }
 }
 
-/** A leaf's wait for its payer's money, by the last pause among its `events`. */
+/** A leaf's wait for its payer's money, by the last pause among its `events`, in the environment of
+ *  `session`. */
 function moneyWaitOf(
   events: ReadonlyArray<SpawnEvent>,
-): { since: string; stopped: boolean; admitted: boolean } | undefined {
+  session?: RetainedRunEnvironmentAdmission,
+): RetainedMoneyWait | undefined {
   const pause = events.filter((event) => event.kind === 'paused').at(-1)
   if (pause?.kind !== 'paused' || pause.moneySince === undefined) return undefined
   const later = events.slice(events.indexOf(pause))
+  // Only a computer that runs again gets a turn.
+  const runs = later.some(({ kind }) => kind === 'execution-admitted')
+  const told = later.some(({ kind }) => kind === 'execution-input')
+  const stopped = pause.keptEnvironment?.state === 'stopped'
+  const { files } = pause
   return {
     since: pause.moneySince,
-    stopped: pause.keptEnvironment?.state === 'stopped',
-    // Only a computer that runs again gets a turn.
-    admitted: later.some(({ kind }) => kind === 'execution-admitted'),
+    ...(files && { files: told ? { filesystemId: files.filesystemId } : files }),
+    ...(session !== undefined &&
+      !runs && {
+        keptEnvironment: {
+          provider: session.provider,
+          environmentId: session.environmentId,
+          stopped,
+        },
+      }),
   }
 }
 
@@ -635,14 +657,18 @@ async function continuationInput(
 }
 
 /**
- * A node that continues a budget-stopped node's held environment, recovered before its own first
- * admission: it runs in the environment and session of its predecessor's last environment
- * admission, so the recovery neither creates a second environment nor leaves the held one behind.
+ * A node that continues a settled node's held environment, recovered in its first invocation: it
+ * runs in the environment and session of its predecessor's last environment admission, so the
+ * recovery neither creates a second environment nor leaves the held one behind. After a budget stop
+ * the node has a key; without one, its manager called a finished worker back with this task. Its
+ * input was journaled before its computer started, so a rebuild since then is added to it here.
  */
 function heldContinuation(
   node: Spawned,
   events: ReadonlyArray<SpawnEvent>,
   latestInput: Extract<SpawnEvent, { kind: 'execution-input' }>,
+  admissions: readonly RetainedRunAdmission[],
+  task: unknown,
 ): RetainedLeafContinuation {
   const continues = node.continues!
   const priorSession = [...events]
@@ -659,12 +685,27 @@ function heldContinuation(
       `cannot recover '${node.id}': '${continues.ofWorker}' has no admission for the environment it continues`,
     )
   }
+  const own = events.filter((event) => event.id === node.id)
+  const moneyWait = moneyWaitOf(own, priorSession)
+  const named = own.flatMap((event) => (event.kind === 'paused' ? (event.files ?? []) : []))
+  const back = named.at(-1) ?? continues.files
+  const files = back && { files: { filesystemId: back.filesystemId } }
+  // No stop named its files, and it runs: another stop would hit the turn that may run in it.
+  const awake =
+    back === undefined &&
+    own.some((event) => event.kind === 'paused' && event.signal === COMPUTER_STARTED)
+  const first = node.key === undefined ? task : BUDGET_CONTINUATION_TASK
+  // Its computer can sleep until its first turn is sent.
+  const unsent = !admissions.some((admission) => admission.phase === 'dispatched')
   return {
-    task: BUDGET_CONTINUATION_TASK,
+    task: back?.restored ? afterRebuild(first) : first,
     inputSeq: latestInput.seq,
     executionId: node.id,
     priorSession,
-    priorSpent: zeroSpend(),
+    ...(latestInput.modelSelection && { modelSelection: latestInput.modelSelection }),
+    ...(latestInput.previousRun && { previousRun: latestInput.previousRun }),
+    ...(unsent && { continued: { ...files, ...(awake && { awake }) } }),
+    ...(moneyWait && { moneyWait: { ...moneyWait, ...files } }),
   }
 }
 

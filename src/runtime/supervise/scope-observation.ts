@@ -232,7 +232,9 @@ export function endedChild(child: LiveChild): EndedChild | undefined {
   return {
     status: child.status,
     stopped:
-      (closed && (nested === undefined || ownerStopped(nested))) || child.readStopped?.() === true,
+      (closed && (nested === undefined || ownerStopped(nested))) ||
+      child.held?.returnable === true ||
+      child.readStopped?.() === true,
     released: closed && (nested === undefined || ownerMachineReleased(nested)),
   }
 }
@@ -279,6 +281,8 @@ export const scopeNodeReaders = new WeakMap<
     readonly abort: (id: NodeId, reason?: string) => boolean
     /** What is known of a child that settled, here or in an earlier process. */
     readonly ended: (id: NodeId) => EndedChild | undefined
+    /** Whether a finished child keeps its computer, so that it can be called back. */
+    readonly returnable: (id: NodeId) => boolean
     /** Resolves once the release that a settled manager's end started is over. At once for any
      *  other child. */
     readonly releaseEnded: (id: NodeId) => Promise<void>

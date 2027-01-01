@@ -75,15 +75,19 @@ export const driverAttemptRecorders = new WeakMap<
 export const driverHistoryReaders = new WeakMap<object, () => Promise<DriverRetryHistory>>()
 export const recoveryStarters = new WeakMap<object, () => Promise<void>>()
 export const retainedReleasers = new WeakMap<object, (only?: LiveChild) => Promise<void>>()
-export const heldReleasers = new WeakMap<object, () => Promise<void>>()
-/** The release of what an earlier process's finished workers still hold, per scope. */
+/** The one release of what finished workers still hold, per scope: those of this process and of an
+ *  earlier one. `unconfirmed` names the workers whose release failed. Their journal has no release,
+ *  so a process that resumes the run asks again. */
 export const finishedWorkerReleases = new WeakMap<
   object,
   { settled(): Promise<void>; unconfirmed(): ReadonlyArray<UnconfirmedTeardown> }
 >()
 export const childDrains = new WeakMap<object, () => Promise<void>>()
 export const retainedSlotClosers = new WeakMap<object, () => Promise<void>>()
-export const teardownRetriers = new WeakMap<object, () => Promise<void>>()
+export const teardownRetriers = new WeakMap<
+  object,
+  (only?: ReadonlySet<LiveChild>) => Promise<void>
+>()
 export const teardownRetriable = new WeakMap<object, (release: boolean) => boolean>()
 /** The retained owner environments a scope's last release could not confirm destroyed. */
 const ownerUnconfirmedByScope = new WeakMap<object, ReadonlyArray<UnconfirmedTeardown>>()
@@ -259,12 +263,12 @@ function joinedRow(first: UnconfirmedTeardown, second: UnconfirmedTeardown): Unc
 export const DEFAULT_BUDGET_STOP_HOLD_MS = 600_000
 
 /**
- * @internal Release every environment this scope's settled children still hold after a budget
- * stop, at the join barrier: no later spawn of this scope can continue them. Each release journals
- * an `environment-teardown` with `heldRelease: 'scope-join'`. Never rejects.
+ * @internal Release every environment that finished workers of this scope still hold, at the join
+ * barrier: no later spawn of this scope can continue them. Each release of a child journals an
+ * `environment-teardown` with `heldRelease: 'scope-join'`. Never rejects.
  */
 export async function releaseHeldEnvironments(scope: Scope<unknown>): Promise<void> {
-  await heldReleasers.get(scope)?.()
+  await finishedWorkerReleases.get(scope)?.settled()
 }
 
 /** @internal Admit original children before the parent acts; do not wait for their results. */

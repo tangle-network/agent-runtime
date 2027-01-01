@@ -88,6 +88,7 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       '`model.default` and `model.reasoningEffort`. Leave them out to run it on your own ' +
       'harness, provider, model and effort: the result lists what was copied as `inherited`, and ' +
       '`payerNote` says when the worker does not pay as you do. ' +
+      '`seatNote` says when a resumed worker goes on on the seat you had before. ' +
       'Copying happens only when every one of harness, provider and model you do name matches ' +
       'yours; to run another model, name the harness and provider for it too, and one refusal ' +
       'names every field still missing. The result also says whether the worker can start ' +
@@ -119,7 +120,9 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
           description:
             'How this spawn continues the node\'s prior work. "fresh" (the default) starts a ' +
             'brand-new session. "resume" spawns a NEW live worker that opens the session of the ' +
-            "node's most recent SETTLED worker again. A worker on a provider's own computer gets " +
+            "node's most recent SETTLED worker again. If that worker's computer is still kept, the " +
+            'new one goes on in it, with its files and conversation (`resumed: "continued"`). ' +
+            "Otherwise a worker on a provider's own computer gets " +
             'a new computer: the earlier one and its files are gone, and the earlier ' +
             'conversation comes back only if the provider kept it outside that computer. So ' +
             'write what the worker needs into its task. ' +
@@ -353,7 +356,7 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
     const refusal = successorRefusal(ctx, successorOf)
     if (refusal !== undefined) return refusal
   }
-  const admit = (child: typeof profile) =>
+  const admit = (child: typeof profile, seatNote?: string) =>
     spawn.admitSpawn({
       profile: child,
       args: a,
@@ -374,22 +377,39 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
         return {
           ...(Object.keys(inherited).length === 0 ? {} : { inherited }),
           ...(payerNote === undefined ? {} : { payerNote }),
+          ...(seatNote === undefined ? {} : { seatNote }),
         }
       },
     })
-  const reply = await admit(profile)
+  // The child as each seat of this manager fills it, for a worker that an earlier seat started.
+  const onEachStage = () =>
+    (stages?.onEachStage(authored) ?? []).map((filled) =>
+      detachedFrozen(agentProfileSchema.parse(filled)),
+    )
+  // A resumed worker goes on in its computer only with its own profile, also after such a move.
+  const prior = continuity.continuity === 'resume' ? continuity.resume.ofWorker : undefined
+  const own =
+    prior !== undefined && a.resources === undefined
+      ? [profile, ...onEachStage()].find((child) => spawn.goesOnAs(prior, child))
+      : undefined
+  const reply = await (own === undefined || own === profile
+    ? admit(profile)
+    : admit(
+        own,
+        'this worker goes on with the profile it started with, which may name an earlier seat or ' +
+          'payer than the one you use now',
+      ))
   // The pre-flight answers before the key is looked up, so its refusal can hide a worker too.
   const recorded =
     key !== undefined &&
     (refusedWith(reply, 'key-conflict') ||
       (refusedWith(reply, 'preflight-refused') && spawn.holdsKey(key)))
-  if (!recorded || stages === undefined) return reply
+  if (!recorded) return reply
   // A key names its first spawn for good. A manager that has moved to another seat since then, or
   // was resumed by a Runtime that fills more fields, writes the same child and would be refused its
   // own worker, or its result.
   const tried = new Set([canonicalAgentProfileDigest(profile)])
-  for (const filled of stages.onEachStage(authored)) {
-    const child = detachedFrozen(agentProfileSchema.parse(filled))
+  for (const child of onEachStage()) {
     const digest = canonicalAgentProfileDigest(child)
     if (tried.has(digest)) continue
     tried.add(digest)
@@ -604,7 +624,7 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
   }
 }
 
-function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescriptor {
+function steerAgentTool({ workers, spawn, steerWorker }: WorkerToolsCtx): McpToolDescriptor {
   return {
     name: 'steer_agent',
     description:
@@ -612,8 +632,13 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
       'correction, or a continuation. The worker reads it at its next step boundary — and before ' +
       'it may settle, so it cannot finish while a message it never read is pending. A worker that ' +
       'has not started yet returns delivered:false and `held: true`: the message is kept and ' +
-      'reaches it when it starts. A worker that ' +
-      'already settled is gone (returns delivered:false) — spawn a fresh one instead.',
+      'reaches it when it starts. ' +
+      'Send it to a worker that already FINISHED to give its work back with what to change: a new ' +
+      'worker goes on in the same computer, files and conversation, with its own budget and result ' +
+      '(`resumed: "continued"`, and `workerId` names the new worker, which is the one to wait for). ' +
+      'Its computer is kept for that where its provider can stop one and start it again, until you ' +
+      'end or cancel_worker it. A worker that holds Runtime tools, such as one that can start ' +
+      'workers, keeps none. When it is gone, the reply is delivered:false and says how to go on.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -649,6 +674,8 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
       const workerId = str(a.workerId, 'workerId')
       const instruction = str(a.instruction, 'instruction')
       const expect = steerExpectationOf(a.expect)
+      const returned = await spawn.returnWork(workerId, instruction)
+      if (returned !== undefined) return returned
       const delivery = await steerWorker(workerId, instruction, {
         interrupt: a.interrupt === true,
         ...(expect === undefined ? {} : { expect }),
@@ -661,6 +688,7 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
         outcome: delivery.outcome,
         ...(delivery.held ? { held: true } : {}),
         reason: delivery.held ? HELD_MESSAGE_REASON : downMessageRefusalReasons[delivery.outcome],
+        ...(delivery.outcome === 'already-settled' ? spawn.whyFinished(workerId) : {}),
         progress: workers.readProgress(workerId) ?? null,
       }
     },
@@ -676,8 +704,8 @@ function cancelWorkerTool({ opts, spawn, actions, workers }: WorkerToolsCtx): Mc
       'take back what a stalled or no-longer-needed worker holds (for example when spawn_worker ' +
       'is refused budget-exhausted while workers you no longer need hold the budget). The ' +
       'cancelled worker still settles `down`, delivered in your next wake with what it spent. ' +
-      'For a worker that settled with a `budgetStop` and still holds its session, this releases ' +
-      'that session instead (`released: true`). ' +
+      'For a worker that finished and still keeps its computer, so that you can send it more work, ' +
+      'this deletes that computer (`released: true`); its result stays. ' +
       'Refused (`error: "not-live"`) for a worker that already settled or is not yours.',
     inputSchema: {
       type: 'object',

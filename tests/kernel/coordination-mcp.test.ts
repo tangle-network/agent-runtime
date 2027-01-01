@@ -655,18 +655,20 @@ function secretStore(name: string, held: boolean) {
     },
   ]
   const row = { name, updatedAt: new Date(1), proxySecrets }
+  const offered: string[] = []
   const secrets = {
     create: async () => {
       if (held) throw refusal(409)
       return row
     },
-    update: async () => {
+    update: async (_name: string, value: string) => {
+      offered.push(value)
       throw refusal(503)
     },
     list: async () => [row],
     delete: async () => undefined,
   }
-  return { provider: { name, secrets } as unknown as Store, policy: { proxySecrets } }
+  return { provider: { name, secrets } as unknown as Store, policy: { proxySecrets }, offered }
 }
 
 async function withBoundHttp<T>(
@@ -1449,7 +1451,7 @@ describe('coordination credential continuity', () => {
     }
   })
 
-  it('ends a turn only for a credential of this run, and not the turn after it', async () => {
+  it('ends a turn whose bearer ran out, and not the turn after it', async () => {
     const signingKeys = { activeKeyId: 'run', keys: { run: 'k'.repeat(48) } }
     const proxy = await publicProxy()
     const publicUrl = ({ port }: { port: number }) => {
@@ -1475,11 +1477,6 @@ describe('coordination credential continuity', () => {
         first.policy,
       )
       const lost = coordinationSecretLost(secrets)
-      for (const other of [payload, `${payload}.`, `${payload}.${'A'.repeat(43)}`]) {
-        const answer = await postHttp(mcp, { Authorization: `Bearer ${other}` })
-        expect(answer.status).toBe(401)
-        expect(lost.aborted).toBe(false)
-      }
       expect((await postHttp(mcp, original)).status).toBe(401)
       expect(lost.reason).toMatchObject({ status: 503 })
       // The next turn runs at another provider, which has its own secret for it.
@@ -1499,33 +1496,42 @@ describe('coordination credential continuity', () => {
   })
 
   it.each([
-    { accepted: false },
-    { accepted: true },
-  ])('reads a bearer with an unknown key: earlier accepted=$accepted', async ({ accepted }) => {
-    const keyed = (id: string) => ({
-      signingKeys: { activeKeyId: id, keys: { [id]: id[0]!.repeat(48) } },
+    { accepted: 'none' },
+    { accepted: 'the earlier one' },
+    { accepted: 'the offered one' },
+  ])('reads a bearer that it cannot prove: accepted before=$accepted', async ({ accepted }) => {
+    const keyed = (id: string, secret = 'k') => ({
+      signingKeys: { activeKeyId: id, keys: { [id]: secret.repeat(48) } },
     })
     const proxy = await publicProxy()
     const publicUrl = ({ port }: { port: number }) => {
       proxy.forwardTo(port)
       return `${proxy.url}/holder`
     }
-    const headers: Array<Readonly<Record<string, string>>> = []
-    for (const id of ['run', 'other'])
-      await withBoundHttp({ authentication: keyed(id), publicUrl }, async (mcp) => {
-        headers.push(mcp.headers)
+    const bearers: string[] = []
+    // This run's key, another key id, and the same key id with another secret.
+    for (const authentication of [keyed('run'), keyed('other'), keyed('run', 'x')])
+      await withBoundHttp({ authentication, publicUrl }, async (mcp) => {
+        bearers.push(mcp.headers.Authorization!)
       })
-    const [original, unknown] = headers
-    await withBoundHttp({ authentication: keyed('run'), publicUrl }, async (mcp) => {
-      const secrets: Secrets = new Map()
-      const { provider, policy } = secretStore('first', true)
-      await storeCoordinationSecret(provider, secrets, 'first', mcp.bindCredential, policy)
-      const lost = coordinationSecretLost(secrets)
-      if (accepted) expect((await postHttp(mcp, original!)).status).toBe(200)
-      expect((await postHttp(mcp, unknown!)).status).toBe(401)
-      expect(lost.aborted).toBe(!accepted)
-      await secrets.get('first')!.stop()
-    })
+    const [original, ...unproven] = bearers
+    if (accepted !== 'none') {
+      const payload = original!.split('.')[0]!
+      unproven.push(`${payload}.`, `${payload}.${'A'.repeat(43)}`)
+    }
+    for (const bearer of unproven)
+      await withBoundHttp({ authentication: keyed('run'), publicUrl }, async (mcp) => {
+        const secrets: Secrets = new Map()
+        const { provider, policy, offered } = secretStore('first', true)
+        await storeCoordinationSecret(provider, secrets, 'first', mcp.bindCredential, policy)
+        const lost = coordinationSecretLost(secrets)
+        const held = accepted === 'the earlier one' ? original! : `Bearer ${offered[0]}`
+        if (accepted !== 'none')
+          expect((await postHttp(mcp, { Authorization: held })).status).toBe(200)
+        expect((await postHttp(mcp, { Authorization: bearer })).status).toBe(401)
+        expect(lost.aborted).toBe(accepted === 'none')
+        await secrets.get('first')!.stop()
+      })
   })
 
   it.each([

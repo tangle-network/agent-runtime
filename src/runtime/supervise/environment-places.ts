@@ -516,7 +516,8 @@ export class EnvironmentPlace {
     return wrapped
   }
 
-  private environment(environment: AgentEnvironment, provider: string): AgentEnvironment {
+  /** An environment of this node, whose confirmed end frees its place. */
+  environment(environment: AgentEnvironment, provider: string): AgentEnvironment {
     if (environment.destroy === undefined) return environment
     return replacing(environment, {
       destroy: async (...args: Parameters<NonNullable<AgentEnvironment['destroy']>>) => {
@@ -555,6 +556,8 @@ export class EnvironmentPlace {
     if (entry === undefined || entry.asleep) return
     entry.asleep = true
     this.state.held -= 1
+    // Nothing is left to ask back, and a release would delete the files.
+    if (this.held === 0) this.dropOffers()
     pump(this.state)
   }
 
@@ -567,7 +570,9 @@ export class EnvironmentPlace {
   async wake(at: EnvironmentRef, signal: AbortSignal): Promise<void> {
     const entry = [...this.entries.values()].find((known) => sameEnvironment(known, at))
     if (!entry?.asleep) return
-    await acquire(this.state, this, signal)
+    // A node that starts in it took its place before it started.
+    if (this.reserved) this.reserved = false
+    else await acquire(this.state, this, signal)
     entry.asleep = false
   }
 

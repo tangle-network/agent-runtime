@@ -81,8 +81,14 @@ export type SpawnEvent =
       successorOf?: NodeId
       /** What the manager said would show this child's work is good (`SpawnOpts.goodWhen`). */
       goodWhen?: GoodWhen
-      /** The budget-stopped node whose held environment and session this node continues. */
-      continues?: { ofWorker: NodeId; environmentId: string }
+      /** The node whose held environment and session this node continues: one that a budget stopped,
+       *  or a finished worker that its manager calls back. `files` are those of its computer, once a
+       *  stop was confirmed: the next wake has to find them. */
+      continues?: {
+        ofWorker: NodeId
+        environmentId: string
+        files?: { readonly filesystemId: string; readonly restored?: true }
+      }
       budget: Budget
       runtime: Runtime
       /** Root-only opt-in owner-share contract. A resumed run must use the same policy; absent on
@@ -996,6 +1002,10 @@ export type SpawnEvent =
         readonly environmentId: string
         readonly state: 'stopped' | 'left'
       }
+      /** The files of the computer of a worker that waits for money, from its first confirmed stop
+       *  on: the next wake has to find them. `restored`: the provider rebuilt the computer from a
+       *  backup with these files, and the next input tells the worker. */
+      files?: { readonly filesystemId: string; readonly restored?: true }
       seq: number
       at: string
     }
