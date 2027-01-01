@@ -94,10 +94,10 @@ function lastObject(text: string): OpenObject | undefined {
 }
 
 /** Where no bracket is open: a bracket, or (captured) prose. A quote mark there begins no string,
- *  since it can also stand for inches. Prose too is a bracket in quotes of its own, as in
- *  `the "{" sign`, unless what follows it reads as a first key or member. */
+ *  since it can also stand for inches. Prose too are brackets in quotes of their own, as in
+ *  `the "{" sign` or `it starts with "[{"`, unless what follows reads as a first key or member. */
 const PROSE_TOKEN =
-  /((?<=")[{[](?="[^"\\\n]*(?:\\.[^"\\\n]*)*(?:"[^\S\n]*[^\s:,}\]]|\n|$))|[^\s,:{}[\]]+)|[{}[\]]/g
+  /((?<=")[{[][{}[\]]*(?="[^"\\\n]*(?:\\.[^"\\\n]*)*(?:"[^\S\n]*[^\s:,}\]]|\n|$))|[^\s,:{}[\]]+)|[{}[\]]/g
 
 /** Inside a bracket: a string, a bracket, a literal or number, or (captured) text that is not JSON. In
  *  both, white space, commas and colons match nothing. A JSON string holds no raw newline, so an open
