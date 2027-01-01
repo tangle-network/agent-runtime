@@ -105,6 +105,8 @@ const captureProof = {
 }
 let origin = ''
 const holds = new Set<ServerResponse>()
+/** Runtime stops the computer of a finished worker until the worker goes on. */
+const asleep = new Set<string>()
 const subscriptionClosed = Promise.withResolvers<void>()
 const pendingGrandchildCreates = new Map<ServerResponse, string>()
 const nativeActions = new Map<string, Promise<void>>()
@@ -155,7 +157,7 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
 function boxInfo(id: string, outcome: 'created' | 'idempotent_replay' = 'idempotent_replay') {
   return {
     id,
-    status: 'running',
+    status: asleep.has(id) ? 'stopped' : 'running',
     filesystemIncarnationId: `incarnation-${id}`,
     filesystemIncarnationProvenance: 'fresh',
     filesystemIncarnationReadiness: 'ready',
@@ -1232,6 +1234,14 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   const snapshots = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)\/snapshots$/)
   if (snapshots && request.method === 'GET')
     return runtime(request, response, url, snapshots[1]!, '/snapshots')
+  const power = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)\/(stop|resume)$/)
+  if (power && request.method === 'POST') {
+    const id = decodeURIComponent(power[1]!)
+    if (power[2] === 'stop') asleep.add(id)
+    else asleep.delete(id)
+    note(power[2]!, { environmentId: id })
+    return json(response, 200, boxInfo(id))
+  }
   const match = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)(?:\/runtime(.*))?$/)
   if (match) {
     const id = decodeURIComponent(match[1]!)
