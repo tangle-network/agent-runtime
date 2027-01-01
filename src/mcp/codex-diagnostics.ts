@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { stripVTControlCharacters } from 'node:util'
+import { CREDENTIAL_DETECTORS, matchValueDetector } from '@tangle-network/agent-eval/redaction'
 
 /** Bounded, credential-redacted process context attached when reproducible Codex output fails
  * validation. The process still fails closed; this only preserves enough evidence to diagnose it. */
@@ -90,7 +91,7 @@ export function collectCodexDiagnosticRedactionValues(
   try {
     collectStringLeaves(JSON.parse(authText), values)
   } catch {
-    // Invalid auth JSON is diagnosed by Codex; generic credential patterns still redact it.
+    // Invalid auth JSON is diagnosed by Codex; the shared key formats still redact it.
   }
   const encoded = values
     .filter((value) => value.length >= 8)
@@ -138,6 +139,12 @@ function boundCodexDiagnostic(
   }
 }
 
+// A CLI's own words: the value of a credential field is cut whatever its shape. Key formats are
+// agent-eval's.
+const CREDENTIAL_FIELD =
+  /((?:api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|private[-_]?key|session[-_]?(?:id|token)|secret|password|passwd|authorization|credential|cookie)["']?\s*[:=]\s*)(?:(["'])[^"'\r\n]*\2|(?:(?:basic|bearer|digest)[ \t]+)?[^\s,;}]+)/gi
+
+/** Cuts only the matched text, so the words around it still explain the failure. */
 function redactCodexDiagnostic(
   value: string,
   codexHome: string | undefined,
@@ -148,20 +155,19 @@ function redactCodexDiagnostic(
     (a, b) => b.length - a.length,
   )
   for (const secret of exactValues) redacted = redacted.replaceAll(secret, CODEX_REDACTED)
-  redacted = redacted
-    .replace(/(\bBearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, `$1${CODEX_REDACTED}`)
-    .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9._-]{8,}\b/g, CODEX_REDACTED)
-    .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g, CODEX_REDACTED)
-    .replace(
-      /((?:["']?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|private[-_]?key|session[-_]?(?:id|token)|secret|password|passwd|authorization|credential|cookie)["']?)\s*[:=]\s*)(["'])[^"'\r\n]*\2/gi,
-      `$1$2${CODEX_REDACTED}$2`,
-    )
-    .replace(
-      /((?:["']?(?:api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|private[-_]?key|session[-_]?(?:id|token)|secret|password|passwd|authorization|credential|cookie)["']?)\s*[:=]\s*)([^\s,;}]+)/gi,
-      `$1${CODEX_REDACTED}`,
-    )
-  for (const secret of exactValues) redacted = redacted.replaceAll(secret, CODEX_REDACTED)
-  return redacted
+  for (const detector of CREDENTIAL_DETECTORS) {
+    let kept = ''
+    let from = 0
+    for (const { start, end } of matchValueDetector(redacted, detector)) {
+      kept += redacted.slice(from, start) + CODEX_REDACTED
+      from = end
+    }
+    redacted = kept + redacted.slice(from)
+  }
+  return redacted.replace(
+    CREDENTIAL_FIELD,
+    (_match, field: string, quote = '') => `${field}${quote}${CODEX_REDACTED}${quote}`,
+  )
 }
 
 function redactCodexErrorCause(
