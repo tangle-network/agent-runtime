@@ -1084,3 +1084,59 @@ it.each([
   expect(await standing()).toEqual([])
   expect(await released()).toBe(true)
 })
+
+it('a wait ends at its own time while the provider still owes an answer', async () => {
+  const host = await service()
+  const { runDir, spawned, refuse } = await diedInRelease(host)
+  const { seen, run, factory } = host
+  const context = createFileRunContext(runDir)
+  seen.beforeDestroy = refuse
+  let answer!: () => void
+  const silence = new Promise<void>((resolve) => {
+    answer = resolve
+  })
+  const steps: string[] = []
+  let asks = 0
+  await withRunParking(
+    { afterMs: 20 },
+    undefined,
+    'root',
+    context.journal,
+    Date.now,
+    undefined,
+    () =>
+      run(
+        async (scope) => {
+          const left = () => scope.workerCapacity.unconfirmed.find(({ id }) => id === spawned.id)
+          await until(() => left()?.attempts === 1)
+          const tries = seen.switches.length
+          seen.beforeDestroy = () => silence.then(refuse)
+          const cancelled = new AbortController()
+          const wait = sleepScopeWait(scope, HOUR, cancelled.signal, 'paused-root')
+          await until(() => seen.switches.length > tries)
+          cancelled.abort()
+          await wait
+          steps.push('cancelled')
+          await sleepScopeWait(scope, 200, scope.signal, 'paused-root')
+          if (!scope.signal.aborted) steps.push('its own time')
+          answer()
+          await until(() => left()?.attempts === 2)
+          // Both waits shared one ask, so its answer leaves none behind.
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          asks = seen.switches.length - tries
+          seen.beforeDestroy = () => undefined
+          return 'finished'
+        },
+        {
+          ...context,
+          now: Date.now,
+          signal: AbortSignal.timeout(5_000),
+          resume: true,
+          recoverExecutor: factory,
+        },
+        runDir,
+      ),
+  )
+  expect(steps).toEqual(['cancelled', 'its own time'])
+  expect(asks).toBe(1)
+})

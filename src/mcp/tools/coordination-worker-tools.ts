@@ -396,8 +396,8 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
     ? admit(profile)
     : admit(
         own,
-        'this worker goes on with the profile it started with, on the seat you had then, not on ' +
-          'the one you use now',
+        'this worker goes on with the profile it started with, which may name an earlier seat or ' +
+          'payer than the one you use now',
       ))
   // The pre-flight answers before the key is looked up, so its refusal can hide a worker too.
   const recorded =

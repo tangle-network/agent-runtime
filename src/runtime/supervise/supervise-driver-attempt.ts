@@ -58,6 +58,7 @@ import {
   CLAUDE_CODE_ONE_HOUR_CACHE,
   COORDINATION_TOKEN_ENV,
   coordinationRuntimeAttachment,
+  coordinationSecretLost,
   peerMailMcpAlias,
   peerMailRuntimeAttachment,
   storeCoordinationSecret,
@@ -115,8 +116,7 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
   const factory =
     reusedAttemptFactory(input) ??
     (await providerAttemptFactory(input, identity.providerProfile.harness))
-  const secrets = [...(state.coordinationSecrets?.values() ?? [])]
-  const credentialLost = AbortSignal.any(secrets.map(({ lost }) => lost.signal))
+  const credentialLost = coordinationSecretLost(state.coordinationSecrets)
   const stopSignal = AbortSignal.any(
     [input.stopSignal, turnStop?.signal, budgetStop.signal, credentialLost].filter(
       (signal): signal is AbortSignal => signal !== undefined,
@@ -173,6 +173,7 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
       ? holdScopeOwnerTranscript(scope)
       : () => {}
   const unguard = scopeOwnerMeter(scope).guardDriver(budgetStop)
+  let unrecorded: RuntimeRunStateError | undefined
   try {
     await attempt.admit(pending)
     attempt.started = true
@@ -195,7 +196,7 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
   } finally {
     try {
       await attempt.release(pending, input.drive)
-      await recordAttemptTranscript(input, executor, attempt, () => transcriptRecorded)
+      unrecorded = await recordAttemptTranscript(input, executor, attempt, () => transcriptRecorded)
       input.keepTranscript(executor.harnessTranscript?.())
     } finally {
       if (state.activeExecutor === executor) state.activeExecutor = undefined
@@ -204,6 +205,9 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
       releaseTranscriptHold()
     }
   }
+  // Evidence debt is terminal even when the original turn failed transiently: retrying could
+  // spend again while the previous attempt has no durable capture receipt.
+  if (unrecorded !== undefined) throw unrecorded
   // Its turn had no coordination tools. The cause decides the retry, as if the turn never started.
   if (credentialLost.aborted) throw credentialLost.reason
   if (attempt.failed) throw attempt.failure
@@ -240,18 +244,18 @@ function assertDriverBudget({ scope, now }: DriverAttemptInput): void {
 /**
  * A continuation may start a new native session. Keep each completed bridge or provider attempt
  * before the next drive replaces its executor, including explicit capture failures and exact
- * inputs, unless the retained owner seam already journaled it.
+ * inputs, unless the retained owner seam already journaled it. Returns why it could not.
  */
 async function recordAttemptTranscript(
   input: DriverAttemptInput,
   executor: Executor<unknown>,
   attempt: DriverExecutionAttempt,
   recorded: () => boolean,
-): Promise<void> {
+): Promise<RuntimeRunStateError | undefined> {
   const { backend } = input.state.boundBackend
-  if (backend !== 'bridge' && backend !== 'provider') return
+  if (backend !== 'bridge' && backend !== 'provider') return undefined
   await settleHarnessTranscript(executor)
-  if (recorded()) return
+  if (recorded()) return undefined
   try {
     await recordScopeOwnerHarnessTranscript(
       input.scope,
@@ -259,14 +263,9 @@ async function recordAttemptTranscript(
       readHarnessTranscript(executor),
       attempt.terminalArtifact,
     )
+    return undefined
   } catch (cause) {
-    // Evidence debt is terminal even when the original turn failed transiently: retrying could
-    // spend again while the previous attempt has no durable capture receipt.
-    attempt.failed = true
-    attempt.failure = new RuntimeRunStateError(
-      'manager transcript evidence could not be persisted',
-      { cause },
-    )
+    return new RuntimeRunStateError('manager transcript evidence could not be persisted', { cause })
   }
 }
 

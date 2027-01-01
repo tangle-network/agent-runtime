@@ -104,7 +104,8 @@ export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
     const left = new Set(unreleased.keys())
     if (left.size === 0) return
     const asked = Promise.resolve(teardownRetriers.get(scope)?.(left))
-    await awaitAbortable(asked, limitTimeoutSignal(releaseDestroyMs())).catch(() => undefined)
+    const bound = Math.min(releaseDestroyMs(), RETAINED_RELEASE_TIMEOUT_MS)
+    await awaitAbortable(asked, limitTimeoutSignal(bound)).catch(() => undefined)
     for (const child of left) {
       const at = unreleased.get(child)
       if (at === undefined || !child.cleanupConfirmed) continue
