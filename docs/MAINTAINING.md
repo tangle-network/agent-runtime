@@ -132,7 +132,7 @@ When a staged change adds/removes an export under `src/` (or edits the `package.
 `exports` map), the hook rebuilds and regenerates `docs/api/primitive-catalog.md` and
 re-stages it, so the commit already carries a fresh catalog and you don't hit the "forgot
 to regenerate" red build. It no-ops on changes that can't affect the catalog and skips automation where `CI=true`.
-`pnpm install` turns the hooks on, except in CI and on a machine whose global Git settings already name hooks: those keep running, and this one does not.
+`pnpm install` turns the hooks on, except in CI and on a machine whose global Git settings already name hooks: those keep running, and this one does not. If that write fails, install still finishes and prints that the hooks are off.
 Run `docs:check` explicitly for documentation-sensitive work. The gate catches drift; the hook prevents it.
 
 The `git diff --exit-code -- docs/api` staleness catch relies on the **tracked
