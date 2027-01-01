@@ -412,7 +412,9 @@ function bindOwnerJournalRecorders(scope: Scope<unknown>, args: ScopeArgs, now: 
   secretLeftRecorders.set(scope, async (secret) => {
     const events = await loadNodeEvents(args.journal, args.root, args.parentId)
     const rows = events.flatMap((event) => (event.kind === 'secret-left' ? [event] : []))
-    const last = rows.filter(({ name }) => name === secret.name).at(-1)
+    const last = rows
+      .filter(({ provider, name }) => provider === secret.provider && name === secret.name)
+      .at(-1)
     if (secret.detail === undefined && last?.detail === undefined) return
     await args.journal.appendEvent(args.root, {
       kind: 'secret-left',

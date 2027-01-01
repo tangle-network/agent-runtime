@@ -121,13 +121,14 @@ export async function terminalAccounting(
 }
 
 /** The secrets no manager's end could delete. An attempt that failed before it stored one again
- *  says nothing about the one left before, so only a later row of the same name ends it. */
+ *  says nothing about the one left before, so only a later row of the same provider and name ends
+ *  it. */
 function leftoverSecrets({ events }: SpawnForest): LeftoverSecret[] {
   const left = new Map<string, LeftoverSecret>()
   for (const { event } of events) {
     if (event.kind !== 'secret-left') continue
     const { id, provider, name, detail } = event
-    const key = `${id} ${name}`
+    const key = `${id} ${provider} ${name}`
     left.delete(key)
     if (detail !== undefined) left.set(key, { id, provider, name, detail })
   }

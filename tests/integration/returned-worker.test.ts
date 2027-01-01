@@ -22,12 +22,7 @@ import { workerFromBackend } from '../../src/runtime/supervise/supervise-worker-
 import type { Agent, Scope, SupervisorOpts } from '../../src/runtime/supervise/types'
 import { compileFixture } from '../helpers/compile-fixture'
 import { type FakeBridgeTurn, startFakeBridge, streamTurn } from '../helpers/fake-cli-bridge'
-import {
-  noMoney,
-  perWorker,
-  sleepingComputers,
-  workerProfile,
-} from '../helpers/sleeping-computers'
+import { noMoney, perWorker, sleepingComputers, workerProfile } from '../helpers/sleeping-computers'
 
 let fixture: Awaited<ReturnType<typeof compileFixture>>
 beforeAll(async () => {
@@ -186,20 +181,17 @@ it.each<{
   service.pair = row.pair ?? true
   service.beforeSleep = row.beforeSleep ?? service.beforeSleep
   let reply: Reply | undefined
-  await manage(
-    async (call, next) => {
-      const { workerId } = await call('spawn_worker', {
-        profile: workerProfile('writer'),
-        task: 'Write it.',
-        ...(row.budget && { budget: row.budget }),
-      })
-      expect((await next()).status).toBe('done')
-      await until(() => states(service).length === 0)
-      reply = await call('steer_agent', { workerId, instruction: 'Shorten it.' })
-      return 'finished'
-    },
-    row.budget && { budget: row.budget },
-  )
+  await manage(async (call, next) => {
+    const { workerId } = await call('spawn_worker', {
+      profile: workerProfile('writer'),
+      task: 'Write it.',
+      ...(row.budget && { budget: row.budget }),
+    })
+    expect((await next()).status).toBe('done')
+    await until(() => states(service).length === 0)
+    reply = await call('steer_agent', { workerId, instruction: 'Shorten it.' })
+    return 'finished'
+  }, row.budget && { budget: row.budget })
   expect(service.asked).toEqual(row.asked)
   expect(reply).toMatchObject({ delivered: false, outcome: 'already-settled' })
   expect(reply!.reason).toContain('spawn a fresh worker')

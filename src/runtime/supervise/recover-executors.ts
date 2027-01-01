@@ -12,10 +12,7 @@ import { materializeTreeView } from '../../durable/spawn-journal/tree-view'
 import { RuntimeRunStateError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { reportedFailureCause } from '../failure-cause'
-import type {
-  RetainedRunAdmission,
-  RetainedRunEnvironmentAdmission,
-} from '../retained-run-types'
+import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { addSpend, chargedTokens, zeroSpend } from '../util'
 import { workerCancelSources } from './abortable'
 import {
