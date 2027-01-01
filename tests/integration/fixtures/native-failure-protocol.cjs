@@ -91,7 +91,8 @@ const answer = (message) => {
       if (scenario.kind === 'auth')
         process.stderr.write('authentication required: login required\n')
       fs.writeFileSync('native-exit.json', JSON.stringify({ pid: process.pid, exitCode }))
-      process.exitCode = exitCode
+      // An open stdin keeps the process alive, so a failure has to end it itself.
+      process.exit(exitCode)
     }, 45)
   }
 }
