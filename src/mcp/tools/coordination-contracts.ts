@@ -679,8 +679,9 @@ export interface SpawnAdmission {
   /** The receipt for every resource the server read by path. */
   readonly resourcesFromPath: ReadonlyArray<unknown>
   readonly defaultLabel: string
-  /** Fields a started spawn adds to its response. */
-  readonly accepted?: Readonly<Record<string, unknown>>
+  /** Fields a started spawn adds to its response, from the profile that runs: a graph may have
+   *  replaced `profile`. */
+  readonly accepted?: (effective: AgentProfile) => Readonly<Record<string, unknown>>
   /** The profile the manager wrote, before composition. Present for `spawn_worker`, whose started
    *  response then says whether the worker can lead and, when it cannot, why. */
   readonly authored?: AgentProfile
