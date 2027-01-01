@@ -434,7 +434,9 @@ it('takes back a secret it named as left at a provider that its manager then mov
       teardownConfirmMs: 0,
       coordination,
       finalizer: () => 'done',
-      deliverable: { check: async () => true },
+      // A reopened run first reads the earlier answer back, which takes no turn. Here only an answer
+      // from the second provider passes.
+      deliverable: { check: async () => !first.seat.limited || second.seat.turns > 0 },
       ...(operationId && { reopen: { operator: 'integration', reason: 'again', operationId } }),
     })
     expect(result.kind, JSON.stringify(result)).toBe('winner')
