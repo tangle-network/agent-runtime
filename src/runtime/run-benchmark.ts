@@ -22,8 +22,11 @@ import {
   type AgenticOptions,
   type AgenticSurface,
   type AgenticTask,
+  analystProfileOf,
+  completionProfile,
   refine,
   runAgentic,
+  type StrategyFailedStep,
   type StrategyScoring,
   type StrategyStop,
   sample,
@@ -96,6 +99,9 @@ export interface BenchmarkCell {
   scoring?: StrategyScoring
   /** Why the strategy stopped, when it says. */
   stopped?: StrategyStop
+  /** The shots, reviews and notes that gave no result. Present when there are any: the strategy
+   *  was then measured without them. */
+  failedSteps?: StrategyFailedStep[]
 }
 
 export interface BenchmarkTaskRow {
@@ -173,7 +179,8 @@ export async function preflightModels(
   if (cfg.modelPreflight === false) return
   if (cfg.worker.complete && !cfg.modelPreflight) return
 
-  const profiles = [cfg.worker.workerProfile, cfg.worker.analystProfile ?? cfg.worker.workerProfile]
+  // The question is one plain completion, which a worker's tools and turn loop have no part in.
+  const profiles = [completionProfile(cfg.worker.workerProfile), analystProfileOf(cfg.worker)]
   const profilesByModel = new Map<string, (typeof profiles)[number]>()
   for (const [index, profile] of profiles.entries()) {
     const model = concreteModelId(profile.model?.default)
@@ -321,6 +328,7 @@ export async function runBenchmark(cfg: BenchmarkConfig): Promise<BenchmarkRepor
             shots: r.shots,
             ...(r.scoring ? { scoring: r.scoring } : {}),
             ...(r.stopped ? { stopped: r.stopped } : {}),
+            ...(r.failedSteps?.length ? { failedSteps: r.failedSteps } : {}),
           }
         } catch (e) {
           errors[s.name] = e instanceof Error ? e.message.slice(0, 300) : String(e)
@@ -438,6 +446,11 @@ export function printBenchmarkReport(report: BenchmarkReport): void {
     const cells = measured.flatMap((row) => row.cells?.[name] ?? [])
     const early = cells.filter((cell) => cell.stopped === 'reviewer').length
     if (early > 0) console.log(`  ${name}: its reviewer ended ${early}/${cells.length} runs early`)
+    const impaired = cells.flatMap((cell) => cell.failedSteps?.slice(0, 1) ?? [])
+    if (impaired[0])
+      console.log(
+        `  ⚠ ${name}: ${impaired.length}/${cells.length} runs had a step that failed, first ${impaired[0].step}: ${impaired[0].reason.slice(0, 200)}`,
+      )
     if (cells.some((cell) => cell.shots !== undefined && cell.scoring !== 'final'))
       console.log(`  ⚠ ${name}: not scored on the state it left, so not comparable`)
   }
