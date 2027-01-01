@@ -472,8 +472,7 @@ it('takes back a secret it named as left at a provider that its manager then mov
       runtime: 'first-provider',
     }),
   )
-  const journal =
-    (await createFileRunContext(join(directory, 'run')).journal.loadTree(runId)) ?? []
+  const journal = (await createFileRunContext(join(directory, 'run')).journal.loadTree(runId)) ?? []
   const admitted = journal.flatMap((event) =>
     event.kind === 'execution-admitted' && event.admission.phase === 'environment'
       ? [`${event.admission.provider} ${event.admission.environmentId}`]
