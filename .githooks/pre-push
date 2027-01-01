@@ -1,7 +1,6 @@
 #!/usr/bin/env sh
 # Pre-push runs the cheap local gate: lint and types. The full suite stays on
-# the release gate (`pnpm run release:check` / beelink-gate). Changed tests are
-# `pnpm test:affected`.
+# the release gate (`pnpm run release:check`). Changed tests are `pnpm test:affected`.
 set -eu
 
 if [ ! -x ./node_modules/.bin/biome ]; then
@@ -10,4 +9,6 @@ if [ ! -x ./node_modules/.bin/biome ]; then
 fi
 
 pnpm lint
+# The bench types read this package's declarations from dist/.
+pnpm build
 pnpm typecheck
