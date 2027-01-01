@@ -2,11 +2,13 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { uniform } from '@tangle-network/agent-eval/campaign'
+import { openFinalEvidenceLedger } from '@tangle-network/agent-eval/experiment'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import {
   type AgenticSurface,
   type AgenticTask,
+  type ArtifactHandle,
   adaptiveRefine,
   board,
   createVerifierEnvironment,
@@ -138,12 +140,14 @@ async function serve(options: FixtureOptions = {}) {
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('HTTP fixture did not bind')
 
+  // A shot gets a frozen copy of the handle, so the live artifact is found by its id.
   const artifacts: Array<{ lines: number[]; closed: boolean }> = []
+  const live = ({ id }: ArtifactHandle) => artifacts[Number(id.split('-')[1]) - 1]!
   const surface: AgenticSurface = {
     name: 'lines',
     async open() {
       artifacts.push({ lines: [], closed: false })
-      return { id: `artifact-${artifacts.length}`, surface: 'lines', ctx: artifacts.at(-1) }
+      return { id: `artifact-${artifacts.length}`, surface: 'lines' }
     },
     async tools() {
       return [
@@ -151,13 +155,13 @@ async function serve(options: FixtureOptions = {}) {
       ]
     },
     async call(handle, _name, { line }) {
-      ;(handle.ctx as { lines: number[] }).lines.push(line as number)
+      live(handle).lines.push(line as number)
       return `appended ${line}`
     },
     async score({ id }, handle) {
       seen.checks += 1
       const total = options.needed ?? 10
-      const { lines, closed } = handle.ctx as { lines: number[]; closed: boolean }
+      const { lines, closed } = live(handle)
       if (closed) throw new Error('the artifact is closed')
       const { length } = lines
       const passes = Math.min(total, options.passes?.(length, seen.checks, id) ?? length)
@@ -165,7 +169,7 @@ async function serve(options: FixtureOptions = {}) {
       return { passes, total, errored: 0 }
     },
     async close(handle) {
-      ;(handle.ctx as { closed: boolean }).closed = true
+      live(handle).closed = true
     },
   }
   const worker = {
@@ -332,6 +336,8 @@ async function evolve(module: string) {
     module: `\`\`\`ts\n${module}\n\`\`\``,
     passes: (lines, _check, id) => [0, 6 - (Number(id.split('-')[1]) % 2), 8, 2][lines]!,
   })
+  const outDir = await moduleDir()
+  const executionRef = `sha256:${'0'.repeat(64)}` as const
   const tasks = (split: string, count: number) =>
     Array.from({ length: count }, (_, i) => ({ ...task, id: `${split}-${i}` }))
   return runStrategyEvolution({
@@ -347,7 +353,12 @@ async function evolve(module: string) {
       generalization: 'new-units',
       minimumEffect: 0.1,
     },
-    executionRef: `sha256:${'0'.repeat(64)}`,
+    finalEvidence: {
+      ledger: openFinalEvidenceLedger({ path: join(outDir, 'final-evidence.jsonl') }),
+      requestId: 'evolve',
+      evaluatorDigest: executionRef,
+    },
+    executionRef,
     worker,
     author: {
       profile: { ...profile, name: 'strategy-author' },
@@ -359,7 +370,7 @@ async function evolve(module: string) {
     },
     maxExpansions: 1,
     allocation: uniform(),
-    outDir: await moduleDir(),
+    outDir,
     modelPreflight: false,
   })
 }
