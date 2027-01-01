@@ -808,6 +808,49 @@ describe.skipIf(!bridgeEntry)(
       }
     }, 240_000)
 
+    // A session that stays open holds one of the Bridge's four places until it is closed.
+    it('gives every agent in turn a place, after one that failed and one that was cancelled', async () => {
+      const fixture = await paired('ordinary')
+      try {
+        const backend = {
+          backend: 'provider' as const,
+          provider: createCliBridgeProvider({
+            baseUrl: fixture.backend.bridgeUrl,
+            bearerToken: fixture.backend.bridgeBearer,
+            defaultModel: 'claude-code/anthropic/protocol-fixture-model',
+            closeNativeSessionsOnDestroy: true,
+          }),
+          outputFormat: 'json' as const,
+          defaults: { workspace: { cwd: { base: 'host' as const, path: fixture.directory } } },
+        }
+        const answered = { kind: 'ordinary', result: '{"delivered":true}' }
+        const turns = [answered, { kind: 'model' }, { kind: 'abort' }, answered, answered, answered]
+        const endings: string[] = []
+        for (const [index, turn] of turns.entries()) {
+          await writeFile(join(fixture.directory, 'native-case.json'), JSON.stringify(turn))
+          await rm(join(fixture.directory, 'native.pid'), { force: true })
+          const abort = new AbortController()
+          const runId = `place-${index}`
+          const running = runGraph(graph, {
+            backend,
+            runId,
+            runDir: join(fixture.directory, runId),
+            signal: abort.signal,
+            perWorker: { maxIterations: 1, maxTokens: 1000 },
+            driverRetry: { enabled: false },
+          })
+          // Every agent starts its process, so none of them only waited for a place.
+          const pid = await waitForPid(fixture.directory)
+          if (turn.kind === 'abort') abort.abort(new Error('integration caller cancellation'))
+          endings.push((await running).result.kind)
+          expect(() => process.kill(pid, 0), `the process of turn ${index} is gone`).toThrow()
+        }
+        expect(endings).toEqual(['winner', 'no-winner', 'no-winner', 'winner', 'winner', 'winner'])
+      } finally {
+        await fixture.close()
+      }
+    }, 180_000)
+
     it('does not promote a worker-authored failure field into Runtime authority', async () => {
       const fixture = await paired('success')
       try {
