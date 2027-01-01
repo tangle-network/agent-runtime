@@ -16,7 +16,7 @@ test('HTTP snapshots retain full recorded activity across every journal adapter 
   const recorded = join(__dirname, '..', 'fixtures', 'durable', 'supervised-nested-turns')
   const iso = (at: number) => new Date(at).toISOString()
   const progress = (at: number, kind = 'text_delta') =>
-    JSON.stringify({ at: iso(at), event: { kind, text: 'Recorded output €' } }) + '\n'
+    `${JSON.stringify({ at: iso(at), event: { kind, text: 'Recorded output €' } })}\n`
   const noise = Array.from({ length: 12 }, () => progress(9_000_000, 'heartbeat')).join('')
   const history = [0, 0, 100, 1100].map((at) => progress(at)).join('') + noise
   await mkdir(assets)
@@ -39,7 +39,7 @@ test('HTTP snapshots retain full recorded activity across every journal adapter 
   )
   await writeFile(
     join(legacy, 'spawn-journal.jsonl'),
-    [
+    `${[
       { kind: 'spawned', id: 'worker', label: 'worker', at: iso(0) },
       {
         kind: 'settled',
@@ -65,7 +65,7 @@ test('HTTP snapshots retain full recorded activity across every journal adapter 
       },
     ]
       .map((row) => JSON.stringify(row))
-      .join('\n') + '\n',
+      .join('\n')}\n`,
   )
   const files: string[] = [join(legacy, 'workers', 'worker.ndjson')]
   await writeFile(files[0]!, history)
@@ -85,10 +85,10 @@ test('HTTP snapshots retain full recorded activity across every journal adapter 
   )
   const nativeFile = join(native, 'agent-one.jsonl')
   const nativeRow = (at: number) =>
-    JSON.stringify({
+    `${JSON.stringify({
       timestamp: iso(at),
       message: { role: 'assistant', content: 'Native output €' },
-    }) + '\n'
+    })}\n`
   await writeFile(
     nativeFile,
     [0, 0, 100, 1100].map(nativeRow).join('') +
@@ -158,8 +158,8 @@ test('HTTP snapshots retain full recorded activity across every journal adapter 
     await settled(0, 0)
     expect(await readFile(files[1]!, 'utf8')).toBe(progress(0) + progress(0).trimEnd())
     // Completing the EOF row and then appending must not count that same event twice.
-    for (const file of files) await appendFile(file, '\n' + progress(100))
-    await appendFile(nativeFile, '\n' + nativeRow(100))
+    for (const file of files) await appendFile(file, `\n${progress(100)}`)
+    await appendFile(nativeFile, `\n${nativeRow(100)}`)
     await settled(100, 50)
   } finally {
     await web.close()

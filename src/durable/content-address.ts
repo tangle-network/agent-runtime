@@ -94,7 +94,7 @@ function* canonicalChunks(
       const fields = Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       for (const [key, child] of fields) {
         if (child === undefined) continue
-        text += separator + quoteKey(key) + ':'
+        text += `${separator + quoteKey(key)}:`
         if (child !== null && typeof child === 'object') yield* container(child)
         else yield* leaf(child)
         separator = ','

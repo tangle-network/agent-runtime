@@ -233,7 +233,8 @@ function wrapCompletionGate<Out>(
     start: () => ReturnType<Executor<Out>['execute']>,
     signal: AbortSignal,
   ): ReturnType<Executor<Out>['execute']> => {
-    const attempt = (processing.current = new ResultProcessing(inner, signal))
+    processing.current = new ResultProcessing(inner, signal)
+    const attempt = processing.current
     gated = undefined
     const r = start()
     if (isAsyncIterable<UsageEvent>(r)) {
@@ -350,7 +351,8 @@ export function mapExecutorResult<In, Out>(
     task: unknown,
     signal: AbortSignal,
   ): ReturnType<Executor<Out>['execute']> => {
-    const attempt = (current = new ResultProcessing(inner, signal))
+    current = new ResultProcessing(inner, signal)
+    const attempt = current
     mapped = undefined
     const execution = start()
     if (isAsyncIterable<UsageEvent>(execution)) {

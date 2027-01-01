@@ -207,7 +207,7 @@ it('loads one canonical file, persists its data check, and runs and resumes real
     expect(loaded.graph.entry?.[0]?.task).toEqual({
       message: 'accepted',
       input: { count: 3 },
-      event: '${trigger.event}',
+      event: `\${trigger.event}`,
     })
     const json = parse(await readFile(fixture, 'utf8')) as Record<string, unknown>
     json.on = [{ schedule: { cron: '*/15 * * * *' } }]
@@ -340,8 +340,8 @@ it('loads one canonical file, persists its data check, and runs and resumes real
     expect(
       (await readFile(join(directory, 'stages.jsonl'), 'utf8')).trim().split('\n'),
     ).toHaveLength(2)
-    const literalMessage = 'different ${HOME} ${trigger.other}'
-    const literalEvent = 'opened ${HOME} ${trigger.other}'
+    const literalMessage = `different \${HOME} \${trigger.other}`
+    const literalEvent = `opened \${HOME} \${trigger.other}`
     const rejected = await loadGraphFile(fixture, {
       params: { ...params, message: literalMessage },
     })
@@ -631,9 +631,9 @@ it('reopens a gracefully cancelled durable graph and retries only its interrupte
 it('persists authored trigger provenance while keeping inserted parameter and trigger values literal', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'graph-binding-provenance-'))
   const fixture = fileURLToPath(new URL('./fixtures/canonical.graph.yaml', import.meta.url))
-  const message = 'show ${HOME} and ${trigger.other}'
-  const input = { literal: '${trigger.other}', nested: ['${HOME}'] }
-  const event = { literal: '${HOME}', nested: '${trigger.other}' }
+  const message = `show \${HOME} and \${trigger.other}`
+  const input = { literal: `\${trigger.other}`, nested: [`\${HOME}`] }
+  const event = { literal: `\${HOME}`, nested: `\${trigger.other}` }
   try {
     const loaded = await loadGraphFile(fixture, { params: { message, input } })
     expect(loaded.graph.triggerBindings).toHaveLength(1)
@@ -670,11 +670,11 @@ it('persists authored trigger provenance while keeping inserted parameter and tr
     const mixedFile = join(directory, 'mixed.json')
     const mixed = parse(await readFile(fixture, 'utf8')) as Record<string, unknown>
     ;(mixed.entry as Array<{ task: Record<string, unknown> }>)[0]!.task.mixed =
-      '${params.message} / ${trigger.event}'
+      `\${params.message} / \${trigger.event}`
     await writeFile(mixedFile, JSON.stringify(mixed))
     const mixedLoaded = await loadGraphFile(mixedFile, { params: { message, input } })
     expect(
-      graphFromStored(mixedLoaded.graph, { trigger: { event: '${trigger.other}' } }).entry?.[0]
+      graphFromStored(mixedLoaded.graph, { trigger: { event: `\${trigger.other}` } }).entry?.[0]
         ?.task,
     ).toMatchObject({ mixed: `${message} / \${trigger.other}` })
 
@@ -689,7 +689,7 @@ it('persists authored trigger provenance while keeping inserted parameter and tr
         ...node,
         profile: { ...node.profile, prompt: { systemPrompt: 'legacy' } },
       })),
-      entry: [{ node: 'build', task: { event: '${trigger.event}' } }],
+      entry: [{ node: 'build', task: { event: `\${trigger.event}` } }],
       deliverable: { checkRef: 'route', when: { node: 'review', pointer: '/ok', equals: true } },
     }
     const legacyGraph = graphFromStored(legacy, { trigger: { event } })
@@ -769,7 +769,7 @@ it('judges a check that names a maps join by its settled output', async () => {
         graph: 'maps-join-check',
         describe: 'Map items, join them, review the join.',
         nodes: nodes.map((id) => ({ id, profile })),
-        entry: [{ node: 'source', task: { event: '${trigger.event}' } }],
+        entry: [{ node: 'source', task: { event: `\${trigger.event}` } }],
         edges: [
           {
             kind: 'maps',
@@ -1013,7 +1013,7 @@ it('stores an authored root policy and continues a real driver process after its
     )
     const templated = await load({
       ...definition,
-      continuation: { ...policy, profile: { ...policy.profile, opening: '${trigger.reason}' } },
+      continuation: { ...policy, profile: { ...policy.profile, opening: `\${trigger.reason}` } },
     })
     expect(templated.graph.triggerBindings).toEqual(
       expect.arrayContaining([
@@ -1025,9 +1025,9 @@ it('stores an authored root policy and continues a real driver process after its
     const triggerStored = await loadGraph(triggerRegistry, templated.graph.digest)
     if (!triggerStored) throw new Error('triggered root policy was not persisted')
     const hydrated = graphFromStored(validateStoredGraph(triggerStored), {
-      trigger: { reason: 'Literal ${trigger.other}', other: 'must not be substituted' },
+      trigger: { reason: `Literal \${trigger.other}`, other: 'must not be substituted' },
     })
-    expect(hydrated.continuation?.profile.opening).toBe('Literal ${trigger.other}')
+    expect(hydrated.continuation?.profile.opening).toBe(`Literal \${trigger.other}`)
     expect(hydrated.triggerBindings).toEqual([])
     expect(() => graphFromStored(triggerStored)).toThrow('missing trigger.reason')
     expect(() => graphFromStored(triggerStored, { trigger: { reason: 42 } })).toThrow()

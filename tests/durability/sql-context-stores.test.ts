@@ -146,7 +146,7 @@ describe('SQL context store invariants', () => {
           },
         })
         const writing = producer.context.blobs.put(ref, supplied)
-        fields.__proto__.nested.push(2)
+        Object.getOwnPropertyDescriptor(fields, '__proto__')?.value.nested.push(2)
         events.length = 0
         await writing
         expect(reads).toBe(1)
@@ -160,7 +160,7 @@ describe('SQL context store invariants', () => {
         const first = (await cut.blobs.get(ref)) as typeof value
         expect(Object.hasOwn(first.events[0]!.fields, '__proto__')).toBe(true)
         expect(Object.getPrototypeOf(first.events[0]!.fields)).toBe(Object.prototype)
-        first.events[0]!.fields.__proto__.nested.pop()
+        Object.getOwnPropertyDescriptor(first.events[0]!.fields, '__proto__')?.value.nested.pop()
         const second = await cut.blobs.get(ref)
         expect(JSON.stringify({ kind: 'blobs', ref, value: second })).toBe(payload)
       } finally {

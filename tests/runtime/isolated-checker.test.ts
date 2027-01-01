@@ -110,7 +110,7 @@ describe('isolated checker digest-image environment', () => {
         command: [
           '/bin/sh',
           '-c',
-          'printf "PATH=%s\\nPYTHON_VERSION=%s\\ncommand_v_python3=%s\\n" "$PATH" "${PYTHON_VERSION:-unset}" "$(command -v python3 2>/dev/null || echo missing)"',
+          `printf "PATH=%s\\nPYTHON_VERSION=%s\\ncommand_v_python3=%s\\n" "$PATH" "\${PYTHON_VERSION:-unset}" "$(command -v python3 2>/dev/null || echo missing)"`,
         ],
         box: {
           client: {

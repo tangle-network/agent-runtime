@@ -381,8 +381,8 @@ export function terminal(run: NativeRun, scenario: Scenario) {
 }
 
 export function nativeEventFile(executionId: string): string {
-  return 'native-' + sha256Bytes(executionId) + '.sse'
+  return `native-${sha256Bytes(executionId)}.sse`
 }
 export function encodeFrame(frame: { type: string; data: object }, id: number): string {
-  return 'id: ' + id + '\nevent: ' + frame.type + '\ndata: ' + JSON.stringify(frame.data) + '\n\n'
+  return `id: ${id}\nevent: ${frame.type}\ndata: ${JSON.stringify(frame.data)}\n\n`
 }

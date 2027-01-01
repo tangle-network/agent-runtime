@@ -61,7 +61,9 @@ it('narrows portable account needs to the host grant and refuses capability esca
   }
 })
 
-function source(needs = [['${trigger.provider}', '${params.provider}'], ['${params.provider}']]) {
+function source(
+  needs = [[`\${trigger.provider}`, `\${params.provider}`], [`\${params.provider}`]],
+) {
   return JSON.stringify({
     params: { provider: { type: 'string', default: 'fast' } },
     nodes: ['one', 'two'].map((id, index) => ({
@@ -380,7 +382,7 @@ it('resolves a repeated need once and collapses only exact duplicate connection 
   }
   try {
     const loaded = await loadGraphFile(file, {
-      source: source([['${params.provider}', '${params.provider}', 'slow'], ['fast']]),
+      source: source([[`\${params.provider}`, `\${params.provider}`, 'slow'], ['fast']]),
       params: { provider: 'fast' },
       resolveNeed,
     })

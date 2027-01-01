@@ -29,7 +29,7 @@ function startTestServer(): Promise<{
         res.writeHead(Number(query.get('status') ?? 308), { location }).end()
         return
       }
-      if (!req.url || !req.url.startsWith('/mcp')) {
+      if (!req.url?.startsWith('/mcp')) {
         res.writeHead(404, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ error: 'not found' }))
         return

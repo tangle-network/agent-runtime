@@ -813,7 +813,7 @@ it('inlines a named graph where a call vertex names it, and refuses what a file 
   const copies = {
     ...source,
     params: { copies: { type: 'number', default: 2 } },
-    nodes: [{ id: 'draft', profile, replicas: '${params.copies}' }, ...source.nodes.slice(1)],
+    nodes: [{ id: 'draft', profile, replicas: `\${params.copies}` }, ...source.nodes.slice(1)],
   }
   expect((await load(copies)).graph.nodes.slice(0, 2).map((node) => node.id)).toEqual([
     'draft-1',

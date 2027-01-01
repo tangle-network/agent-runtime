@@ -725,7 +725,7 @@ function validateRouteDraw(
   ) {
     refuse(
       'needs draw.seed as an integer from 0 to 4294967295, or in a stored graph a whole ' +
-        '${trigger.<name>} slot that graphFromStored binds per run',
+        `\${trigger.<name>} slot that graphFromStored binds per run`,
     )
   }
   if (routeTargets(edge.to).length === 0) {
