@@ -255,7 +255,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   if (args.resumeFrom?.recoveries?.length) {
     recoveryStarters.set(scope, () => recoverRetainedChildren(args, children, spawn, cursor.next))
   }
-  bindChildTeardown(scope, args, children, now)
+  bindChildTeardown(scope, args, children, now, finishedWorkers.takenBack)
   registerScopeRetainedOwner(scope as Scope<unknown>, {
     ...(args.hooks ? { hooks: args.hooks } : {}),
     ...(args.retainedResume ? { retainedResume: args.retainedResume } : {}),

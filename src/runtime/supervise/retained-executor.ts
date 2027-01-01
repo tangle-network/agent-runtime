@@ -720,6 +720,9 @@ export interface RetainedChildRecovery {
 export interface FinishedWorker extends Pick<RetainedChildRecovery, 'spawned' | 'admissions'> {
   readonly outRef: string
   readonly environment: { readonly provider: string; readonly environmentId: string }
+  /** The recovered worker that is to go on in this environment. One that ends before it entered it
+   *  leaves it to this worker. */
+  readonly after?: NodeId
   /** Whether a transcript was saved too. A worker records it right after its result, or why it
    *  could not read one: then the release, which reads it once more, saves what it finds. */
   readonly transcribed: () => Promise<boolean>
