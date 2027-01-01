@@ -47,6 +47,9 @@ const BILL = {
   usage: { ...USAGE, cost: 0.01 },
 } satisfies AgentEnvironmentEvent
 
+/** Without it Runtime has to count on frames that it did not see, so no cost is known. */
+const END = { id: 'end', type: 'done', data: {} } satisfies AgentEnvironmentEvent
+
 const TOOL_CALL = {
   type: 'message.part.updated',
   data: {
@@ -87,6 +90,8 @@ async function service() {
     beforeGet: (_id: string): unknown => undefined,
     /** What happens before the provider takes a turn of the worker of this name. */
     beforeTurn: (_name: string): unknown => undefined,
+    /** What happens while the worker of this name is at work in a turn that the provider took. */
+    beforeAnswer: (_name: string): unknown => undefined,
     /** The model that the operator chose for the next turn, in the session of the last one. */
     chosen: undefined as string | undefined,
     /** What happens before the provider says which model was chosen. */
@@ -182,21 +187,27 @@ async function service() {
     session: (...args: Parameters<NonNullable<AgentEnvironment['session']>>) => {
       const session = environment.session!(...args)
       const noMoney = refused.has(args[1]?.controlRef?.executionId ?? '')
+      const name = names.get(environment.id)!
       return {
         ...session,
         ...(seen.chosen && modelChange(seen.chosen)),
         // Only a turn that ran has a bill. A refused one reports no usage at all, and its model
         // says nothing unless calls before the refused one were paid.
         async *events(...options: Parameters<typeof session.events>) {
+          await seen.beforeAnswer(name)
           for await (const event of session.events(...options))
             if (!noMoney || event.type === 'status') yield event
           if (!noMoney) yield BILL
           else if (seen.worksFirst) yield TOOL_CALL
+          yield END
         },
-        result: async () => ({
-          ...(await session.result()),
-          ...(noMoney ? { success: false, error: NO_MONEY } : { usage: USAGE }),
-        }),
+        result: async () => {
+          await seen.beforeAnswer(name)
+          return {
+            ...(await session.result()),
+            ...(noMoney ? { success: false, error: NO_MONEY } : { usage: USAGE }),
+          }
+        },
       }
     },
     destroy: async () => {
@@ -454,17 +465,22 @@ it('ends after an hour where its computer cannot sleep, and deletes it', async (
     free = resolve
   })
   seen.money = (name) => name === 'other'
+  let atWork = false
+  seen.beforeAnswer = (name) => {
+    if (name !== 'other') return undefined
+    atWork = true
+    return freed
+  }
   seen.beforeTurn = (name) => {
-    if (name === 'other') return freed
-    seen.now += HOUR / 3
-    return undefined
+    if (name === 'poor') seen.now += HOUR / 3
   }
   let reason = ''
   let left: string[] = []
   await run(async (scope) => {
     // While this one is at work, its money can still come back, so the refusals alone end nothing.
     scope.spawn(worker('other'), 'task', { budget })
-    await until(() => seen.turns.length === 1)
+    // Until the provider took its turn it still waits for a machine, and holds no money.
+    await until(() => atWork)
     scope.spawn(worker('poor'), 'task', { budget })
     const settled = await scope.next()
     if (settled?.kind === 'down') reason = settled.reason

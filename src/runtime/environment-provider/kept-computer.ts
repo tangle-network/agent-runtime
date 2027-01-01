@@ -224,13 +224,15 @@ export class KeptComputer {
   }
 }
 
-/** The computer of the environment that this executor's worker runs in now. One whose machine was
- *  lost goes on in another environment. */
+/** The computer of the environment that this executor's worker runs in now, when it can sleep. One
+ *  whose machine was lost goes on in another environment. */
 export function computerOf(
   { state, provider, retention }: ProviderExecutorScope,
   environment: AgentEnvironment | undefined,
 ): KeptComputer | undefined {
-  if (state.kept === undefined || state.kept.at.environmentId !== environment?.id) {
+  // A restart knows a computer by its name only, so it can hold one here that cannot sleep.
+  if (sleepingPair(environment) === undefined) state.kept = undefined
+  else if (state.kept?.at.environmentId !== environment?.id) {
     const { moneyWait, priorSession } = retention ?? {}
     const files = priorSession?.environmentId === environment?.id ? moneyWait?.files : undefined
     state.kept = KeptComputer.of(provider.name, environment, files)

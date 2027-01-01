@@ -533,12 +533,13 @@ it.each<{
     turns: ['Write it.', 'Shorten it.', 'Shorten it.'],
     first: 'wake writer',
   },
-  // It got more budget in the computer where it had ended over its first one.
+  // It got more budget in the computer where it had ended over its first one. That one never slept,
+  // so nobody starts it, and nobody stops it under the turn.
   {
     left: 'more-budget',
     state: ['writer running'],
     turns: ['Write it.', BUDGET_CONTINUATION_TASK, BUDGET_CONTINUATION_TASK],
-    first: 'wake writer',
+    first: 'destroy writer',
   },
   // The later worker ended with neither a start nor a delete, so nobody else deletes the computer.
   { left: 'stuck', state: ['writer asleep'], turns: ['Write it.'], named: true },
