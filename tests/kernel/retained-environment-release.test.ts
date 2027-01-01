@@ -89,6 +89,8 @@ import { forbiddenCheckpointForks } from '../helpers/checkpoint-capture'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { testAgentProfile } from './test-agent-profile'
 
+const HOUR = 3_600_000
+
 /**
  * The durable test provider, with the one seam a retained failure needs: the provider admits and
  * dispatches the execution durably, then the result read is lost — the shape of every child in
@@ -1755,10 +1757,10 @@ describe('retained environments at root settlement', () => {
     })
   })
   it.each([
-    { recovery: 'funded', maxTokens: 100 },
-    { recovery: 'waiting for budget', maxTokens: 20 },
-  ])("releases a cancelled manager's machines after a restart, $recovery", async (budget) => {
-    const queued = budget.recovery !== 'funded'
+    { recovery: 'in time' },
+    { recovery: 'past its deadline' },
+  ])("releases a cancelled manager's machines after a restart, $recovery", async ({ recovery }) => {
+    const late = recovery !== 'in time'
     const fleet = retainedProvider(directory)
     const context = createInMemoryRunContext({ withDriver: true })
     // The first process loses the connection to both managers. The second one takes them back, and
@@ -1782,7 +1784,6 @@ describe('retained environments at root settlement', () => {
           async act(_task, scope) {
             if (name === 'holder') {
               if (start < 3) throw new RetainedExecutionPendingError(new Error('connection lost'))
-              // It holds the budget that the cancelled manager waits for.
               await holderMayEnd.opened
               return 'held'
             }
@@ -1813,7 +1814,7 @@ describe('retained environments at root settlement', () => {
     const options = {
       ...context,
       runId: 'root',
-      budget: { maxIterations: 20, maxTokens: budget.maxTokens },
+      budget: { maxIterations: 20, maxTokens: 100 },
       rootIdentity: {
         profileDigest: canonicalCandidateDigest({ name: 'root' }),
         taskDigest: canonicalCandidateDigest('task'),
@@ -1837,7 +1838,11 @@ describe('retained environments at root settlement', () => {
           for (const name of ['holder', 'cancelled']) {
             const spawned = scope.spawn(manager(name), 'manage', {
               key: name,
-              budget: { maxIterations: 4, maxTokens: 12 },
+              budget: {
+                maxIterations: 4,
+                maxTokens: 12,
+                ...(name === 'cancelled' && { deadlineMs: HOUR }),
+              },
             })
             if (!spawned.ok) throw new Error(spawned.reason)
             ends.push(await scope.next())
@@ -1872,7 +1877,6 @@ describe('retained environments at root settlement', () => {
     const [machine] = fleet.environments()
 
     start = 3
-    const earlier = ((await context.journal.loadTree('root')) ?? []).length
     let ended: () => ReturnType<typeof cancelOutcome> = () => undefined
     const result = await createSupervisor<unknown, unknown>().run(
       {
@@ -1886,20 +1890,19 @@ describe('retained environments at root settlement', () => {
         },
       },
       'task',
-      { ...options, resume: true, recoverExecutor, retainedAtSettlement: 'release' },
+      {
+        ...options,
+        resume: true,
+        recoverExecutor,
+        retainedAtSettlement: 'release',
+        ...(late && { now: () => Date.now() + 2 * HOUR }),
+      },
     )
     expect(result.kind, JSON.stringify(result)).toBe('winner')
     const events = (await context.journal.loadTree('root')) ?? []
-    const waited = events
-      .slice(earlier)
-      .some(
-        (event) =>
-          event.id === 'root:s1' && event.kind === 'admission-queued' && event.gate === 'budget',
-      )
     // A manager that never took its workers back knows of no machine. That is no release: the
     // operator's receipt must stay open, and the machine must be named for whoever removes it.
     expect({
-      waited,
       ended: ended(),
       record: terminalRecords(events, 'root:s1').map((event) =>
         'retainedExecution' in event ? event.retainedExecution : undefined,
@@ -1911,11 +1914,10 @@ describe('retained environments at root settlement', () => {
         kept,
       })),
     }).toEqual({
-      waited: queued,
-      ended: queued ? 'stopping' : 'cancelled',
-      record: [queued ? 'release-unconfirmed' : 'released'],
-      machines: queued ? [machine] : [],
-      unconfirmed: queued
+      ended: late ? 'stopping' : 'cancelled',
+      record: [late ? 'release-unconfirmed' : 'released'],
+      machines: late ? [machine] : [],
+      unconfirmed: late
         ? [
             {
               id: 'root:s1',
@@ -1927,14 +1929,14 @@ describe('retained environments at root settlement', () => {
         : undefined,
     })
     // An outer manager reads this text: without it, a machine kept as evidence counts as clean.
-    if (queued) expect(result.teardownUnconfirmed?.[0]?.detail).toContain('may still be running')
+    if (late) expect(result.teardownUnconfirmed?.[0]?.detail).toContain('may still be running')
   })
 
   it('tells a worker that waits why the place of a manager that never took its workers back is kept', async () => {
     const fleet = retainedProvider(directory)
     const context = createInMemoryRunContext({ withDriver: true })
     // The second process takes both managers back, and an operator cancels one there. The third one
-    // ends before that manager gets the budget to take its machine back.
+    // comes after that manager's deadline, so it ends before it takes its machine back.
     let start = 1
     let takenBack!: () => void
     const recovered = new Promise<void>((resolve) => {
@@ -1952,7 +1954,6 @@ describe('retained environments at root settlement', () => {
           async act(task, scope) {
             if (name === 'holder') {
               if (start < 3) throw new RetainedExecutionPendingError(new Error('connection lost'))
-              // It holds the budget that the cancelled manager waits for.
               await holderMayEnd
               return 'held'
             }
@@ -1983,7 +1984,7 @@ describe('retained environments at root settlement', () => {
     const options = {
       ...context,
       runId: 'root',
-      budget: { maxIterations: 20, maxTokens: 20 },
+      budget: { maxIterations: 20, maxTokens: 100 },
       rootIdentity: {
         profileDigest: canonicalCandidateDigest({ name: 'root' }),
         taskDigest: canonicalCandidateDigest('task'),
@@ -2007,7 +2008,11 @@ describe('retained environments at root settlement', () => {
           for (const name of ['holder', 'cancelled']) {
             const spawned = scope.spawn(manager(name), 'manage', {
               key: name,
-              budget: { maxIterations: 4, maxTokens: 12 },
+              budget: {
+                maxIterations: 4,
+                maxTokens: 12,
+                ...(name === 'cancelled' && { deadlineMs: HOUR }),
+              },
             })
             if (!spawned.ok) throw new Error(spawned.reason)
             ends.push(await scope.next())
@@ -2061,6 +2066,7 @@ describe('retained environments at root settlement', () => {
         recoverExecutor,
         retainedAtSettlement: 'release',
         environmentPlaces: 1,
+        now: () => Date.now() + 2 * HOUR,
         // Asking again until the tries are spent takes over a minute.
         signal: AbortSignal.timeout(15_000),
       },

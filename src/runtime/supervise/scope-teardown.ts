@@ -129,14 +129,16 @@ export function bindChildTeardown<Out>(
   args: ScopeArgs,
   children: Map<NodeId, LiveChild>,
   now: () => number,
+  /** Runs once this sweep closed its workers' slots. */
+  closed: () => Promise<void>,
 ): void {
-  // Pending owned managers still need their own release even after descendants confirmed.
+  // A pending child still needs its release once its teardown confirmed: a manager after its
+  // descendants, and a worker that held nothing, whose slot only the release closes.
   const retainedHeld = (): LiveChild[] =>
     [...children.values()].filter(
       (child) =>
         isTerminalNodeStatus(child.status) &&
-        (!child.cleanupConfirmed ||
-          (child.recoveryPending === true && child.ownedTreeRoot !== undefined)) &&
+        (!child.cleanupConfirmed || child.recoveryPending === true) &&
         child.retainedExecution !== 'released' &&
         (child.recoveryPending === true || child.ownedTreeRoot !== undefined) &&
         child.teardownPermanent !== true &&
@@ -311,6 +313,7 @@ export function bindChildTeardown<Out>(
       // The durable floor retains the original settlement and cursor seq for crash healing.
       if (child.cleanupConfirmed) await closeRetainedSlot(child, 'released', prior)
     }
+    await closed()
   }
   // One writer for the record that closes a retained child's slot, in either state, so the
   // released record and the unconfirmed one can never disagree on a field.

@@ -9,7 +9,6 @@ import { environmentGone, environmentMissing } from '../retained-interactive-lif
 import { awaitAbortable } from '../retained-run-binding'
 import { releaseTarget } from '../retained-run-start'
 import type { TeardownAnswer } from '../supervise/deadline'
-import { environmentPlaceOf } from '../supervise/environment-places'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import type { EnvironmentTeardownReceipt } from '../supervise/types'
 import type { ProviderExecutorScope } from './provider-executor-state'
@@ -30,6 +29,14 @@ export function admittedEnvironmentId(
   }
   return retention?.moneyWait?.keptEnvironment?.environmentId
 }
+
+/** After a restart only the journal names the environment a worker was to go on in. One that ended
+ *  before it entered it leaves it to the worker before, whose saved work decides about it
+ *  (`createFinishedWorkerRelease`). */
+const leavesItToTheOneBefore = ({ retention }: ProviderExecutorScope): boolean =>
+  retention?.continued !== undefined &&
+  retention.continued.environment === undefined &&
+  !retention.admissions.some(({ phase }) => phase === 'environment')
 
 const destroyFailed = (scope: ProviderExecutorScope, error: unknown): string =>
   `providerAsExecutor(${scope.provider.name}): environment.destroy() failed — ${error instanceof Error ? error.message : String(error)}`
@@ -80,26 +87,7 @@ async function attemptDestroy(
       detail: "kept with its files for the run's owner",
       permanent: true,
     }
-  if (
-    !state.destroyed &&
-    !state.environment &&
-    scope.retention?.continued &&
-    state.kept &&
-    environmentPlaceOf(scope.ctx)?.handBack === undefined
-  ) {
-    // It ended before it reached the environment it was to go on in. A run that bounds its
-    // environments hands that one back to the worker before, whose workspace receipt decides.
-    const { environmentId } = state.kept.at
-    try {
-      const options = cleanupSignal && { signal: cleanupSignal }
-      const found = Promise.resolve(provider.get?.(environmentId, options))
-      const environment = await awaitAbortable(found, cleanupSignal)
-      if (environment === undefined) throw new Error(`it cannot look up ${environmentId}`)
-      state.environment = environment ?? undefined
-    } catch (error) {
-      return { destroyed: false, detail: destroyFailed(scope, error) }
-    }
-  }
+  if (leavesItToTheOneBefore(scope)) return { destroyed: true }
   const target = state.environment
   if (target === undefined) return { destroyed: true }
   await state.fileOutput?.settled()
@@ -163,6 +151,7 @@ export async function releaseRetainedExecution(
 ): Promise<ReadonlyArray<EnvironmentTeardownReceipt>> {
   const { state, provider, retention } = scope
   scope.controller.abort()
+  if (leavesItToTheOneBefore(scope)) return []
   // `teardown` keeps a pending retained execution alive so a resumed process can reconcile the
   // paid work inside it. The supervisor calls this once no process will: the root has settled.
   if (!state.pending && !state.transcriptPreservationRequired && !state.transcriptPersistenceFailed)

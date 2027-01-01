@@ -23,6 +23,7 @@ import {
   createBudgetPool,
 } from './budget'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
+import { tookEnvironment } from './finished-worker-release'
 import { holdsHarnessTranscript } from './harness-transcript-evidence'
 import { notJudgedBeforeSettlement } from './judgement'
 import { afterRebuild, COMPUTER_STARTED, LEAF_CONTINUATION_TASK } from './leaf-continuation'
@@ -480,23 +481,14 @@ async function finishedWorker(
       event.continues.environmentId === environment?.environmentId,
   )
   const later = next === undefined ? [] : events.filter((event) => event.id === next.id)
-  // A later worker that ended before the environment was its own leaves it to this one, unless it
-  // left the files to the run's owner.
-  const continued =
-    next !== undefined &&
-    (!terminal.has(next.id) ||
-      later.some(
-        (event) =>
-          (event.kind === 'execution-admitted' && event.admission.phase === 'environment') ||
-          (event.kind === 'paused' && event.keptEnvironment?.state === 'left'),
-      ))
-  const gone = [...current, ...later].some(
-    (event) =>
-      event.kind === 'teardown-confirmed' ||
-      (event.kind === 'environment-teardown' &&
+  const gone =
+    current.some((event) => event.kind === 'teardown-confirmed') ||
+    [...current, ...later].some(
+      (event) =>
+        event.kind === 'environment-teardown' &&
         event.destroyed &&
-        event.environmentId === environment?.environmentId),
-  )
+        event.environmentId === environment?.environmentId,
+    )
   const paused = current.flatMap((event) => (event.kind === 'paused' ? [event] : [])).at(-1)
   // One that waited for money and then finished has its result after that wait.
   const waits =
@@ -518,7 +510,7 @@ async function finishedWorker(
     node.ownedTreeRoot !== undefined ||
     environment === undefined ||
     gone ||
-    continued ||
+    later.some(tookEnvironment) ||
     kept ||
     waits ||
     paused?.keptEnvironment?.state === 'left'
@@ -532,6 +524,8 @@ async function finishedWorker(
     admissions,
     outRef: recorded.outRef,
     environment: { provider, environmentId },
+    // Until the later worker ends, the environment is there for it.
+    ...(next === undefined || terminal.has(next.id) ? {} : { after: next.id }),
     transcribed: () => holdsHarnessTranscript(current.slice(current.indexOf(recorded)), blobs),
     prepare: async () => {
       const tasks = events.flatMap((event) =>
