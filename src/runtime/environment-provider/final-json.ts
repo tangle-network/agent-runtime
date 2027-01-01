@@ -12,8 +12,9 @@
  *    so a `{}` in that prose is refused too; code fenced in another language is not JSON unless its
  *    body is an object or a list of them. Nothing may follow a list or scalar, because prose holds
  *    those too (`[1]` is also a citation). A cut-off last fence never falls back to an earlier one.
- * 4. With no ```json fence, a line-start object that ends the message, unless it is a member of a
- *    list or of another object that was cut off.
+ * 4. With no ```json fence, a line-start object that ends the message, unless it stands in a list or in
+ *    another object that was cut off. A bracket that text other than JSON follows is prose, unless the
+ *    message breaks off right where a value is due.
  *
  * cli-bridge `src/runs/final-json.ts` holds the same function for the runs it settles itself.
  * `pnpm run verify:runtime-bridge` settles one set of messages through both and fails if they differ.
@@ -43,34 +44,54 @@ export function finalJson(message: string): unknown {
       throw new SyntaxError('JSON may follow the last json fence')
     return value
   }
-  const start = text.endsWith('}') ? lastObjectStart(text) : 0
-  if (start > 0 && text[start - 1] === '\n') {
-    const value = parseFinite(text.slice(start))
-    if (OPEN_LIST.test(text.slice(0, start).trimEnd()))
+  const last = text.endsWith('}') ? lastObject(text) : undefined
+  if (last && text[last.start - 1] === '\n') {
+    const value = parseFinite(text.slice(last.start))
+    const before = text.slice(0, last.start).trimEnd()
+    if (last.outer > last.prose || (last.outer >= 0 && OPEN_VALUE.test(before)))
       throw new SyntaxError('JSON is cut off before its end')
     return value
   }
   return parseFinite(text)
 }
 
-/**
- * Where the object closed by the last `}` starts, or 0. One pass pairs the braces, so a long list costs
- * no parse per line. A JSON string holds no raw newline, so a quote left open in prose ends with its line.
- */
-function lastObjectStart(text: string): number {
-  const open: number[] = []
-  let start: number | undefined
-  let quoted = false
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i]
-    if (char === '\n') quoted = false
-    else if (char === '"') quoted = !quoted
-    else if (quoted) i += char === '\\' && text[i + 1] !== '\n' ? 1 : 0
-    else if (char === '{') open.push(i)
-    else if (char === '}') start = open.pop()
-  }
-  return start ?? 0
+/** `outer` is the last bracket still open before the object, `prose` the last text there that is not
+ *  JSON; each is -1 when there is none. With only JSON after it, an open bracket was cut off. */
+interface OpenObject {
+  start: number
+  outer: number
+  prose: number
 }
+
+/** The object that the last `}` closes. One pass pairs the brackets, so a long list costs no parse
+ *  per line. */
+function lastObject(text: string): OpenObject | undefined {
+  const objects: OpenObject[] = []
+  const lists: number[] = []
+  let last: OpenObject | undefined
+  let prose = -1
+  for (const match of text.matchAll(JSON_TOKEN)) {
+    const token = match[0]
+    if (token === '{') {
+      const outer = Math.max(objects.at(-1)?.start ?? -1, lists.at(-1) ?? -1)
+      objects.push({ start: match.index, outer, prose })
+    } else if (token === '[') lists.push(match.index)
+    else if (token === '}') {
+      last = objects.pop()
+      // A list opened inside the object and never closed ends with it, and the same the other way.
+      while (last && (lists.at(-1) ?? -1) > last.start) lists.pop()
+    } else if (token === ']') {
+      const start = lists.pop()
+      while (start !== undefined && (objects.at(-1)?.start ?? -1) > start) objects.pop()
+    } else if (match[1] !== undefined) prose = match.index
+  }
+  return last
+}
+
+/** A string, a bracket, a literal or number, or (captured) text that is not JSON. White space, commas
+ *  and colons match nothing. A JSON string holds no raw newline, so an open quote ends with its line. */
+const JSON_TOKEN =
+  /"[^"\\\n]*(?:\\.[^"\\\n]*)*"?|[{}[\]]|(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![^\s,:{}[\]"])|([^\s,:{}[\]"]+)/g
 
 /** Where a JSON object starts, empty, complete or cut off, also when quoted with `>`. */
 const LATER_OBJECT = /\{[\s>]*(?:["}]|$)/
@@ -78,8 +99,8 @@ const LATER_OBJECT = /\{[\s>]*(?:["}]|$)/
  *  It opens a line, and its label holds no backtick: ```x``` inside a sentence opens nothing. */
 const OTHER_CODE =
   /\n[ \t>]*```(?!json)[^\s`][^\n`]*\n(?![\s>]*(?:\[[\s>]*)?\{[\s>]*["}])[\s\S]*?```/gi
-/** What stands before a member of a list or object whose end is missing. Prose that ends so is refused. */
-const OPEN_LIST = /(?:\[|[}\]"],|":)$/
+/** What stands before a value inside a bracket that is still open. */
+const OPEN_VALUE = /(?:[[,]|"\s*:)$/
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
