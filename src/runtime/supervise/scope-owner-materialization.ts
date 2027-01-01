@@ -147,10 +147,23 @@ export async function recordScopeOwnerMaterialization(
   )
 }
 
-/** Whether the seat chain chose where this node ran, which can be at another provider than the one
- *  it was started with. What changes without a new seat is still refused. */
-export const ranOnSeat = (owned: readonly SpawnEvent[]): boolean =>
-  owned.some((event) => event.kind === 'seat-segment')
+/** Whether a seat moved this node to `runtime`, another name than it was started with: a seat began
+ *  since its last known materialization, or that one already ran there. `before` is what this node's
+ *  journal held until then. A name that changes without a new seat is still refused. */
+export function movedBySeat(
+  before: readonly SpawnEvent[],
+  runtime: NodeSnapshot['runtime'],
+): boolean {
+  for (const event of [...before].reverse()) {
+    if (event.kind === 'seat-segment' && event.phase === 'started') return true
+    if (
+      (event.kind === 'materialized' || event.kind === 'seat-materialized') &&
+      event.receipt.status === 'known'
+    )
+      return event.receipt.runtime === runtime
+  }
+  return false
+}
 
 async function publishOwnerMaterialization(
   state: OwnerMaterializationState,
@@ -160,7 +173,7 @@ async function publishOwnerMaterialization(
 ): Promise<void> {
   if (
     runtime !== state.runtime &&
-    !ranOnSeat(await loadNodeEvents(state.journal, state.retainedRoot, state.nodeId))
+    !movedBySeat(await loadNodeEvents(state.journal, state.retainedRoot, state.nodeId), runtime)
   ) {
     await rejectOwnerMaterialization(state)
     throw new ValidationError(
@@ -499,7 +512,8 @@ export async function restoreScopeOwnerAcceptedExecution(scope: Scope<unknown>):
   if (
     receipt.status !== 'known' ||
     binding.status !== 'known' ||
-    (receipt.runtime !== state.runtime && !ranOnSeat(owned)) ||
+    (receipt.runtime !== state.runtime &&
+      !movedBySeat(owned.slice(0, owned.indexOf(receiptEvent)), receipt.runtime)) ||
     receipt.authoredProfileDigest !== state.authoredProfileDigest ||
     binding.materializationReceiptDigest !== canonicalCandidateDigest(receipt) ||
     ((state.receipt ?? state.prior) !== undefined &&

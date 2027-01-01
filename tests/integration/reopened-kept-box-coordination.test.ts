@@ -312,7 +312,7 @@ it('names a secret that was left until a later end of its manager deleted it', a
 function seatProvider(directory: string, name: string, workspaceCheckpoint: boolean) {
   const { secrets } = grantedSecrets()
   const base = durableRetainedProvider(join(directory, `${name}.json`), name)
-  const seat = { limited: false, deletes: true, turns: 0 }
+  const seat = { limited: false, deletes: true, turns: 0, onTurn: async () => {} }
   const limitedTurns = new Set<string | undefined>()
   const unused = async () => {
     throw new Error('not used')
@@ -341,6 +341,7 @@ function seatProvider(directory: string, name: string, workspaceCheckpoint: bool
     },
     dispatch: async (turn) => {
       seat.turns += 1
+      await seat.onTurn()
       if (seat.limited) limitedTurns.add(turn.executionId)
       return await environment.dispatch!(turn)
     },
@@ -440,11 +441,11 @@ it('takes back a secret it named as left at a provider that its manager then mov
       ...(operationId && { reopen: { operator: 'integration', reason: 'again', operationId } }),
     })
     expect(result.kind, JSON.stringify(result)).toBe('winner')
-    return result.secretsLeft
+    return result
   }
 
   first.seat.deletes = false
-  const left = await open()
+  const { secretsLeft: left } = await open()
   expect(left).toEqual([expect.objectContaining({ provider: 'first-provider' })])
   expect(await first.stored()).toEqual([left![0]!.name])
   expect(second.seat.turns).toBe(0)
@@ -452,10 +453,34 @@ it('takes back a secret it named as left at a provider that its manager then mov
   first.seat.deletes = true
   first.seat.limited = true
   const before = first.seat.turns
-  const named = await open('reopen-1')
+  // The manager that dies at the second provider leaves nothing at the first that no one knows of.
+  let storedAtMove: string[] | undefined
+  second.seat.onTurn = async () => {
+    storedAtMove ??= await first.stored()
+  }
+  const moved = await open('reopen-1')
+  expect(storedAtMove).toEqual([])
   expect(first.seat.turns).toBeGreaterThan(before)
   expect(second.seat.turns).toBeGreaterThan(0)
   expect(await first.stored()).toEqual([])
   expect(await second.stored()).toEqual([])
-  expect(named).toBeUndefined()
+  expect(moved.secretsLeft).toBeUndefined()
+  // The second provider cannot delete what the first one holds, so the result names it there.
+  expect(moved.teardownUnconfirmed).toContainEqual(
+    expect.objectContaining({
+      label: 'scope owner workspace checkpoint',
+      runtime: 'first-provider',
+    }),
+  )
+  const journal =
+    (await createFileRunContext(join(directory, 'run')).journal.loadTree(runId)) ?? []
+  const admitted = journal.flatMap((event) =>
+    event.kind === 'execution-admitted' && event.admission.phase === 'environment'
+      ? [`${event.admission.provider} ${event.admission.environmentId}`]
+      : [],
+  )
+  // No provider was asked about an environment of the other one.
+  for (const event of journal)
+    if (event.kind === 'environment-teardown')
+      expect(admitted).toContain(`${event.provider} ${event.environmentId}`)
 }, 120_000)

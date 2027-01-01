@@ -59,6 +59,7 @@ import {
   COORDINATION_TOKEN_ENV,
   coordinationRuntimeAttachment,
   coordinationSecretLost,
+  leaveOtherProviders,
   peerMailMcpAlias,
   peerMailRuntimeAttachment,
   storeCoordinationSecret,
@@ -422,6 +423,7 @@ async function providerAttemptFactory(
   }
   if ((await provider.capabilities()).create?.runtimeAttachments?.mcp !== true)
     throw new ValidationError('provider lacks create.runtimeAttachments.mcp')
+  await leaveOtherProviders(input.scope, input.state.coordinationSecrets, provider.name)
   const attachment = coordinationRuntimeAttachment(coordinationMcpUrl, credentialName)
   const coordinated: Extract<typeof backend, { backend: 'provider' }> = {
     ...backend,
