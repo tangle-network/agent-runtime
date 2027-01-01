@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { contentAddress } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
-import { LOCAL_HARNESSES, type LocalHarness } from '../../mcp/local-harness-invocation'
+import { requireLocalHarness } from '../../mcp/local-harness-invocation'
 import type { runLocalHarness } from '../../mcp/local-harness-process'
 import type { GitRunner } from '../../mcp/worktree'
 import {
@@ -124,7 +124,7 @@ export function createWorktreeCliExecutor(
     )
   }
   const profile = executableAgentProfileSnapshot(options.profile, 'createWorktreeCliExecutor')
-  const harness = localHarnessFromProfile(profile)
+  const harness = requireLocalHarness(profile.harness, 'createWorktreeCliExecutor')
   if (
     options.taskPrompt !== undefined &&
     (typeof options.taskPrompt !== 'string' || options.taskPrompt.length === 0)
@@ -276,14 +276,6 @@ export function createWorktreeCliExecutor(
         backend: harness,
       },
     },
-  )
-}
-
-function localHarnessFromProfile(profile: AgentProfile): LocalHarness {
-  const harness = profile.harness
-  if (LOCAL_HARNESSES.includes(harness as LocalHarness)) return harness as LocalHarness
-  throw new ValidationError(
-    `createWorktreeCliExecutor: AgentProfile.harness must select ${LOCAL_HARNESSES.join(', ')}`,
   )
 }
 

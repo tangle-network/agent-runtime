@@ -48,8 +48,10 @@ import type { CodexTokenUsage } from './codex-token-usage'
 import {
   harnessInvocation,
   harnessMaterializesProfileMcp,
+  harnessModelArgs,
   harnessSupportsReasoningEffort,
   type LocalHarness,
+  requireLocalHarness,
 } from './local-harness-invocation'
 import { type LocalHarnessResult, runLocalHarness } from './local-harness-process'
 import {
@@ -720,6 +722,7 @@ function materializationOnlyProfile(profile: AgentProfile): AgentProfile {
 }
 
 function assertSupportedWorktreeProfile(profile: AgentProfile, harness: LocalHarness): void {
+  requireLocalHarness(harness, 'runWorktreeHarness')
   assertProfileMaterialization({
     contract: worktreeCliProfileMaterialization,
     changedAxes: profileMaterializationAxes(profile),
@@ -745,6 +748,8 @@ function assertSupportedWorktreeProfile(profile: AgentProfile, harness: LocalHar
       `runWorktreeHarness: profile requests unsupported worktree behavior: ${unsupportedAxes.join(', ')}`,
     )
   }
+  // Called for its refusal: a model or provider the harness cannot be given.
+  harnessModelArgs(harness, profile)
 }
 
 function assertSafeMaterializedPaths(plan: WorkspacePlan): void {
