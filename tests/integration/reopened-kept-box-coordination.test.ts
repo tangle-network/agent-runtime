@@ -15,6 +15,36 @@ import { grantedSecrets } from '../helpers/granted-secrets'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
+/** The coordinator is reached at its public URL, as the Lab's funnel carries it. */
+function publicCoordination() {
+  const publicOrigin = 'https://coordination.example.test'
+  const realFetch = globalThis.fetch
+  let port = 0
+  vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    return url.startsWith(publicOrigin)
+      ? realFetch(`http://127.0.0.1:${port}${url.slice(publicOrigin.length)}`, init)
+      : realFetch(input, init)
+  })
+  onTestFinished(() => vi.unstubAllGlobals())
+  return {
+    realFetch,
+    localUrl: () => `http://127.0.0.1:${port}/manager`,
+    coordination: {
+      authentication: {
+        signingKeys: {
+          activeKeyId: 'integration',
+          keys: { integration: 'integration-secret-'.repeat(4) },
+        },
+      },
+      publicUrl: (address: { port: number }) => {
+        port = address.port
+        return `${publicOrigin}/manager`
+      },
+    },
+  }
+}
+
 /**
  * A settled pursuit reopened in its kept box reaches its coordinator.
  *
@@ -37,25 +67,14 @@ it('a reopened pursuit in its kept box presents a bearer its new coordinator acc
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runId = 'reopened-kept-box-coordination'
   const runDir = join(directory, 'run')
-  const publicOrigin = 'https://coordination.example.test'
   let phase: 'first' | 'reopened' = 'first'
-  let port = 0
 
   const { secrets, pin, grantCount, presented } = grantedSecrets()
-
-  // The coordinator is reached at its public URL, as the Lab's funnel carries it.
-  const realFetch = globalThis.fetch
-  vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    return url.startsWith(publicOrigin)
-      ? realFetch(`http://127.0.0.1:${port}${url.slice(publicOrigin.length)}`, init)
-      : realFetch(input, init)
-  })
-  onTestFinished(() => vi.unstubAllGlobals())
+  const { realFetch, localUrl, coordination } = publicCoordination()
 
   const statuses: Array<{ phase: string; status: number }> = []
   const coordinate = async (environmentId: string) => {
-    const response = await realFetch(`http://127.0.0.1:${port}/manager`, {
+    const response = await realFetch(localUrl(), {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${presented(environmentId)}`,
@@ -181,18 +200,7 @@ it('a reopened pursuit in its kept box presents a bearer its new coordinator acc
     continuation: testContinuation(),
     maxDepth: 0,
     retainRestorePoint: true,
-    coordination: {
-      authentication: {
-        signingKeys: {
-          activeKeyId: 'integration',
-          keys: { integration: 'integration-secret-'.repeat(4) },
-        },
-      },
-      publicUrl: (address: { port: number }) => {
-        port = address.port
-        return `${publicOrigin}/manager`
-      },
-    },
+    coordination,
     finalizer: () => 'done',
     deliverable: { check: async (value: unknown) => value === 'done' && phase === 'reopened' },
     onDriverAttempt: (record: DriverAttemptRecord) => {
@@ -229,3 +237,71 @@ it('a reopened pursuit in its kept box presents a bearer its new coordinator acc
   )
   expect(reopened.result.kind, JSON.stringify(reopened.result)).toBe('winner')
 }, 240_000)
+
+it('names a secret that was left until a later end of its manager deleted it', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'left-coordination-secret-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const { secrets } = grantedSecrets()
+  const { coordination } = publicCoordination()
+  const native = nativeSeatProvider(directory, { recordOutput: true, success: false })
+  let deletes = false
+  let mounts = true
+  const provider: AgentEnvironmentProvider = {
+    ...native,
+    secrets: {
+      ...secrets,
+      delete: async (...args) => {
+        if (!deletes) throw Object.assign(new Error('the store refuses'), { status: 403 })
+        return secrets.delete(...args)
+      },
+    },
+    capabilities: async () => ({
+      ...(await native.capabilities()),
+      create: { runtimeAttachments: { mcp: mounts } },
+    }),
+  }
+  const backend = { backend: 'provider' as const, provider }
+  const runId = 'left-coordination-secret'
+  const runDir = join(directory, 'run')
+  const profile = testAgentProfile('root', {
+    model: { provider: 'fixture', default: 'fixture/native' },
+  })
+  const open = async (operationId?: string) => {
+    const { result } = await supervisePursuit(profile, 'Do the work.', {
+      pursuitId: runId,
+      runId,
+      runDir,
+      backend,
+      driverBackend: backend,
+      budget: { maxTokens: 1000, maxIterations: 20 },
+      driverRetry: { enabled: false },
+      continuation: testContinuation(),
+      maxDepth: 0,
+      coordination,
+      finalizer: () => 'done',
+      deliverable: { check: async () => false },
+      ...(operationId && { reopen: { operator: 'integration', reason: 'again', operationId } }),
+    })
+    return result.secretsLeft?.map(({ name }) => name)
+  }
+  const stored = async () => (await secrets.list!()).map(({ name }) => name)
+  const attempts = async () =>
+    ((await createFileRunContext(runDir).journal.loadTree(runId)) ?? []).filter(
+      ({ kind }) => kind === 'driver-attempt',
+    ).length
+
+  const first = await open()
+  expect(first).toHaveLength(1)
+  expect(await stored()).toEqual(first)
+  // This attempt ends before it comes to the secret, so the store still holds the old one.
+  const before = await attempts()
+  mounts = false
+  expect(await open('reopen-1')).toEqual(first)
+  expect(await attempts()).toBeGreaterThan(before)
+  expect(await stored()).toEqual(first)
+  // This one takes the secret over, and its end deletes it.
+  mounts = true
+  deletes = true
+  expect(await open('reopen-2')).toBeUndefined()
+  expect(await stored()).toEqual([])
+}, 120_000)

@@ -1010,14 +1010,15 @@ export type SpawnEvent =
       at: string
     }
   | {
-      /** See `LeftoverSecret`: written at the manager's end, against the manager. A later
-       *  `driver-attempt` of the same manager stored a new value under the same name, so the row
-       *  no longer counts. Informational: replay, `materializeTreeView`, and cost readers skip it. */
+      /** See `LeftoverSecret`: written at the manager's end, against the manager. The last row of
+       *  a name counts. Informational: replay, `materializeTreeView`, and cost readers skip it. */
       kind: 'secret-left'
       id: NodeId
       provider: string
       name: string
-      detail: string
+      /** Why it may still be stored. Absent once a later end of the manager deleted it, or left it
+       *  to an environment that uses it. */
+      detail?: string
       seq: number
       at: string
     }
