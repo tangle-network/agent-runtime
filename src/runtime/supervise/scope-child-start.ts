@@ -139,6 +139,7 @@ export function childExecutorContext(
     readonly now: () => number
     readonly onProgress: (event: ExecutorProgressEvent) => void
     readonly onMachine: (report: MachineReport) => void
+    readonly onTurnEnded: (ended: boolean) => void
   },
 ): ExecutorContext {
   const { id, recovery, continuing, opts } = child
@@ -154,6 +155,7 @@ export function childExecutorContext(
     },
     seams.onProgress,
     seams.onMachine,
+    seams.onTurnEnded,
   )
   return {
     signal: controller.signal,

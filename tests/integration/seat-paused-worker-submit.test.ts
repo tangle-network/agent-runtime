@@ -49,7 +49,8 @@ it.each<[string, Case]>([
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const context = createFileRunContext(directory, { withDriver: true })
   const provider = durableRetainedProvider(join(directory, 'provider.json'))
-  const resumeAt = new Date(Date.now() + reopensInMs).toISOString()
+  // Counted from the worker's first ask, however late a busy host lets it ask.
+  let resumeAt: string | undefined
   const seat = { harness: 'opencode', provider: 'fixture', model: 'fixture/model' } as const
   const profile = testAgentProfile('seat-worker', {
     harness: 'opencode',
@@ -58,6 +59,8 @@ it.each<[string, Case]>([
   })
   const paused = Promise.withResolvers<void>()
   const worked = Promise.withResolvers<number>()
+  /** The manager has read what it is told of a worker whose seat is closed. */
+  const checked = Promise.withResolvers<void>()
   const worker = driverChild(
     profile,
     {
@@ -80,7 +83,10 @@ it.each<[string, Case]>([
               journal: context.journal,
               rootId: 'root',
               select: async () => {
-                if (!works || Date.now() < Date.parse(resumeAt)) throw new SeatPauseError(resumeAt)
+                const first = resumeAt === undefined
+                resumeAt ??= new Date(Date.now() + reopensInMs).toISOString()
+                if (first || !works) throw new SeatPauseError(resumeAt)
+                await checked.promise
                 return { seat: 'local-seat', backend: { backend: 'provider', provider } }
               },
               onPause: async (_id, _at, phase) => {
@@ -127,9 +133,13 @@ it.each<[string, Case]>([
         workerId = (spawned as { workerId: string }).workerId
         await paused.promise
         // Runtime's note about the worker is unread here, and holds up no submission.
-        submitted = await call('submit_result', { result: 'done' })
-        steered = await call('steer_agent', { workerId, instruction: 'go on without it' })
-        wake = await awaitWake({ signal: scope.signal, heartbeatMs: 300, debounceMs: 0 })
+        try {
+          submitted = await call('submit_result', { result: 'done' })
+          steered = await call('steer_agent', { workerId, instruction: 'go on without it' })
+          wake = await awaitWake({ signal: scope.signal, heartbeatMs: 300, debounceMs: 0 })
+        } finally {
+          checked.resolve()
+        }
         if (!works) {
           // The advice in the refusal is a way out.
           expect(await call('cancel_worker', { workerId })).not.toHaveProperty('error')

@@ -31,6 +31,8 @@ export interface CloudState {
     readonly at: number
   }>
   readonly endedAt: Record<string, number>
+  /** When the coordinator first asked for a box to be deleted, in the scenario that holds it. */
+  closingAt?: number
   /** What the lead itself saw, for the scenario's own check. */
   seen: Record<string, unknown>
   /** How often a coordinator process announced its address. */
