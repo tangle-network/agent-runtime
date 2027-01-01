@@ -285,7 +285,7 @@ async function* settleBridgeUsage(
   const codexTerminalMatched =
     args.profile.harness === 'codex' && credentialSource === 'subscription'
       ? activeRun.terminal &&
-        inference?.accountingMatched &&
+        inference?.accountingMatched === true &&
         inference.inFlightRequests === 0 &&
         inference.usageReceipts >= inference.generationRequests
       : undefined

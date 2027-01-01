@@ -2634,6 +2634,7 @@ describe('bridgeExecutor credits the turn receipt cli-bridge already normalized'
   async function runOpencodeTurn(opts: {
     observation?: Record<string, unknown>
     usageFrame?: Record<string, unknown>
+    profile?: AgentProfile
   }) {
     server = createServer(async (req, res) => {
       if (respondBridgeCapabilities(req, res)) return
@@ -2673,7 +2674,7 @@ describe('bridgeExecutor credits the turn receipt cli-bridge already normalized'
     })
     await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as AddressInfo
-    const profile: AgentProfile = {
+    const profile: AgentProfile = opts.profile ?? {
       name: 'lead-zk-d2',
       harness: 'opencode',
       model: { provider: 'zai-coding-plan', default: 'glm-5.3' },
@@ -2695,6 +2696,24 @@ describe('bridgeExecutor credits the turn receipt cli-bridge already normalized'
     )
     return { events, artifact: executor.resultArtifact() }
   }
+
+  it('keeps the count of a Codex subscription turn partial when no receipt confirms its end', async () => {
+    const { artifact } = await runOpencodeTurn({
+      usageFrame: { prompt_tokens: 1_000, completion_tokens: 20 },
+      profile: {
+        name: 'seat-codex',
+        harness: 'codex',
+        model: {
+          provider: 'openai',
+          default: 'gpt-5.6-sol',
+          metadata: { credentialSource: 'subscription' },
+        },
+      },
+    })
+
+    expect(artifact.spent.tokens).toMatchObject({ input: 1_000, output: 20 })
+    expect(artifact.spent.tokensKnown).toBe(false)
+  })
 
   it('reports an opencode turn whose stream carried no usage frame, cache split intact', async () => {
     const { events, artifact } = await runOpencodeTurn({
