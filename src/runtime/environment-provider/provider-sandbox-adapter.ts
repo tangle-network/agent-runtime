@@ -14,6 +14,7 @@ import {
   mergeProxySecretBindings,
 } from '@tangle-network/agent-interface'
 import type {
+  AgentEnvironment,
   AgentEnvironmentProvider,
   AgentEnvironmentStatus,
   AgentSession,
@@ -45,7 +46,7 @@ import {
 import { createSandboxUsageLedger } from '../sandbox-events'
 import { concreteProfileModel } from '../supervise/model-policy'
 import type { SandboxClient } from '../types'
-import { type SleepingEnvironment, sleepingPair } from './kept-computer'
+import { sleepingPair } from './kept-computer'
 import {
   createProviderFailureLedger,
   isTerminalEnvironmentEvent,
@@ -238,7 +239,7 @@ function createInputFromSandboxOptions(
 }
 
 export function environmentAsSandboxInstance(
-  environment: SleepingEnvironment,
+  environment: AgentEnvironment,
   options: {
     profile?: AgentProfile
     requireTerminalEvent: boolean
