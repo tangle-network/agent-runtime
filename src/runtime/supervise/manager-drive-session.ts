@@ -9,7 +9,9 @@ import { errorText } from './error-message'
 import { createActivityLog, type ExecutorProgress } from './progress'
 import {
   giveBackScopeRetainedOwnerEnvironment,
+  leaveScopeOwnerEnvironment,
   releaseScopeRetainedOwnerForSeatPause,
+  scopeOwnerEnvironmentElsewhere,
 } from './retained-owner-seat-switch'
 import {
   bindScopeRetainedOwnerProvider,
@@ -108,6 +110,15 @@ const providerName = (backend: ExecutorConfig): string | undefined =>
   backend.backend === 'provider'
     ? resolveAgentEnvironmentProvider(backend.provider, backend.registry).name
     : undefined
+
+/** Bind the manager's retained environment to the provider of `backend`. */
+function bindOwnerAt(
+  scope: Scope<unknown>,
+  { provider, registry }: Extract<ExecutorConfig, { backend: 'provider' }>,
+): void {
+  const there = resolveAgentEnvironmentProvider(provider, registry)
+  bindScopeRetainedOwnerProvider(scope, scopeEnvironmentPlace(scope)?.provider(there) ?? there)
+}
 
 /**
  * One harness-brained manager across its drives: the backend it is bound to, the seat it runs on,
@@ -249,10 +260,7 @@ export class ManagerDriveSession {
               selection.backend.backend === 'provider' &&
               providerName(selection.backend) !== this.providerName
             ) {
-              const { provider, registry } = selection.backend
-              const there = resolveAgentEnvironmentProvider(provider, registry)
-              const place = scopeEnvironmentPlace(scope)
-              bindScopeRetainedOwnerProvider(scope, place?.provider(there) ?? there)
+              bindOwnerAt(scope, selection.backend)
             }
             const prior = await reconcileScopeRetainedOwnerEnvironment(scope, 'seat-reset')
             if (prior.state === 'lost' && prior.checkpointId)
@@ -267,6 +275,16 @@ export class ManagerDriveSession {
           previous.provider === selection.stage.provider &&
           previous.harness === selection.stage.harness
         try {
+          const elsewhere = await scopeOwnerEnvironmentElsewhere(scope)
+          if (elsewhere !== undefined) {
+            const { backend } = selection
+            if (backend.backend === 'provider' && providerName(backend) === elsewhere.provider)
+              bindOwnerAt(scope, backend)
+            else {
+              await leaveScopeOwnerEnvironment(scope, elsewhere)
+              return
+            }
+          }
           // An environment the provider does not confirm running cannot be checkpointed. It is
           // retired as it is, and the new one restores the newest checkpoint it left.
           if (
@@ -279,7 +297,8 @@ export class ManagerDriveSession {
             sameEnvironment ? 'same-environment' : 'replace-environment',
           )
           // Another environment provider cannot restore it: the manager is told its files are gone.
-          if (!sameEnvironment && providerName(selection.backend) === this.providerName)
+          const from = elsewhere?.provider ?? this.providerName
+          if (!sameEnvironment && providerName(selection.backend) === from)
             this.switchedProviderCheckpointAt = checkpointAt
         } catch (error) {
           scope.signal.throwIfAborted()
