@@ -508,6 +508,16 @@ it.each(Object.entries(forgeries))('never ships a module for %s', async (_name, 
   expect(report.decision).toBe('hold')
 })
 
+it.each([
+  ['is cut behind a space', 'no '.repeat(101), 'no '.repeat(100).trimEnd()],
+  ['is empty', '', 'an error without a message'],
+])('goes on when the error of a refused module %s', async (_case, message, refusal) => {
+  const throws = `throw new Error(${JSON.stringify(message)})`
+  const report = await evolve(authored(`${throws}\nexport default defineStrategy('t', ${oneShot})`))
+  expect(report.selected.name).toBe('refine')
+  expect(report.strategies.map((strategy) => strategy.refusal)).toContain(refusal)
+})
+
 /** One comparison over the fixture, with an environment that may differ from it. */
 async function compare(
   strategies: Strategy[],

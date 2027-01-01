@@ -388,7 +388,7 @@ it.for(['saved', 'unsaved'] as const)(
     const ended = await run(150_000)
     const seen = await moments()
     const events = await journal()
-    const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+    const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}\n${events.map(({ kind, id, at }) => `${at} ${kind} ${id}`).join('\n')}`
     expect(ended.code, story).toBe(0)
     expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner' })
     expect(
