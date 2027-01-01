@@ -196,6 +196,9 @@ export interface ChildAdmission {
   readonly ticket: ReservationTicket
   rehomed?: Spend
   onStatus?: (status: NodeStatus) => void
+  /** Called when its model seat closes or its reopen time moves, after that is journaled, and when
+   *  it has a seat again. */
+  onSeat?: (open: boolean) => void
   /** Called once the executor took its first step, when it may have opened its inbox. */
   onStarted?: () => void
   prepareAccounting?: (closing?: boolean) => Promise<void>

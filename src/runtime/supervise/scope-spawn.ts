@@ -479,6 +479,10 @@ class ScopeSpawner<Out> {
     child.admission.onStatus = (status) => {
       live.status = status === 'running' && live.machineWait !== undefined ? 'acquiring' : status
     }
+    child.admission.onSeat = (open) => {
+      if (open) tellReachable()
+      else this.deps.tellReach({ id, state: 'seat-paused' })
+    }
     child.admission.onStarted = () => setImmediate(tellReachable)
     children.set(id, live)
     this.counts.live++
