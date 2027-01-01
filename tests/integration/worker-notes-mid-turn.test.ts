@@ -142,10 +142,10 @@ it('never repeats a note whose delivery is unknown, and leaves its events to the
   expect(prompts[1]).not.toContain('unknown:s1')
 })
 
-it('gives a lead with forty workers one note for each of its own steps', {
+it('gives a lead with many workers one note for each of its own steps', {
   timeout,
 }, async () => {
-  const { prompts, steers, seen } = await run('forty')
+  const { prompts, steers, seen } = await run('many')
   expect(seen).toEqual({ duringOneCall: 1 })
   expect(steers.length).toBeLessThanOrEqual(2)
   for (const { message } of steers) expect(message.split('\n').length).toBeLessThanOrEqual(12)

@@ -37,13 +37,8 @@ afterAll(async () => {
 it.each<Scenario>([
   'json-output',
   'json-final-text',
-  'json-fenced',
-  // Layouts recorded graph turns ended with; then an object after a fence, which competes with it
-  // and stays refused.
-  'json-prose-then-object',
-  'json-object-then-fence',
+  // One layout that needs the rule; final-json-rule.test.ts reads every other one without a process.
   'json-fence-then-text',
-  'json-fence-then-object',
   'json-authority',
   'json-no-terminal',
   'json-malformed',
@@ -114,9 +109,6 @@ it.each<Scenario>([
       const success = [
         'json-output',
         'json-final-text',
-        'json-fenced',
-        'json-prose-then-object',
-        'json-object-then-fence',
         'json-fence-then-text',
         'json-authority',
       ].includes(scenario)
