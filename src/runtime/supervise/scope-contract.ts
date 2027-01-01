@@ -12,7 +12,11 @@ import type { FinishedReadBack } from './finished-read-back'
 import type { JudgeWorker, WorkJudgement } from './judgement'
 import type { LiveMachineWait } from './machine-wait'
 import type { ExecutorProgress } from './progress'
-import type { RetainedChildRecovery, RetainedPendingCause } from './retained-executor'
+import type {
+  FinishedWorker,
+  RetainedChildRecovery,
+  RetainedPendingCause,
+} from './retained-executor'
 import type { TraceRootWriter } from './trace-root'
 import type { TraceSource } from './trace-source'
 import type {
@@ -165,6 +169,8 @@ export interface ScopeArgs {
   readonly resumeFrom?: {
     /** @internal Executor adoption plans validated by the supervisor's recovery preparation. */
     readonly recoveries?: readonly RetainedChildRecovery[]
+    /** @internal Workers that ended with a saved result, with an environment still to be released. */
+    readonly finished?: readonly FinishedWorker[]
     readonly events?: readonly SpawnEvent[]
     readonly settled: ReadonlyArray<Settled<unknown>>
     readonly view: TreeView

@@ -411,6 +411,7 @@ const outsideCursorNamespaceKinds = [
   'reopened',
   'paused',
   'barren-pause',
+  'secret-left',
   'driver-attempt',
   'node-inputs-resolved',
   'edge-verdict',

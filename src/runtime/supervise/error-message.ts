@@ -46,6 +46,12 @@ export function errorHttpStatus(error: Error): number | undefined {
   }
 }
 
+/** Whether a thrown error carries an answer that refuses the request, not one that says "not now". */
+export function refusedOutright(error: unknown): boolean {
+  const status = error instanceof Error ? errorHttpStatus(error) : undefined
+  return status !== undefined && status >= 400 && status < 500 && ![408, 425, 429].includes(status)
+}
+
 const requestIdPattern = /^[A-Za-z0-9_.:-]{1,200}$/u
 
 /** The upstream request id a provider SDK put on its error (`x-request-id`), read without trusting

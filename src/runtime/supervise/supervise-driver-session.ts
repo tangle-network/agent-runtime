@@ -30,9 +30,11 @@ import {
 import type { RootStreamSink } from './root-stream'
 import { abortedByStorageFailure } from './run-persistence'
 import type { ExecutorConfig } from './runtime'
+import { recordScopeOwnerSecretLeft } from './scope-capabilities'
 import { reportScopeOwnerMachine } from './scope-owner-materialization'
 import { executionSeatStages } from './seat-chain'
 import { executeDriverAttempt } from './supervise-driver-attempt'
+import { deleteCoordinationSecret } from './supervise-runtime-attachments'
 import type { DriveHarness } from './supervisor-agent'
 import type { Executor, ExecutorResult, Scope } from './types'
 
@@ -56,10 +58,10 @@ export function driveHarnessFromBackend(
   const turnCap = maxTurns ?? 0
   const manager = new ManagerDriveSession(backend, executionId)
   const { state } = manager
-  let scopeSignal: AbortSignal | undefined
+  let ownScope: Scope<unknown> | undefined
   const drive: DriveHarness = async (args) => {
     const { scope } = args
-    scopeSignal = scope.signal
+    ownScope = scope
     const priorCommittedArtifact = state.managerArtifact
     state.managerArtifact = undefined
     manager.keepTranscript(state.lastExecutor?.harnessTranscript?.())
@@ -172,12 +174,20 @@ export function driveHarnessFromBackend(
     // whose records stopped saving keeps every manager's box and turn for the process that resumes it.
     const keep =
       (environmentOutlivesDrive && reason !== 'paused') ||
-      (scopeSignal !== undefined && abortedByStorageFailure(scopeSignal))
+      (ownScope !== undefined && abortedByStorageFailure(ownScope.signal))
     const results = await Promise.allSettled([
       manager.closeSeatSegment(reason),
-      ...[...(state.coordinationSecrets?.values() ?? [])].map((secret) =>
-        keep ? secret.stop() : secret.release(),
-      ),
+      ...[...(state.coordinationSecrets ?? [])].map(async ([name, secret]) => {
+        if (keep) return await secret.stop()
+        const detail = await deleteCoordinationSecret(secret.release, ownScope?.rootDeadlineAtMs)
+        // The manager's answer stands. What is left is named in the run's result.
+        if (detail !== undefined && ownScope !== undefined)
+          await recordScopeOwnerSecretLeft(ownScope, {
+            provider: manager.ownerRuntime,
+            name,
+            detail,
+          })
+      }),
     ])
     const failures = results.flatMap((result) =>
       result.status === 'rejected' ? [result.reason] : [],

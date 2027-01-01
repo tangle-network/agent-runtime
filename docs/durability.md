@@ -86,7 +86,12 @@ formats and content-addressed artifact bytes stay unchanged. Standalone stores w
 keep their existing caller-owned single-writer contract; use `lock.run` when owning a directory.
 
 Eval's `lockHolderVerdict` remains the sole dead-owner decision for both the directory claim and
-its mutation lock. `runDirectoryHolderIsLive` remains advisory for listing; taking ownership or
+its mutation lock. It cannot see a process of another container or host, also when that one shares
+this kernel: a new container has its own host name and process ids, and silence is no proof, since a
+paused container goes on later. Such a lock stays held, and the refusal names the holder's host.
+Remove `supervise.lock` once whoever ran that container confirms that it ended. If it did not, its
+next durable write is refused, because the file no longer names it; a model or provider call that
+it makes is not. `runDirectoryHolderIsLive` remains advisory for listing; taking ownership or
 writing never relies on its unlocked result. Legacy unowned `supervise.lock.guard` directories
 still require inspection rather than guessing whether an old writer is active.
 `tests/durability/file-generation-fence.test.ts` covers live-process takeover after release,

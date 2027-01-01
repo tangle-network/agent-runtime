@@ -137,6 +137,18 @@ it('preserves unknown custody when persistence has no acknowledged receipt', asy
     metadataGets: 2,
   })
 })
+it('starts the lead on its next attempt when the answer to its first bearer was lost', async () => {
+  expect(await run('create-unanswered')).toMatchObject({
+    resultKind: 'winner',
+    settled: true,
+    mcpAccepted: true,
+    creates: 1,
+    updates: 1,
+    // One bearer in all: the second attempt offers the one that the store may already have.
+    distinctStoredRenewals: 1,
+    stored: 0,
+  })
+})
 it('refuses stale takeover without acquiring cleanup authority over the prior revision', async () => {
   expect(await run('rekey-conflict')).toMatchObject({
     resultKind: 'no-winner',
@@ -151,11 +163,11 @@ it('refuses stale takeover without acquiring cleanup authority over the prior re
 })
 it('preserves a newer holder when conditional cleanup detects a changed revision', async () => {
   expect(await run('delete-conflict')).toMatchObject({
-    resultKind: 'no-winner',
-    resultReason: 'driver-failed',
-    rejected: true,
+    resultKind: 'winner',
+    settled: true,
     mcpAccepted: true,
     noRawCreate: true,
+    secretsLeft: [{ detail: expect.stringContaining('revision changed') }],
     stored: 1,
     deleteCalls: 1,
   })
@@ -176,16 +188,29 @@ it('leaves conflicting raw-consent issuer rows untouched without claiming cleanu
       protocolFailures: [],
     })
 })
-it('reports failed revocation without claiming the stored value was deleted', async () => {
-  expect(await run('delete-refused')).toMatchObject({
-    resultKind: 'no-winner',
-    resultReason: 'driver-failed',
-    rejected: true,
+it('keeps the answer of a finished run and names the secret that its store did not delete', async () => {
+  const left = (detail: string) => ({
+    resultKind: 'winner',
+    settled: true,
     mcpAccepted: true,
     noRawCreate: true,
+    secretsLeft: [
+      {
+        name: expect.stringMatching(/^AGENT_RUNTIME_COORDINATION_TOKEN_[A-F0-9]{24}$/),
+        detail: expect.stringContaining(detail),
+      },
+    ],
+    resultNamesNoValue: true,
     stored: 1,
+  })
+  // A refusal is final; a store that restarts is asked again for a short while.
+  expect(await run('delete-refused')).toMatchObject({
+    ...left('fixture refuses revocation'),
     deleteCalls: 1,
   })
+  const unavailable = await run('delete-unavailable')
+  expect(unavailable).toMatchObject(left('fixture store restarts'))
+  expect(unavailable.deleteCalls).toBeGreaterThan(1)
 })
 it('uses the SDK isolated preparation transport for loopback coordination without create-time secrets', async () => {
   expect(await run('fallback')).toMatchObject({
@@ -315,6 +340,28 @@ it('keeps a run through a renewal that lands after the lease: the expired bearer
     stored: 0,
   })
 })
+it('ends the manager with the refusal once its bearer ran out and its holder refused a new one', async () => {
+  expect(await run('renewal-refused')).toMatchObject({
+    settled: false,
+    mcpAccepted: false,
+    priorListsToolsAfterRenewal: true,
+    expiredHolderStopsManager: true,
+    stopReason: expect.stringMatching(
+      /^coordination credential ran out and its holder refused a new one: .*its grant lapsed/,
+    ),
+    updates: 0,
+    deleteCalls: 1,
+  })
+})
+it('starts the next turn of a file-output lead on the bearer its box holds while none newer is acknowledged', async () => {
+  expect(await run('file-turns')).toMatchObject({
+    resultKind: 'winner',
+    settled: true,
+    fileTurns: 2,
+    mcpAccepted: true,
+    updates: 0,
+  })
+})
 it('rebinds an existing quiescent host secret through acknowledged update before dispatch', async () => {
   expect(await run('quiescent-rebind')).toMatchObject({
     settled: true,
@@ -338,5 +385,17 @@ it('resumes a committed retained run in a new process and rekeys before its next
     updates: 1,
     stored: 0,
     noRawCreate: true,
+  })
+})
+it('resumes a lead whose box did not acknowledge the new bearer: the one it holds still works', async () => {
+  expect(await run('restart-unacknowledged')).toMatchObject({
+    resumed: true,
+    priorProcessKilledAfterCommit: true,
+    renewalMissed: true,
+    earlierAccepted: true,
+    issuerPolicyPreserved: true,
+    creates: 1,
+    nativeTurns: 2,
+    stored: 0,
   })
 })

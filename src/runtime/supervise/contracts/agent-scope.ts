@@ -255,6 +255,20 @@ export interface UnconfirmedTeardown {
   readonly stopUnproven?: boolean
 }
 
+/** A coordination secret that may still be stored after its manager ended. Its value is nowhere in
+ *  the run's records. Only the manager's own coordinator accepted it, and that one is closed; a
+ *  signed one also expires. Where the store never confirmed that Runtime wrote it, `detail` says
+ *  that there is no owned revision: look at it before you delete it. */
+export interface LeftoverSecret {
+  /** The manager it was stored for. */
+  readonly id: NodeId
+  readonly provider: string
+  /** Its name in the provider's secret store: what an operator deletes. */
+  readonly name: string
+  /** Why the last delete did not confirm. */
+  readonly detail: string
+}
+
 /**
  * The committed work a resumed run inherits from its journal. `settled` is the replayed
  * `Settled[]` (cursor-ordered, rehydrated from the blob store by `replaySpawnTree`); `view`
