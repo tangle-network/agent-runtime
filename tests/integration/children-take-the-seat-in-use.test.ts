@@ -1,7 +1,8 @@
 /**
  * What a worker takes from the lead that starts it: the seat the lead runs on now, and who pays when
  * the worker runs on the lead's own provider. And what a key keeps: the worker it named first, also
- * when the lead has moved since, or an earlier Runtime recorded that worker without a payer.
+ * when the lead has moved since, or an earlier Runtime recorded that worker without a payer. A
+ * finished worker that is called back keeps its computer and its profile in the same way.
  */
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -18,12 +19,14 @@ import { supervise } from '../../src/runtime/supervise/supervise'
 import { testContinuation } from '../helpers/continuation'
 import { coordinationProxy } from '../helpers/coordination-proxy'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
+import { sleepingComputers } from '../helpers/sleeping-computers'
 import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
 
 type Reply = Record<string, unknown>
 
 /** What the lead does in one turn. */
 interface LeadTools {
+  readonly call: (tool: string, args: unknown) => Promise<Reply>
   /** Names the worker and its work, and nothing about execution. */
   readonly spawn: (worker: string) => Promise<Reply>
   /** The same spawn again, until its key answers with the worker's result. */
@@ -103,6 +106,7 @@ async function subscriptionLead(seats?: AgentProfile['seats']) {
           key: worker,
         })
       const tools: LeadTools = {
+        call,
         spawn,
         resultOf: async (worker) => {
           let reply: Reply = {}
@@ -317,6 +321,51 @@ it('starts a worker on the seat its lead moved to, and keeps a key used before t
     resumed: 'completed',
   })
   expect(created.early).toHaveLength(1)
+})
+
+it('goes on in the computer of a worker that the lead started before it moved', {
+  timeout: 90_000,
+}, async () => {
+  const lead = await subscriptionLead([claudeSeat, codexSeat])
+  const directory = await mkdtemp(join(tmpdir(), 'children-take-seat-computers-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const { service, provider } = sleepingComputers(directory)
+  const writer = { name: 'writer', prompt: { instructions: ['You are the writer.'] } }
+  let first: Reply = {}
+  let back: Reply = {}
+  const result = await lead.run({
+    limitedTurn: 2,
+    workers: provider,
+    turn: async (turn, { call, submit }) => {
+      if (turn === 1) {
+        first = await call('spawn_worker', { profile: writer, task: 'Write it.' })
+        await expect
+          .poll(() => Object.values(service.computers()).map(({ state }) => state), {
+            timeout: 20_000,
+          })
+          .toEqual(['asleep'])
+      } else if (turn === 3) {
+        const again = { profile: writer, task: 'Shorten it.', continuity: 'resume' }
+        back = await call('spawn_worker', again)
+      } else if (turn > 3) await submit()
+    },
+  })
+
+  expect(result, JSON.stringify(result)).toMatchObject({ kind: 'winner', out: { answer: 'ROOT' } })
+  // The lead itself had moved.
+  expect([...new Set(lead.created.lead?.map(({ harness }) => harness))]).toEqual([
+    'claude-code',
+    'codex',
+  ])
+  expect(first.inherited).toMatchObject({ harness: 'claude-code' })
+  expect(back).toMatchObject({ resumed: 'continued', priorWorkerId: first.workerId })
+  expect(back.inherited).toEqual(first.inherited)
+  const turns = service.turns()
+  expect(turns.map(({ prompt }) => prompt)).toEqual([
+    expect.stringContaining('Write it.'),
+    expect.stringContaining('Shorten it.'),
+  ])
+  expect(new Set(turns.map(({ environmentId }) => environmentId)).size).toBe(1)
 })
 
 it('finds the result of a keyed worker that an earlier Runtime recorded without a payer', {

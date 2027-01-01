@@ -221,7 +221,6 @@ async function wakeContinued(
   signal: AbortSignal,
 ): Promise<void> {
   const { kept } = state
-  if (kept === undefined) return
   const { deadlineMs = 0, continued, moneyWait } = retention
   // Journaled before the turn, so that a resume sends the same one, to a computer with the same
   // files, and asks for no stop under it.
@@ -230,14 +229,15 @@ async function wakeContinued(
       retention.onPause?.({
         attempt: 0,
         signal: COMPUTER_STARTED,
-        cause: kept.files?.restored ? REBUILT : 'Its computer runs with its files',
+        cause: kept?.files?.restored ? REBUILT : 'Its computer runs with its files',
         attemptMs: 0,
         pauseMs: 0,
         madeProgress: false,
-        ...(kept.files && { files: kept.files }),
+        ...(kept?.files && { files: kept.files }),
       }),
     )
-  if (kept.state === 'awake') {
+  // One that was kept only for more budget never slept.
+  if (kept === undefined || kept.state === 'awake') {
     if (moneyWait === undefined && !continued?.awake) await started()
     return
   }

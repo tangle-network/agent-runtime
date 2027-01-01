@@ -193,7 +193,7 @@ export function sleepingComputers(directory: string, patienceMs?: number) {
         ...options,
       },
     )
-  return { service, context, makeWorkerAgent, run }
+  return { service, provider, context, makeWorkerAgent, run }
 }
 
 /** The payer's provider refuses to start a computer without money. */

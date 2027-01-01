@@ -7,12 +7,16 @@ import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
-import type { SettledWorker } from '../../src/mcp/tools/coordination-contracts'
+import type { MakeWorkerAgent, SettledWorker } from '../../src/mcp/tools/coordination-contracts'
 import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
 import { REBUILT_COMPUTER_NOTICE } from '../../src/runtime/supervise/leaf-continuation'
+import { BUDGET_CONTINUATION_TASK } from '../../src/runtime/supervise/retained-executor'
+import { workerFromBackend } from '../../src/runtime/supervise/supervise-worker-backend'
 import type { SupervisorOpts } from '../../src/runtime/supervise/types'
 import { compileFixture } from '../helpers/compile-fixture'
+import { type FakeBridgeTurn, startFakeBridge, streamTurn } from '../helpers/fake-cli-bridge'
 import {
   noMoney,
   perWorker,
@@ -43,9 +47,13 @@ async function freshDirectory(): Promise<string> {
 
 const DAY = 24 * 3_600_000
 
-async function manager(patienceMs?: number) {
+async function manager(
+  patienceMs?: number,
+  workersOn?: (provider: AgentEnvironmentProvider) => MakeWorkerAgent,
+) {
   const computers = sleepingComputers(await freshDirectory(), patienceMs)
-  const { service, context, makeWorkerAgent, run } = computers
+  const { service, provider, context, run } = computers
+  const makeWorkerAgent = workersOn?.(provider) ?? computers.makeWorkerAgent
   return {
     service,
     manage: (
@@ -237,6 +245,60 @@ it.each([
   expect(new Set(service.turns().map(({ environmentId }) => environmentId)).size).toBe(1)
 })
 
+it('asks for the computer of a worker with a deadline longer than its window', async () => {
+  // The way of a real run, which builds the worker with a check before its deadline is known.
+  const { service, manage } = await manager(undefined, (provider) =>
+    workerFromBackend(
+      { backend: 'provider', provider, capacityRetryWindowMs: 1 },
+      { check: () => true },
+    ),
+  )
+  service.beforeWake = () => {
+    if (wakes(service) < 3) throw new Error('502: Bad gateway')
+  }
+  await manage(async (call, next) => {
+    const { workerId } = await call('spawn_worker', {
+      profile: workerProfile('writer'),
+      task: 'Write it.',
+      budget: { deadlineMs: 15_000 },
+    })
+    await next()
+    await until(() => states(service)[0] === 'writer asleep')
+    await call('steer_agent', { workerId, instruction: 'Shorten it.' })
+    const ended = await next()
+    expect(ended.status, ended.reason).toBe('done')
+    return 'finished'
+  })
+  expect(wakes(service)).toBe(3)
+  expect(new Set(service.turns().map(({ environmentId }) => environmentId)).size).toBe(1)
+})
+
+it('names the way back to a worker whose conversation a Bridge keeps', async () => {
+  const turns: FakeBridgeTurn[] = []
+  const bridge = await startFakeBridge((body, res) => {
+    turns.push(body)
+    streamTurn(res, body, 'written')
+  })
+  onTestFinished(() => bridge.close())
+  const { manage } = await manager(undefined, () =>
+    workerFromBackend({ backend: 'bridge', bridgeUrl: bridge.url, bridgeBearer: 'test' }),
+  )
+  await manage(async (call, next) => {
+    const profile = workerProfile('writer')
+    const { workerId } = await call('spawn_worker', { profile, task: 'Write it.' })
+    await next()
+    const reply = await call('steer_agent', { workerId, instruction: 'Shorten it.' })
+    expect(reply).toMatchObject({ delivered: false, outcome: 'already-settled' })
+    expect(reply.reason).toContain("the same profile ('writer'), continuity: 'resume'")
+    // What the reply names does go on in the conversation.
+    await call('spawn_worker', { profile, task: 'Shorten it.', continuity: 'resume' })
+    expect((await next()).status).toBe('done')
+    return 'finished'
+  })
+  expect(turns).toHaveLength(2)
+  expect(new Set(turns.map((turn) => turn.session_id)).size).toBe(1)
+})
+
 it('tells a returned worker once that its computer was rebuilt from a backup', async () => {
   const { service, manage } = await manager()
   service.comesBack = () => (service.wanted.length === 1 ? 'backup' : undefined)
@@ -389,6 +451,13 @@ it.each<{
     left: 'sent',
     state: ['writer running'],
     turns: ['Write it.', 'Shorten it.', 'Shorten it.'],
+    first: 'wake writer',
+  },
+  // It got more budget in the computer where it had ended over its first one.
+  {
+    left: 'more-budget',
+    state: ['writer running'],
+    turns: ['Write it.', BUDGET_CONTINUATION_TASK, BUDGET_CONTINUATION_TASK],
     first: 'wake writer',
   },
   // The later worker ended with neither a start nor a delete, so nobody else deletes the computer.

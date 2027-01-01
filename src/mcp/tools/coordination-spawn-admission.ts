@@ -87,6 +87,8 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
     admitSpawn: admitSpawn.bind(null, state),
     returnWork: returnWork.bind(null, state),
     whyFinished: whyFinished.bind(null, state),
+    goesOnAs: (workerId: string, profile: AgentProfile) =>
+      goesOnAs(state, workerId, runningProfile(state, profile)),
     abortWorker: abortWorker.bind(null, state),
   }
 }
@@ -278,6 +280,21 @@ interface StartedAs {
 const keepsComputer = ({ opts }: AdmissionState, workerId: string): boolean =>
   scopeNodeReaders.get(opts.scope)?.returnable(workerId) === true
 
+/** The profile that RUNS: a pinning layer resolves the authored stub to its canonical profile, and
+ *  the pre-flight gate and the spawn see the SAME resolved profile (#1281). */
+const runningProfile = ({ opts }: AdmissionState, profile: AgentProfile): AgentProfile =>
+  opts.resolveSpawnProfile ? detachedFrozen(opts.resolveSpawnProfile(profile)) : profile
+
+/** Whether a finished worker can go on in its computer as `effective`: only as what it ran. */
+function goesOnAs(state: AdmissionState, workerId: string, effective: AgentProfile): boolean {
+  const started = state.startedAs.get(workerId)
+  return (
+    started !== undefined &&
+    keepsComputer(state, workerId) &&
+    contentAddress(started.profile) === contentAddress(effective)
+  )
+}
+
 /**
  * Give a finished worker back its work with what to change. A new worker, with its own budget and
  * result, goes on in the same computer, files and conversation. Undefined for a worker that keeps no
@@ -301,8 +318,8 @@ async function returnWork(
 }
 
 /** Why a message cannot reach a finished worker, and what to do instead. */
-function whyFinished({ returnedAs }: AdmissionState, workerId: string) {
-  const later = returnedAs.get(workerId)
+function whyFinished(state: AdmissionState, workerId: string) {
+  const later = state.returnedAs.get(workerId)
   if (later !== undefined)
     return {
       continuedBy: later,
@@ -310,11 +327,24 @@ function whyFinished({ returnedAs }: AdmissionState, workerId: string) {
         `that worker has finished, and worker '${later}' goes on in its computer: ` +
         `send this to '${later}'`,
     }
-  return {
-    reason:
-      'that worker already settled, and it cannot be called back: spawn a fresh worker for more ' +
-      'work, and put what it needs from the saved result into its task (observe_agent reads it)',
-  }
+  const fresh =
+    'spawn a fresh worker for more work, and put what it needs from the saved result into its ' +
+    'task (observe_agent reads it)'
+  // A Bridge keeps the conversation of a finished worker, though Runtime holds no computer of it.
+  // Another CLI worker is refused there before anything starts, and the refusal says so.
+  const name = state.profileNameByWorker.get(workerId)
+  if (
+    name !== undefined &&
+    nodeForWorker(state, workerId)?.runtime === 'cli' &&
+    latestSettledWorkerForNode(state, name) === workerId
+  )
+    return {
+      reason:
+        'that worker already settled, and no message reaches it: call spawn_worker with the same ' +
+        `profile ('${name}'), continuity: 'resume', no key and the new task to go on in its ` +
+        `conversation. If that is refused, ${fresh}`,
+    }
+  return { reason: `that worker already settled, and it cannot be called back: ${fresh}` }
 }
 
 async function admitSpawn(state: AdmissionState, asSent: SpawnAdmission): Promise<unknown> {
@@ -325,11 +355,7 @@ async function admitSpawn(state: AdmissionState, asSent: SpawnAdmission): Promis
   const goodWhen = goodWhenOf(a.goodWhen)
   const task = detachedFrozen(input.task)
   const label = typeof a.label === 'string' ? a.label : input.defaultLabel
-  // The profile that RUNS: a pinning layer resolves the authored stub to its canonical
-  // profile, and the pre-flight gate and the spawn see the SAME resolved profile (#1281).
-  const effective = opts.resolveSpawnProfile
-    ? detachedFrozen(opts.resolveSpawnProfile(profile))
-    : profile
+  const effective = runningProfile(state, profile)
   const resources = spawnResources(a.resources)
   const refused = await preflightRefusal(state, effective, { label, task, key, resources })
   if (refused !== undefined) return refused
@@ -338,12 +364,7 @@ async function admitSpawn(state: AdmissionState, asSent: SpawnAdmission): Promis
     return { delivered: false, outcome: 'already-settled', ...whyFinished(state, input.returnTo) }
   // A resumed node goes on in the computer of its last worker while there is one.
   const prior = input.continuity.continuity === 'resume' ? input.continuity.resume.ofWorker : ''
-  const started = resources === undefined ? state.startedAs.get(prior) : undefined
-  if (
-    started !== undefined &&
-    keepsComputer(state, prior) &&
-    contentAddress(started.profile) === contentAddress(effective)
-  )
+  if (resources === undefined && goesOnAs(state, prior, effective))
     input = {
       ...input,
       returnTo: prior,

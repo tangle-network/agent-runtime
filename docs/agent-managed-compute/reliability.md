@@ -150,8 +150,10 @@ If the provider rebuilt the computer from a backup, the new worker's task begins
 The computer is deleted when the manager ends, on `cancel_worker`, after `returned-worker-seconds` (a day), and at once when the provider does not confirm the stop or the run has no budget left for another round.
 Where the provider has no such pair, the environment is deleted when the worker finishes.
 Only leaf workers of the running manager process can be called back: not one that holds Runtime tools, such as a manager, not the items of a map or the nodes of a route, and none that finished before a restart.
+A manager that moved to another seat still gets the same worker back: the worker goes on with the profile it ran, on the earlier seat.
+A finished worker on a Bridge keeps no computer in Runtime, so no message reaches it. `spawn_worker` with the same profile and `continuity: 'resume'` goes on in its conversation, and the refused `steer_agent` says so.
 The first confirmed stop names the files of the computer (`filesystemId`), and `files` in every later row of the wait keeps that name for the next `wake`.
-A called-back worker writes a `paused` row with the signal `computer-started` before its first turn, when its `spawned` row does not name the files, when the computer was rebuilt, or when it never slept.
+A called-back worker, and one that goes on with more budget, writes a `paused` row with the signal `computer-started` before its first turn, when its `spawned` row does not name the files, when the computer was rebuilt, or when it never slept.
 If the provider rebuilt the computer from a backup, the row has `files.restored`, and the next turn begins by telling the leaf that files outside its home directory may be missing.
 If the computer comes back with other files, or the provider cannot say which, the leaf gets no further turn: its computer is stopped and kept, it settles down at once, and the reason says why.
 

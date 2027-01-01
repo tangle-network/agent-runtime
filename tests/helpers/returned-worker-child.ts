@@ -6,7 +6,9 @@ import { noMoney, perWorker, sleepingComputers, workerProfile } from './sleeping
  * its computer still runs (`running`), once it sleeps (`asleep`), or after the worker was called
  * back and as its computer is asked to start (`called-back`), or as the turn is sent to a computer
  * that was rebuilt (`rebuilt`) or whose stop was confirmed after the call (`sent`), or after its
- * start was refused for money (`refused`), or when neither start nor delete worked (`stuck`).
+ * start was refused for money (`refused`), or when neither start nor delete worked (`stuck`). With
+ * `more-budget` the worker had ended over its budget, and a larger one went on in its computer,
+ * which never stopped.
  * `resume` is the next process, in which the computer can have other files, or still no money.
  */
 const [directory, phase] = process.argv.slice(2) as [
@@ -19,6 +21,7 @@ const [directory, phase] = process.argv.slice(2) as [
     | 'sent'
     | 'refused'
     | 'stuck'
+    | 'more-budget'
     | 'resume'
     | 'resume-other-files'
     | 'resume-no-money'
@@ -54,6 +57,7 @@ if (phase === 'stuck') {
   }
   service.beforeDestroy = service.beforeWake
 }
+if (phase === 'more-budget') service.beforeTurn = () => service.turns().length > 1 && die()
 if (phase === 'resume-other-files') service.comesBack = () => 'empty disk'
 if (phase === 'resume-no-money') {
   service.aheadMs = 2 * 24 * 3_600_000
@@ -83,6 +87,14 @@ const result = await run(
     const call = (name: string, args: object) =>
       tools.find((tool) => tool.name === name)!.handler(args)
     const profile = workerProfile('writer')
+    if (phase === 'more-budget') {
+      const work = { profile, task: 'Write it.', key: 'writer' }
+      // One turn uses 5 tokens.
+      await call('spawn_worker', { ...work, budget: { maxTokens: 1 } })
+      await scope.next()
+      await call('spawn_worker', { ...work, budget: { maxTokens: 50 } })
+      return await scope.next()
+    }
     const started = (await call('spawn_worker', { profile, task: 'Write it.' })) as {
       workerId: string
     }

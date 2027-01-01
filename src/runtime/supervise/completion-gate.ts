@@ -27,6 +27,7 @@ import { checkVerdictOf } from './continuation'
 import { teardownSurfaces } from './deadline'
 import { inheritRuntimeOwnedExecutorAttestation } from './materialization'
 import {
+  changedRetention,
   type RetainedExecutorContext,
   retainedExecutorContext,
   retainedExecutorSeamKey,
@@ -133,21 +134,21 @@ export function gateFactoryOnDeliverable(
     }
     if (retention === undefined) return wrapCompletionGate(factory(spec, ctx), check)
     const processing: { current?: ResultProcessing } = {}
-    const checkedRetention = (source: RetainedExecutorContext): RetainedExecutorContext => ({
-      ...source,
-      onResult: async (result) => {
-        const commit = async () => source.onResult({ ...result, verdict: await check(result) })
-        return processing.current ? processing.current.apply(result, commit) : commit()
-      },
-      ...(source.continueInvocation === undefined
-        ? {}
-        : {
-            continueInvocation: async (task, selection) => {
-              processing.current?.continueInvocation()
-              return checkedRetention(await source.continueInvocation!(task, selection))
-            },
-          }),
-    })
+    const checkedRetention = (source: RetainedExecutorContext): RetainedExecutorContext =>
+      changedRetention(source, {
+        onResult: async (result) => {
+          const commit = async () => source.onResult({ ...result, verdict: await check(result) })
+          return processing.current ? processing.current.apply(result, commit) : commit()
+        },
+        ...(source.continueInvocation === undefined
+          ? {}
+          : {
+              continueInvocation: async (task, selection) => {
+                processing.current?.continueInvocation()
+                return checkedRetention(await source.continueInvocation!(task, selection))
+              },
+            }),
+      })
     const inner = factory(spec, {
       ...ctx,
       seams: { ...ctx.seams, [retainedExecutorSeamKey]: checkedRetention(retention) },

@@ -228,6 +228,20 @@ export function retainedExecutorContext(ctx: ExecutorContext): RetainedExecutorC
   return ctx.seams[retainedExecutorSeamKey] as RetainedExecutorContext | undefined
 }
 
+/** `retention` with `changes`. A spread would fix `deadlineMs` now, before the grant sets it. */
+export function changedRetention(
+  retention: RetainedExecutorContext,
+  changes: Partial<RetainedExecutorContext>,
+): RetainedExecutorContext {
+  return Object.defineProperties(
+    {} as RetainedExecutorContext,
+    Object.assign(
+      Object.getOwnPropertyDescriptors(retention),
+      Object.getOwnPropertyDescriptors(changes),
+    ),
+  )
+}
+
 /**
  * Why a retained execution has no accepted terminal result. `unobservable` means it may have run
  * and nothing local can say, including a 4xx, not-found, or client deadline after admission, and

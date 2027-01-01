@@ -379,19 +379,29 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
         }
       },
     })
-  const reply = await admit(profile)
+  // The child as each seat of this manager fills it, for a worker that an earlier seat started.
+  const onEachStage = () =>
+    (stages?.onEachStage(authored) ?? []).map((filled) =>
+      detachedFrozen(agentProfileSchema.parse(filled)),
+    )
+  // A resumed worker goes on in its computer only with its own profile, also after such a move.
+  const prior = continuity.continuity === 'resume' ? continuity.resume.ofWorker : undefined
+  const own =
+    prior !== undefined && a.resources === undefined
+      ? [profile, ...onEachStage()].find((child) => spawn.goesOnAs(prior, child))
+      : undefined
+  const reply = await admit(own ?? profile)
   // The pre-flight answers before the key is looked up, so its refusal can hide a worker too.
   const recorded =
     key !== undefined &&
     (refusedWith(reply, 'key-conflict') ||
       (refusedWith(reply, 'preflight-refused') && spawn.holdsKey(key)))
-  if (!recorded || stages === undefined) return reply
+  if (!recorded) return reply
   // A key names its first spawn for good. A manager that has moved to another seat since then, or
   // was resumed by a Runtime that fills more fields, writes the same child and would be refused its
   // own worker, or its result.
   const tried = new Set([canonicalAgentProfileDigest(profile)])
-  for (const filled of stages.onEachStage(authored)) {
-    const child = detachedFrozen(agentProfileSchema.parse(filled))
+  for (const child of onEachStage()) {
     const digest = canonicalAgentProfileDigest(child)
     if (tried.has(digest)) continue
     tried.add(digest)
@@ -620,8 +630,7 @@ function steerAgentTool({ workers, spawn, steerWorker }: WorkerToolsCtx): McpToo
       '(`resumed: "continued"`, and `workerId` names the new worker, which is the one to wait for). ' +
       'Its computer is kept for that where its provider can stop one and start it again, until you ' +
       'end or cancel_worker it. A worker that holds Runtime tools, such as one that can start ' +
-      'workers, keeps none. When it is gone, the reply is delivered:false and says so: read the ' +
-      'saved result with observe_agent, and spawn a fresh worker for more work.',
+      'workers, keeps none. When it is gone, the reply is delivered:false and says how to go on.',
     inputSchema: {
       type: 'object',
       properties: {
