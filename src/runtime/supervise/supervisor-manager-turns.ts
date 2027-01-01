@@ -80,6 +80,8 @@ interface ManagerTurnLoop extends ManagerTurnInputs {
     | undefined
   readonly records: DriverAttemptRecord[]
   candidate: unknown
+  /** Whether the finalizer has read the settled workers since the last turn began. */
+  judged: boolean
   deadlineWarned: boolean
   pendingWake:
     | { readonly attempt: number; readonly wake: ManagerWake; readonly at: number }
@@ -144,6 +146,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
     baseTokensLeft,
     records: [],
     candidate: undefined,
+    judged: false,
     deadlineWarned: false,
     pendingWake: undefined,
     startedAt: Date.now(),
@@ -258,7 +261,11 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
         reportScopeOwnerMachine(scope, { state: 'refused', refusal, nextAttemptAt }),
       onBarrenPause: (pause) => recordScopeOwnerBarrenPause(loop.session.state.scope, pause),
     })
-    await (readWindows.has(scope) ? finishReadWindow(loop, turns) : turns)
+    if (readWindows.has(scope)) await finishReadWindow(loop, turns)
+    else {
+      await turns
+      await judgeWorkLeftUnread(loop)
+    }
     driverFailed = false
   } catch (error) {
     parked = isRunParked(error, scope)
@@ -272,6 +279,22 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
     }
   }
   return loop.candidate
+}
+
+/**
+ * Judge what finished after the manager's last turn when no other turn could start, as under a used
+ * up limit. Each turn judges its own end, but one that ends with workers running leaves that to the
+ * turn their results would have started. Without this read their finished work would be lost.
+ */
+async function judgeWorkLeftUnread(loop: ManagerTurnLoop): Promise<void> {
+  const { mcp } = loop.session
+  const { scope } = loop.session.state
+  if (!loop.contractDeclared || loop.judged || mcp.submittedResult()) return
+  // A cancelled or timed out run settles without this manager, and running work is not a candidate.
+  if (scope.signal.aborted || scope.view.inFlight > 0) return
+  await mcp.drainResolved()
+  loop.judged = true
+  loop.candidate = await loop.finalize()
 }
 
 /**
@@ -497,6 +520,7 @@ async function driveManagerTurn(
     owner.replaceDeadExecution =
       reentry?.reason === 'driver-failure' && harnessProcessDied(reentry.failure)
   loop.candidate = undefined
+  loop.judged = false
   if (deps.controlDir !== undefined && deps.abortRun !== undefined) {
     await applyRunCancellationAsync(deps.controlDir, deps.abortRun, () => new Date().toISOString())
   }
@@ -564,6 +588,7 @@ async function driveManagerTurn(
   // Judge this parent before the retry loop reads progress. Open work is a wait, not a candidate.
   if (loop.contractDeclared && !mcp.submittedResult() && !controls.hasOpenWork()) {
     await mcp.drainResolved()
+    loop.judged = true
     loop.candidate = await loop.finalize()
     if (loop.candidate === undefined && !mcp.isStopped()) await readCheckAtTurnEnd(loop, attempt)
   }
