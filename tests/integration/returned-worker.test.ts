@@ -139,6 +139,65 @@ it('goes on in the same computer and conversation, which cost no place meanwhile
   expect(states(service)).toEqual([])
 })
 
+it('gives its place to another worker when it is called back before its computer stopped', async () => {
+  const { service, manage } = await manager()
+  const stop = Promise.withResolvers<void>()
+  service.beforeSleep = (name) => (name === 'writer' ? stop.promise : undefined)
+  await manage(
+    async (call, next) => {
+      const profile = workerProfile('writer')
+      const { workerId } = await call('spawn_worker', { profile, task: 'Write it.' })
+      await next()
+      // This one gets the only worker slot and waits for the only place, and the returned worker
+      // waits for that slot.
+      const otherProfile = workerProfile('other')
+      const other = await call('spawn_worker', { profile: otherProfile, task: 'Something else.' })
+      const back = await call('steer_agent', { workerId, instruction: 'Shorten it.' })
+      expect(back).toMatchObject({ resumed: 'continued' })
+      expect(states(service)).toEqual(['writer running'])
+      stop.resolve()
+      await expect
+        .poll(() => service.turns().map(({ name }) => name), { timeout: 10_000 })
+        .toContain('other')
+      expect(await next()).toMatchObject({ status: 'done', id: other.workerId })
+      expect(await next()).toMatchObject({ status: 'done', id: back.workerId })
+      return 'finished'
+    },
+    { environmentPlaces: 1, workerSlots: 1 },
+  )
+  expect(service.turns().map(({ name }) => name)).toEqual(['writer', 'other', 'writer'])
+  expect(service.mostRunning).toBe(1)
+  expect(states(service)).toEqual([])
+})
+
+it('calls no worker back under a key, which names work that is done once', async () => {
+  const { service, makeWorkerAgent, run } = sleepingComputers(await freshDirectory())
+  await run(async (scope) => {
+    const writer = makeWorkerAgent(workerProfile('writer'))
+    const options = { budget: perWorker, label: 'writer', returnable: true, key: 'draft' }
+    const spawned = scope.spawn(writer, 'Write it.', options)
+    if (!spawned.ok) throw new Error(spawned.reason)
+    const { id } = spawned.handle
+    await scope.next()
+    await until(() => states(service)[0] === 'writer asleep')
+    for (const key of ['draft', 'a new key'])
+      expect(() => scope.spawn(writer, 'Shorten it.', { ...options, key, returnTo: id })).toThrow(
+        '`returnTo` takes no `key`',
+      )
+    // The key still answers with the result of its worker, which can still be called back.
+    expect(scope.spawn(writer, 'Write it.', options)).toMatchObject({
+      ok: true,
+      handle: { id },
+      prior: { state: 'completed' },
+    })
+    const back = scope.spawn(writer, 'Shorten it.', { ...options, key: undefined, returnTo: id })
+    expect(back).toMatchObject({ ok: true, prior: { state: 'continued' } })
+    expect((await scope.next())?.kind).toBe('done')
+    return 'finished'
+  })
+  expect(service.turns().map(({ prompt }) => prompt)).toEqual(['Write it.', 'Shorten it.'])
+})
+
 it('takes the same path when a named node is spawned again to resume', async () => {
   const { service, manage } = await manager()
   let again: Reply | undefined
