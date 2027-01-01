@@ -90,6 +90,18 @@ export const finalJsonCases: readonly FinalJsonCase[] = [
     `{"note":"say "hi"","review":\n${bare}`,
     refused,
   ],
+  ['inches, then an object cut off after a key', `5" x {"review":\n${bare}`, refused],
+  ['inches, then a list cut off after a null', `5" x [null,\n${bare}`, refused],
+  [
+    'feet and two inch marks, then an object cut off',
+    `5" x 10' by 3" {"review":\n${bare}`,
+    refused,
+  ],
+  [
+    'inches before and inside an object cut off after a key',
+    `5" x {"size":"3"","review":\n${bare}`,
+    refused,
+  ],
   ['a list cut off after a later member', `{"checks":[\n{"id":1},\n${bare}`, refused],
 
   // Prose before an object that leaves no JSON open.
@@ -98,6 +110,9 @@ export const finalJsonCases: readonly FinalJsonCase[] = [
   ['a half-open interval', `For x in [0, 1):\n${bare}`, answer],
   ['a quoted brace', `It starts with a "{" sign:\n${bare}`, answer],
   ['code that was cut off', `if (x) {\n  return\n\n${bare}`, answer],
+  ['an inch mark', `A 5" pipe fits:\n${bare}`, answer],
+  ['an inch mark in brackets', `The pipe [5" wide] fits:\n${bare}`, answer],
+  ['two quoted brackets', `It starts with a "{" or "[" sign:\n${bare}`, answer],
 
   // What follows an answer without competing with it.
   ['program output', `${json(answer)}\nIt printed:\n${fence('', '42')}`, answer],
