@@ -387,13 +387,20 @@ it('resumes a committed retained run in a new process and rekeys before its next
     noRawCreate: true,
   })
 })
-it('fails the attempt when the bearer that the box holds after a restart is refused', async () => {
-  expect(await run('restart-refused')).toMatchObject({
+it.each([
+  { bearer: 'ran out', mode: 'restart-refused' },
+  { bearer: 'has an unknown key', mode: 'restart-new-key' },
+])('fails the attempt when the bearer that the box holds after a restart $bearer', async ({
+  mode,
+}) => {
+  expect(await run(mode)).toMatchObject({
     resumed: true,
     priorProcessKilledAfterCommit: true,
     renewalMissed: true,
     earlierRefused: true,
-    // That turn had no tools, so it counts as none. The next one starts on an installed bearer.
+    // That turn has no tools, so it is cancelled while it still runs, and it counts as none. The
+    // next one starts on an installed bearer.
+    turnCancelled: true,
     failedAttempts: 1,
     earlierAccepted: false,
     creates: 1,

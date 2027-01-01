@@ -26,6 +26,10 @@ import {
 } from '../../src/runtime/supervise/graph-topology'
 import { kernelPromptRegistry } from '../../src/runtime/supervise/prompt-registry'
 import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
+import {
+  coordinationSecretLost,
+  storeCoordinationSecret,
+} from '../../src/runtime/supervise/supervise-runtime-attachments'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type {
   Agent,
@@ -636,6 +640,34 @@ describe('serveCoordinationMcp itself fails closed on a non-loopback bind', () =
     expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
   })
 })
+
+const refusal = (status: number) => Object.assign(new Error(`answer ${status}`), { status })
+type Store = Parameters<typeof storeCoordinationSecret>[0]
+type Secrets = Parameters<typeof storeCoordinationSecret>[1]
+/** A provider whose store has the name already and acknowledges no update, or an empty one. */
+function secretStore(name: string, held: boolean) {
+  const proxySecrets = [
+    {
+      envName: 'COORDINATION',
+      secretRef: { kind: 'secret-ref' as const, key: 'COORDINATION' },
+      hosts: ['coordination.example'],
+      presentation: { type: 'bearer' as const },
+    },
+  ]
+  const row = { name, updatedAt: new Date(1), proxySecrets }
+  const secrets = {
+    create: async () => {
+      if (held) throw refusal(409)
+      return row
+    },
+    update: async () => {
+      throw refusal(503)
+    },
+    list: async () => [row],
+    delete: async () => undefined,
+  }
+  return { provider: { name, secrets } as unknown as Store, policy: { proxySecrets } }
+}
 
 async function withBoundHttp<T>(
   extra: Partial<Parameters<typeof serveCoordinationMcp>[0]>,
@@ -1415,6 +1447,85 @@ describe('coordination credential continuity', () => {
         deadlineMs,
       )
     }
+  })
+
+  it('ends a turn only for a credential of this run, and not the turn after it', async () => {
+    const signingKeys = { activeKeyId: 'run', keys: { run: 'k'.repeat(48) } }
+    const proxy = await publicProxy()
+    const publicUrl = ({ port }: { port: number }) => {
+      proxy.forwardTo(port)
+      return `${proxy.url}/holder`
+    }
+    let original: Readonly<Record<string, string>> = {}
+    await withBoundHttp({ authentication: { signingKeys, ttlMs: 900 }, publicUrl }, async (mcp) => {
+      original = mcp.headers
+    })
+    const payload = original.Authorization!.slice('Bearer '.length).split('.')[0]!
+    const { expires } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    while (Date.now() <= expires) await new Promise((resolve) => setTimeout(resolve, 20))
+    await withBoundHttp({ authentication: { signingKeys }, publicUrl }, async (mcp) => {
+      const secrets: Secrets = new Map()
+      const first = secretStore('first', true)
+      const second = secretStore('second', false)
+      await storeCoordinationSecret(
+        first.provider,
+        secrets,
+        'first',
+        mcp.bindCredential,
+        first.policy,
+      )
+      const lost = coordinationSecretLost(secrets)
+      for (const other of [payload, `${payload}.`, `${payload}.${'A'.repeat(43)}`]) {
+        const answer = await postHttp(mcp, { Authorization: `Bearer ${other}` })
+        expect(answer.status).toBe(401)
+        expect(lost.aborted).toBe(false)
+      }
+      expect((await postHttp(mcp, original)).status).toBe(401)
+      expect(lost.reason).toMatchObject({ status: 503 })
+      // The next turn runs at another provider, which has its own secret for it.
+      await secrets.get('first')!.stop()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await storeCoordinationSecret(
+        second.provider,
+        secrets,
+        'second',
+        mcp.bindCredential,
+        second.policy,
+      )
+      expect(coordinationSecretLost(secrets).aborted).toBe(false)
+      expect((await postHttp(mcp, mcp.headers)).status).toBe(200)
+      await secrets.get('second')!.stop()
+    })
+  })
+
+  it.each([
+    { accepted: false },
+    { accepted: true },
+  ])('reads a bearer with an unknown key: earlier accepted=$accepted', async ({ accepted }) => {
+    const keyed = (id: string) => ({
+      signingKeys: { activeKeyId: id, keys: { [id]: id[0]!.repeat(48) } },
+    })
+    const proxy = await publicProxy()
+    const publicUrl = ({ port }: { port: number }) => {
+      proxy.forwardTo(port)
+      return `${proxy.url}/holder`
+    }
+    const headers: Array<Readonly<Record<string, string>>> = []
+    for (const id of ['run', 'other'])
+      await withBoundHttp({ authentication: keyed(id), publicUrl }, async (mcp) => {
+        headers.push(mcp.headers)
+      })
+    const [original, unknown] = headers
+    await withBoundHttp({ authentication: keyed('run'), publicUrl }, async (mcp) => {
+      const secrets: Secrets = new Map()
+      const { provider, policy } = secretStore('first', true)
+      await storeCoordinationSecret(provider, secrets, 'first', mcp.bindCredential, policy)
+      const lost = coordinationSecretLost(secrets)
+      if (accepted) expect((await postHttp(mcp, original!)).status).toBe(200)
+      expect((await postHttp(mcp, unknown!)).status).toBe(401)
+      expect(lost.aborted).toBe(!accepted)
+      await secrets.get('first')!.stop()
+    })
   })
 
   it.each([

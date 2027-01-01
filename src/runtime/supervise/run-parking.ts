@@ -93,6 +93,8 @@ interface ParkingContext {
   readonly parked: Promise<never>
   readonly park: (error: unknown) => void
   handingOff: boolean
+  /** The open ask for what finished workers hold, shared by every wait of the run. */
+  asked?: Promise<unknown>
   /** The root's wake waits in flight: a root awaiting its children's events runs no work of its own. */
   rootWakes: number
 }
@@ -282,9 +284,23 @@ export async function sleepScopeWait(
       }
       if (context.now() - idleSince < context.afterMs) continue
       // What an earlier process's finished workers still hold is asked for once more here.
-      const releases = heldScopes(context).map((held) => finishedWorkerReleases.get(held))
-      const asked = Promise.all(releases.map((release) => release?.settled()))
-      await Promise.race([asked, context.parked])
+      context.asked ??= Promise.all(
+        heldScopes(context).map((held) => finishedWorkerReleases.get(held)?.settled()),
+      ).finally(() => {
+        context.asked = undefined
+      })
+      const answered = new AbortController()
+      const end = sleep(
+        Math.max(0, wakeAt - context.now()),
+        AbortSignal.any([signal, answered.signal]),
+        false,
+      )
+      try {
+        await Promise.race([context.asked, end, context.parked])
+      } finally {
+        answered.abort()
+      }
+      if (signal.aborted) return
       const events = (await context.journal.loadTree(context.runId)) ?? []
       if (signal.aborted) return
       // An uncertain retained invocation can still be computing. It is not an idle run.
@@ -294,7 +310,10 @@ export async function sleepScopeWait(
       }
       const at = context.now()
       const waits = [...context.waits.values()]
-      if (waits.some((wait) => wait.wakeAt - at <= wait.floor)) continue
+      if (waits.some((wait) => wait.wakeAt - at <= wait.floor)) {
+        idleSince = undefined
+        continue
+      }
       await parkRun(context, waits, idleSince, events)
     }
   } finally {

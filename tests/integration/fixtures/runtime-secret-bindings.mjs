@@ -23,7 +23,9 @@ import './loopback-name.mjs'
 
 const [mode, certificate, key] = process.argv.slice(2)
 const RENEWAL_FAILS = ['renewal-unacknowledged', 'renewal-past-lease']
-const restarts = ['restart', 'restart-unacknowledged', 'restart-refused'].includes(mode)
+const REFUSED = ['restart-refused', 'restart-new-key']
+const restarts = ['restart', 'restart-unacknowledged', ...REFUSED].includes(mode)
+const turnStopped = Promise.withResolvers()
 const priorDelivery = ['legacy-store', 'local-claude', 'local-pi', 'trailing-dot'].includes(mode)
 const safeFailure = (text) =>
   String(text ?? '')
@@ -83,6 +85,7 @@ let prepared = false,
   renewalMisses = 0,
   earlierAccepted = false,
   earlierRefused = false,
+  turnCancelled = false,
   fileTurns = 0,
   committedAccepted = false,
   expiredRefusedWhileRetrying = false,
@@ -399,7 +402,7 @@ const api = createServer(async (request, response) => {
       if (
         (mode === 'renewal-unacknowledged' && !renewalMisses) ||
         (mode === 'renewal-past-lease' && Date.now() < issuedAt + 2600) ||
-        (['restart-unacknowledged', 'restart-refused'].includes(mode) && nativeTurns < 2) ||
+        (['restart-unacknowledged', ...REFUSED].includes(mode) && nativeTurns < 2) ||
         ['file-turns', 'renewal-refused'].includes(mode)
       ) {
         renewalMisses++
@@ -551,8 +554,35 @@ const api = createServer(async (request, response) => {
       )
       assert.ok(run)
       response.writeHead(200, { 'content-type': 'text/event-stream' })
+      if (run.status === 'running') {
+        response.write(run.frames)
+        await turnStopped.promise
+        response.end(run.ending)
+        return
+      }
       response.end(run.frames)
       return
+    }
+    if (REFUSED.includes(mode) && path.endsWith('/agents/run/cancel')) {
+      const run = [...nativeRuns.values()].find(
+        (candidate) => candidate.executionId === body.run.executionId,
+      )
+      const live = run?.status === 'running'
+      if (live) {
+        turnCancelled = true
+        run.status = 'cancelled'
+        run.frames += run.ending
+        turnStopped.resolve()
+      }
+      const { operationId, requestDigest } = body
+      const effect = live ? 'cancelled' : 'not_live'
+      return answer(response, 200, {
+        operationId,
+        requestDigest,
+        run: body.run,
+        status: 'accepted',
+        effect,
+      })
     }
     if (path.endsWith('/agents/run/stream')) {
       const backend = { ...creates.at(-1).backend, ...body.backend }
@@ -594,10 +624,49 @@ const api = createServer(async (request, response) => {
       }
       if (restarts) {
         const executionId = request.headers['x-execution-id'] ?? body.executionId
+        const sse = (frames, since = 0) =>
+          frames
+            .map(
+              ([event, data], index) =>
+                `id: ${since + index + 1}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+            )
+            .join('')
+        const common = { sessionId: body.sessionId, executionId }
+        const started = ['execution.started', { ...common, runControlRef: body.runControlRef }]
+        const run = {
+          executionId,
+          activeExecutionId: executionId,
+          latestExecutionId: executionId,
+          runControlRef: body.runControlRef,
+        }
+        if (REFUSED.includes(mode) && nativeTurns === 1) {
+          // This turn is at work when its box presents the earlier bearer, which has run out or
+          // has an unknown key. It ends only when it is cancelled.
+          const failed = { success: false, status: 'failed' }
+          const error = { error: 'cancelled', errorCode: 'NATIVE_PROCESS_EXIT', statusCode: 502 }
+          const usage = { inputTokens: 1, outputTokens: 1 }
+          const ending = [
+            ['result', { ...common, ...failed, ...error, usage }],
+            ['done', { ...common, ...failed }],
+          ]
+          const frames = sse([started])
+          nativeRuns.set(body.sessionId, {
+            ...run,
+            status: 'running',
+            frames,
+            ending: sse(ending, 1),
+          })
+          response.writeHead(200, { 'content-type': 'text/event-stream' })
+          response.end(frames)
+          const until = mode === 'restart-refused' ? issuedAt + 3100 : Date.now() + 200
+          await delay(Math.max(0, until - Date.now()))
+          const { status } = await rpc(`Bearer ${issued}`)
+          earlierRefused = status === 401
+          nativeTurns++
+          return
+        }
         if (nativeTurns) {
-          // The restarted coordinator of this mode no longer has the key of the earlier bearer.
-          const refuses = mode === 'restart-refused' && nativeTurns === 1
-          const unacknowledged = mode === 'restart-unacknowledged' || refuses
+          const unacknowledged = mode === 'restart-unacknowledged'
           if (!unacknowledged) {
             assert.ok(updates > 0)
             assert.notEqual(value, issued)
@@ -605,15 +674,13 @@ const api = createServer(async (request, response) => {
           }
           // Its proxy sends what it was last given: no re-key of the new value reached it.
           const accepted = await rpc(`Bearer ${unacknowledged ? issued : value}`)
-          assert.equal(accepted.status, refuses ? 401 : 200)
+          assert.equal(accepted.status, 200)
           assert.notEqual(accepted.body.result?.isError, true)
-          if (refuses) earlierRefused = true
-          else earlierAccepted = unacknowledged
+          earlierAccepted = unacknowledged
         }
         nativeTurns++
-        const common = { sessionId: body.sessionId, executionId }
-        const frames = [
-          ['execution.started', { ...common, runControlRef: body.runControlRef }],
+        const frames = sse([
+          started,
           [
             'result',
             {
@@ -625,20 +692,8 @@ const api = createServer(async (request, response) => {
             },
           ],
           ['done', { ...common, success: true, status: 'success', outcome: { type: 'completed' } }],
-        ]
-          .map(
-            ([event, data], index) =>
-              `id: ${index + 1}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
-          )
-          .join('')
-        nativeRuns.set(body.sessionId, {
-          status: 'completed',
-          executionId,
-          activeExecutionId: executionId,
-          latestExecutionId: executionId,
-          runControlRef: body.runControlRef,
-          frames,
-        })
+        ])
+        nativeRuns.set(body.sessionId, { ...run, status: 'completed', frames })
         response.writeHead(200, { 'content-type': 'text/event-stream' })
         response.end(frames)
         return
@@ -795,6 +850,7 @@ try {
           rekeyBeforeResumedDispatch,
           earlierAccepted,
           earlierRefused,
+          turnCancelled,
           failedAttempts: ended.failedAttempts,
           renewalMissed: renewalMisses > 0,
           issuerPolicyPreserved: assertPolicyIdentity(),
