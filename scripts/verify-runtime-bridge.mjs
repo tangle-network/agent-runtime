@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const BRIDGE = {
   repository: 'https://github.com/drewstone/cli-bridge.git',
-  commit: '8401cf9a814678b94697f7a9b49c99929e123327',
+  commit: '471cb8e464976504d1c12538c5a1155efa5708a3',
 }
 // Two plain strings: check-model-execution-boundary has to read where a fetch goes.
 const CLAUDE_ARCHIVE =
