@@ -102,6 +102,7 @@ export const finalJsonCases: readonly FinalJsonCase[] = [
     `5" x {"size":"3"","review":\n${bare}`,
     refused,
   ],
+  ['a quoted list cut off after its first key', `It sent "[{"review":\n${bare}`, refused],
   ['a list cut off after a later member', `{"checks":[\n{"id":1},\n${bare}`, refused],
 
   // Prose before an object that leaves no JSON open.
@@ -113,6 +114,7 @@ export const finalJsonCases: readonly FinalJsonCase[] = [
   ['an inch mark', `A 5" pipe fits:\n${bare}`, answer],
   ['an inch mark in brackets', `The pipe [5" wide] fits:\n${bare}`, answer],
   ['two quoted brackets', `It starts with a "{" or "[" sign:\n${bare}`, answer],
+  ['brackets quoted together', `The prefix "[{" starts a list of objects:\n${bare}`, answer],
 
   // What follows an answer without competing with it.
   ['program output', `${json(answer)}\nIt printed:\n${fence('', '42')}`, answer],

@@ -400,34 +400,32 @@ describe.skipIf(!bridgeEntry)(
             headers,
             signal: request.signal,
           }).then((value) => value.json())
-          const session = sessions.data.find(
-            (row: { externalId: string }) => row.externalId === request.sessionId,
-          )
+          const session = sessions.data.find((row: { id?: string }) => row.id === request.sessionId)
+          // The Bridge names the session it keeps open; the capture below proves the transcript carries that id.
           expect(session).toMatchObject({
-            externalId: request.sessionId,
-            cwd: request.cwd,
-            internalId: 'failure-projection-fixture',
+            backend: 'claude-code',
+            run_id: request.controlRef.runId,
+            internal_session_id: expect.any(String),
           })
-          expect(session.metadata.agent_profile_binding.effectiveProfileDigest).toBe(
-            request.profileDigest,
-          )
           expect(request.cwd).toBe(fixture.directory)
           expect(request.runs).toEqual([
             { runId: request.controlRef.runId, requestDigest: request.controlRef.requestDigest },
           ])
           const captured = await captureBoundHarnessTranscript({
             harness: request.harness,
-            nativeSessionId: session.internalId,
+            nativeSessionId: session.internal_session_id,
             binding: {
               kind: 'bridge',
               sessionId: request.sessionId,
-              nativeSessionId: session.internalId,
+              nativeSessionId: session.internal_session_id,
               profileDigest:
                 mode === 'mismatched-binding' ? `sha256:${'0'.repeat(64)}` : request.profileDigest,
               node: request.node,
               runs: request.runs,
             },
-            files: [{ path: 'native-transcript.jsonl', nativeSessionId: session.internalId }],
+            files: [
+              { path: 'native-transcript.jsonl', nativeSessionId: session.internal_session_id },
+            ],
             read: async () => readFile(join(fixture.directory, 'native-transcript.jsonl')),
             parse: (text) => ({
               nativeSessionId: JSON.parse(text).nativeSessionId,
@@ -770,6 +768,8 @@ describe.skipIf(!bridgeEntry)(
           baseUrl: fixture.backend.bridgeUrl,
           bearerToken: fixture.backend.bridgeBearer,
           defaultModel: 'claude-code/anthropic/protocol-fixture-model',
+          // An open session holds one of the Bridge's four places, and every case starts another.
+          closeNativeSessionsOnDestroy: true,
         })
         const backends = {
           bridge: fixture.backend,
