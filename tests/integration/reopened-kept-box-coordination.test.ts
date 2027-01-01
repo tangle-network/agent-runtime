@@ -1,6 +1,6 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
@@ -9,7 +9,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
-import type { SelectSeat } from '../../src/runtime/supervise/seat-chain'
+import { SeatPauseError, type SelectSeat } from '../../src/runtime/supervise/seat-chain'
 import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { testContinuation } from '../helpers/continuation'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
@@ -312,7 +312,13 @@ it('names a secret that was left until a later end of its manager deleted it', a
 function seatProvider(directory: string, name: string, workspaceCheckpoint: boolean) {
   const { secrets } = grantedSecrets()
   const base = durableRetainedProvider(join(directory, `${name}.json`), name)
-  const seat = { limited: false, deletes: true, turns: 0, onTurn: async () => {} }
+  const seat = {
+    limited: false,
+    deletes: true,
+    turns: 0,
+    onTurn: async () => {},
+    onDestroy: async () => {},
+  }
   const limitedTurns = new Set<string | undefined>()
   const unused = async () => {
     throw new Error('not used')
@@ -344,6 +350,10 @@ function seatProvider(directory: string, name: string, workspaceCheckpoint: bool
       await seat.onTurn()
       if (seat.limited) limitedTurns.add(turn.executionId)
       return await environment.dispatch!(turn)
+    },
+    destroy: async () => {
+      await seat.onDestroy()
+      return await environment.destroy!()
     },
     session: (id, options) => {
       const session = environment.session!(id, options)
@@ -382,6 +392,45 @@ function seatProvider(directory: string, name: string, workspaceCheckpoint: bool
   return { seat, stored, backend: { backend: 'provider' as const, provider } }
 }
 
+/** A manager with one seat at each of two providers. */
+const twoSeats = testAgentProfile('root', {
+  harness: 'claude-code',
+  model: {
+    provider: 'anthropic',
+    default: 'claude-opus-5-5',
+    metadata: { credentialSource: 'subscription' },
+  },
+  seats: [
+    {
+      harness: 'claude-code',
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      selector: { kind: 'all-eligible' },
+    },
+    {
+      harness: 'codex',
+      provider: 'openai',
+      model: 'gpt-6-sol',
+      selector: { kind: 'all-eligible' },
+      credentialSource: 'managed',
+    },
+  ],
+})
+
+/** The rows that end an environment, each of which its own provider must have admitted. */
+async function expectTeardownsAtTheirProvider(runDir: string, runId: string) {
+  const journal = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+  const admitted = journal.flatMap((event) =>
+    event.kind === 'execution-admitted' && event.admission.phase === 'environment'
+      ? [`${event.admission.provider} ${event.admission.environmentId}`]
+      : [],
+  )
+  for (const event of journal)
+    if (event.kind === 'environment-teardown')
+      expect(admitted).toContain(`${event.provider} ${event.environmentId}`)
+  return journal
+}
+
 it('takes back a secret it named as left at a provider that its manager then moved away from', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'moved-coordination-secret-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
@@ -397,31 +446,8 @@ it('takes back a secret it named as left at a provider that its manager then mov
       : { seat: 'second-seat', backend: second.backend }
   }
   const runId = 'moved-coordination-secret'
-  const profile = testAgentProfile('root', {
-    harness: 'claude-code',
-    model: {
-      provider: 'anthropic',
-      default: 'claude-opus-5-5',
-      metadata: { credentialSource: 'subscription' },
-    },
-    seats: [
-      {
-        harness: 'claude-code',
-        provider: 'anthropic',
-        model: 'claude-opus-5-5',
-        selector: { kind: 'all-eligible' },
-      },
-      {
-        harness: 'codex',
-        provider: 'openai',
-        model: 'gpt-6-sol',
-        selector: { kind: 'all-eligible' },
-        credentialSource: 'managed',
-      },
-    ],
-  })
   const open = async (operationId?: string) => {
-    const { result } = await supervisePursuit(profile, 'Do the work.', {
+    const { result } = await supervisePursuit(twoSeats, 'Do the work.', {
       pursuitId: runId,
       runId,
       runDir: join(directory, 'run'),
@@ -472,14 +498,112 @@ it('takes back a secret it named as left at a provider that its manager then mov
       runtime: 'first-provider',
     }),
   )
-  const journal = (await createFileRunContext(join(directory, 'run')).journal.loadTree(runId)) ?? []
-  const admitted = journal.flatMap((event) =>
-    event.kind === 'execution-admitted' && event.admission.phase === 'environment'
-      ? [`${event.admission.provider} ${event.admission.environmentId}`]
-      : [],
-  )
   // No provider was asked about an environment of the other one.
-  for (const event of journal)
-    if (event.kind === 'environment-teardown')
-      expect(admitted).toContain(`${event.provider} ${event.environmentId}`)
+  await expectTeardownsAtTheirProvider(join(directory, 'run'), runId)
 }, 120_000)
+
+it.each(['no checkpoint', 'a checkpoint'] as const)(
+  'goes back to its first provider after a restart while the second has no seat left (%s)',
+  async (left) => {
+    const parent = await mkdtemp(join(tmpdir(), 'restarted-at-another-provider-'))
+    onTestFinished(() => rm(parent, { recursive: true, force: true }))
+    const { coordination } = publicCoordination()
+    const runId = 'restarted-at-another-provider'
+    const lived = join(parent, 'lived')
+    const restarted = join(parent, 'restarted')
+    await mkdir(lived)
+    const open = async (
+      directory: string,
+      first: ReturnType<typeof seatProvider>,
+      selectSeat: SelectSeat,
+      signal: AbortSignal,
+      accepted: boolean,
+    ) =>
+      await supervisePursuit(twoSeats, 'Do the work.', {
+        pursuitId: runId,
+        runId,
+        runDir: join(directory, 'run'),
+        backend: first.backend,
+        driverBackend: first.backend,
+        selectSeat,
+        budget: { maxTokens: 1000, maxIterations: 20 },
+        driverRetry: { transientOutageMs: 0, initialBackoffMs: 0, maxBackoffMs: 0 },
+        continuation: testContinuation(),
+        maxDepth: 0,
+        teardownConfirmMs: 0,
+        coordination,
+        finalizer: () => 'done',
+        deliverable: { check: async () => accepted && first.seat.turns > 0 },
+        signal,
+      }).catch(() => undefined)
+    const noSeat = () => new SeatPauseError(new Date(Date.now() + 200).toISOString())
+
+    // Both seats reach their limit, and the process dies in the pause that follows.
+    const died = new AbortController()
+    let copied: Promise<void> | undefined
+    const die = async () => {
+      copied ??= cp(lived, restarted, {
+        recursive: true,
+        filter: (path) => !basename(path).startsWith('supervise.lock'),
+      })
+      await copied
+      died.abort(new Error('the process died'))
+    }
+    const before = [
+      seatProvider(lived, 'first-provider', true),
+      seatProvider(lived, 'second-provider', left === 'a checkpoint'),
+    ] as const
+    for (const { seat } of before) seat.limited = true
+    // At this point the checkpoint is journaled and the delete is not.
+    if (left === 'a checkpoint') before[1].seat.onDestroy = die
+    await open(
+      lived,
+      before[0],
+      async ({ stageIndex, excludedSeatIds }) => {
+        if (excludedSeatIds.length === 0)
+          return stageIndex === 0
+            ? { seat: 'first-seat', backend: before[0].backend }
+            : { seat: 'second-seat', backend: before[1].backend }
+        if (stageIndex === 0) return { resumeAt: new Date(Date.now() + 3_600_000).toISOString() }
+        if (left === 'no checkpoint') await die()
+        throw noSeat()
+      },
+      AbortSignal.any([died.signal, AbortSignal.timeout(40_000)]),
+      false,
+    )
+    expect(copied).toBeDefined()
+    expect(before[1].seat.turns).toBe(1)
+
+    // The restarted process never gets a seat, and so no handle, at the second provider.
+    const first = seatProvider(restarted, 'first-provider', true)
+    const opened = await open(
+      restarted,
+      first,
+      async ({ stageIndex }) => {
+        if (stageIndex === 0) return { seat: 'first-seat', backend: first.backend }
+        throw noSeat()
+      },
+      AbortSignal.timeout(40_000),
+      true,
+    )
+    const journal = await expectTeardownsAtTheirProvider(join(restarted, 'run'), runId)
+    expect(
+      journal.flatMap((event) => (event.kind === 'seat-paused' ? [event.detail ?? ''] : [])),
+    ).not.toContainEqual(expect.stringContaining('seat switch waits'))
+    expect(opened?.result.kind, JSON.stringify(opened?.result)).toBe('winner')
+    // Its computer there still stands, and the result says so.
+    const there = journal.flatMap((event) =>
+      event.kind === 'execution-admitted' &&
+      event.admission.phase === 'environment' &&
+      event.admission.provider === 'second-provider'
+        ? [event.admission.environmentId]
+        : [],
+    )[0]
+    expect(opened?.result.teardownUnconfirmed).toContainEqual(
+      expect.objectContaining({
+        kept: [{ provider: 'second-provider', environmentId: there, keptFor: 'evidence' }],
+      }),
+    )
+  },
+  120_000,
+)
