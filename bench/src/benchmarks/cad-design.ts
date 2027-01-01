@@ -359,7 +359,7 @@ export function createCadDesignAdapter(): RuntimeBenchmark {
         stderr = r.stderr
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        return { passed: false, score: 0, notes: `compile failed: ${msg.slice(0, 300)}`, raw: build }
+        return { passed: false, score: 0, notes: `compile failed: ${msg.slice(0, 300)} (OpenSCAD ${build.openscad})`, raw: build }
       }
 
       // Render a PNG alongside (the artifact run-capsule animates). Non-fatal.
@@ -377,7 +377,7 @@ export function createCadDesignAdapter(): RuntimeBenchmark {
       try {
         stl = await readFile(stlPath, 'utf8')
       } catch {
-        return { passed: false, score: 0, notes: 'compiled but produced no STL (empty geometry)', raw: build }
+        return { passed: false, score: 0, notes: `compiled but produced no STL (empty geometry) (OpenSCAD ${build.openscad})`, raw: build }
       }
       const volumes = Number(/Volumes:\s*(\d+)/.exec(stderr)?.[1] ?? '1')
       const geo = measureStl(stl, volumes)
