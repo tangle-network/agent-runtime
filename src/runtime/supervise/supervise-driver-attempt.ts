@@ -205,8 +205,9 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
       releaseTranscriptHold()
     }
   }
-  // Evidence debt is terminal even when the original turn failed transiently: retrying could
-  // spend again while the previous attempt has no durable capture receipt.
+  // A missing receipt is terminal even when the original turn failed transiently: retrying could
+  // spend again while nothing says what became of the previous attempt's transcript. A receipt that
+  // names a transcript which could not be saved is enough: the lead's turn and its answer stand.
   if (unrecorded !== undefined) throw unrecorded
   // Its turn had no coordination tools. The cause decides the retry, as if the turn never started.
   if (credentialLost.aborted) throw credentialLost.reason

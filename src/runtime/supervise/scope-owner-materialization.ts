@@ -455,8 +455,6 @@ export async function recordScopeOwnerHarnessTranscript(
       blobs: state.blobs,
       now: state.now,
     })
-    if (harnessTranscript.status === 'unavailable' && capture.status !== 'unavailable')
-      throw new ValidationError('manager transcript capture could not be persisted')
   })
 }
 

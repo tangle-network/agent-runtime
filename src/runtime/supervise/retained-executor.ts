@@ -118,7 +118,8 @@ export interface RetainedExecutorContext extends Partial<CarriedModelSelection> 
   readonly storeBinaryText?: BinaryTextStore
   /** Keeps what a turn streams in the run's files until its result holds it. */
   readonly openList?: ResultBlobStore['openList']
-  /** Persist an invocation's capture before its provider environment can be destroyed or reused. */
+  /** Persist an invocation's capture before its provider environment can be destroyed or reused.
+   *  Throws {@link TranscriptNotSavedError} for a copy to save again. */
   readonly onHarnessTranscript?: (
     task: unknown,
     capture: HarnessTranscriptCapture,
@@ -635,6 +636,10 @@ export interface EvidencePendingEvent {
   seq: number
   at: string
 }
+
+/** A transcript was read and could not be saved, and its record names that gap. The turn's result
+ *  stands; the copy is saved again before its environment is destroyed. */
+export class TranscriptNotSavedError extends Error {}
 
 /**
  * Local observation stopped; the retained provider execution has no accepted terminal result.
