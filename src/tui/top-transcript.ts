@@ -123,14 +123,19 @@ export async function readTopAgentHistory(
     })
   const outRef = node?.outRef ?? worker.outRef
   const result = blobs && outRef && worker.endedAt ? await blobs.get(outRef) : undefined
-  if (result !== undefined && result !== null)
+  if (result !== undefined)
     progress.push({
       at: worker.endedAt!,
       event: {
         kind: 'notice',
         provenance: 'recorded-result',
         source: `result ${outRef}; Runtime ResultBlobStore`,
-        text: typeof result === 'string' ? result : JSON.stringify(result, null, 2),
+        text:
+          typeof result === 'string'
+            ? result
+            : result === null
+              ? 'The worker finished without a result value.'
+              : JSON.stringify(result, null, 2),
       },
     })
   return [...rows, ...progress]

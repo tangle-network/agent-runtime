@@ -439,6 +439,7 @@ test('Router canonical records preserve user messages and tool pairs without a n
     const packets = await (await fetch(`${lostUrl}/stream`)).text()
     expect(packets).not.toContain('event: unavailable')
     expect(packets).toContain('"recorded-result"')
+    expect(packets).toContain('The worker finished without a result value.')
     expect(packets).toContain('event: end')
     // A later attempt must not inherit the old result, transcript or completion time.
     const journal = new FileSpawnJournal(join(runs, runId, 'spawn-journal.jsonl'))
