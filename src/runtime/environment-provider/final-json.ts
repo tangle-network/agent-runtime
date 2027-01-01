@@ -13,7 +13,7 @@
  *    body is an object or a list of them. Nothing may follow a list or scalar, because prose holds
  *    those too (`[1]` is also a citation). A cut-off last fence never falls back to an earlier one.
  * 4. With no ```json fence, a line-start object that ends the message, unless it is a member of a
- *    list that was cut off.
+ *    list or of another object that was cut off.
  *
  * cli-bridge `src/runs/final-json.ts` holds the same function for the runs it settles itself.
  * `pnpm run verify:runtime-bridge` settles one set of messages through both and fails if they differ.
@@ -43,21 +43,33 @@ export function finalJson(message: string): unknown {
       throw new SyntaxError('JSON may follow the last json fence')
     return value
   }
-  // Only a message that ends with `}` can end with an object; checking that first keeps a long
-  // unclosed prefix from costing one full parse per line. Last line-start `{` first.
-  if (text.endsWith('}'))
-    for (let i = text.lastIndexOf('\n{'); i > 0; i = text.lastIndexOf('\n{', i - 1)) {
-      let value: unknown
-      try {
-        value = parseFinite(text.slice(i + 1))
-      } catch {
-        continue
-      }
-      if (OPEN_LIST.test(text.slice(0, i).trimEnd()))
-        throw new SyntaxError('JSON is cut off before its end')
-      return value
-    }
+  const start = text.endsWith('}') ? lastObjectStart(text) : 0
+  if (start > 0 && text[start - 1] === '\n') {
+    const value = parseFinite(text.slice(start))
+    if (OPEN_LIST.test(text.slice(0, start).trimEnd()))
+      throw new SyntaxError('JSON is cut off before its end')
+    return value
+  }
   return parseFinite(text)
+}
+
+/**
+ * Where the object closed by the last `}` starts, or 0. One pass pairs the braces, so a long list costs
+ * no parse per line. A JSON string holds no raw newline, so a quote left open in prose ends with its line.
+ */
+function lastObjectStart(text: string): number {
+  const open: number[] = []
+  let start: number | undefined
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]
+    if (char === '\n') quoted = false
+    else if (char === '"') quoted = !quoted
+    else if (quoted) i += char === '\\' && text[i + 1] !== '\n' ? 1 : 0
+    else if (char === '{') open.push(i)
+    else if (char === '}') start = open.pop()
+  }
+  return start ?? 0
 }
 
 /** Where a JSON object starts, empty, complete or cut off, also when quoted with `>`. */
@@ -66,8 +78,8 @@ const LATER_OBJECT = /\{[\s>]*(?:["}]|$)/
  *  It opens a line, and its label holds no backtick: ```x``` inside a sentence opens nothing. */
 const OTHER_CODE =
   /\n[ \t>]*```(?!json)[^\s`][^\n`]*\n(?![\s>]*(?:\[[\s>]*)?\{[\s>]*["}])[\s\S]*?```/gi
-/** What stands before a member of a list whose end is missing. Prose that ends so is refused. */
-const OPEN_LIST = /(?:\[|[}\]"],)$/
+/** What stands before a member of a list or object whose end is missing. Prose that ends so is refused. */
+const OPEN_LIST = /(?:\[|[}\]"],|":)$/
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
