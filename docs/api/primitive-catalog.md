@@ -15,7 +15,7 @@ Every subpath this package declares in `package.json` `exports`. Reach for these
 
 ### Root — task lifecycle, conversation, RSI verbs, observability
 
-Import from `@tangle-network/agent-runtime` — 242 exports.
+Import from `@tangle-network/agent-runtime` — 240 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -47,8 +47,6 @@ Import from `@tangle-network/agent-runtime` — 242 exports.
 | `loopEventToOtelSpan` | function | Convert a LoopTraceEvent into an OtelSpan for export. |
 | `officialGepa` | function | Build a complete method backed by GEPA's official Optimize Anything API. |
 | `officialSkillOpt` | function | Build a complete method backed by Microsoft's official SkillOpt trainer. |
-| `padSpanId` | function | The span-id counterpart of {@link toW3CTraceId}: 16 hex characters, same three rules. |
-| `padTraceId` | function | THE rule for putting an id on the wire as a trace id. Every producer calls |
 | `priceTokens` | function | What the Router would charge for this work at the model's base rates, or undefined when it |
 | `readinessServerSentEvent` | function | Serialize a `KnowledgeReadinessReport` as a Server-Sent Event string. |
 | `reflectiveGenerator` | function | Cheap no-sandbox `CandidateGenerator` (the `shots=1` setting): draft surface edits via the improvement adapter and apply them as one coherent candidate. |
@@ -147,12 +145,11 @@ Import from `@tangle-network/agent-runtime` — 242 exports.
 
 ### Vertical agent — manifest + surface proposal source
 
-Import from `@tangle-network/agent-runtime/agent` — 30 exports.
+Import from `@tangle-network/agent-runtime/agent` — 27 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
 | `assertProfileMaterializes` | function | Throw when the CHOSEN HARNESS has no control for a dimension the profile asks for. |
-| `createSandboxAct` | function | Build an `AgentRuntime.act` implementation backed by a single prod-profile |
 | `createSurfaceImprovementProposer` | function | Resolve each finding to a real surface and draft a detached patch candidate. |
 | `defineAgent` | function | Construct a validated agent manifest. Throws `AgentManifestError` |
 | `renderSurfaceIssues` | function | Format a list of surface validation issues into a human-readable error string. |
@@ -165,15 +162,14 @@ Import from `@tangle-network/agent-runtime/agent` — 30 exports.
 | `DefineProfileMaterializationContractOptions` | interface | Input for declaring a run path's profile-axis support. |
 | `ProfileMaterializationContract` | interface | Declares which AgentProfile axes a concrete run path really carries. |
 | `ProfileMaterializationIssue` | interface | One changed AgentProfile axis that would be dropped by a run path. |
-| `SandboxActComposeOverrides` | interface | Per-persona profile-merge slots applied over the base profile (§1.5: the caller authors the |
 | `SurfaceValidationIssue` | interface | Validate that every declared surface exists on disk under `repoRoot`. |
 | `ValidateProfileMaterializationOptions` | interface | Input for checking a candidate diff against a run path. |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AgentRubric`, `AgentRunContext`, `AgentRunInvocation`, `AgentRuntime`, `AnalystConfig`, `CreateSandboxActOptions`, `CreateSurfaceImprovementProposerOptions`, `DraftPatchInput`, `DraftPatchOutput`, `JudgeConfig`, `ResolvedSurface`, `RubricDimension`, `SurfaceImprovementEdit`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AgentRubric`, `AgentRunContext`, `AgentRunInvocation`, `AgentRuntime`, `AnalystConfig`, `CreateSurfaceImprovementProposerOptions`, `DraftPatchInput`, `DraftPatchOutput`, `JudgeConfig`, `ResolvedSurface`, `RubricDimension`, `SurfaceImprovementEdit`.
 
 ### Product chat turns — edge-safe streaming, persistence, and stable execution IDs
 
-Import from `@tangle-network/agent-runtime/durable` — 161 exports.
+Import from `@tangle-network/agent-runtime/durable` — 162 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -189,6 +185,7 @@ Import from `@tangle-network/agent-runtime/durable` — 161 exports.
 | `observerRecordDigest` | function | Compute the canonical SHA-256 digest for an unsigned observer record. |
 | `openDerivationLedger` | function | Open a content-addressed derivation ledger. `derive(request, run)` returns the published |
 | `projectPursuit` | function | Fold one append-only execution journal into a deterministic operator projection. |
+| `pursuitRunTotals` | function | What a run used over all its attempts, or `undefined` when the projection has no such run. Pass |
 | `readFailureRecord` | function | Read the most recent failure record, or `undefined` when the directory holds none. |
 | `readRootStream` | function | Every committed line of the root stream, in order, or `undefined` when there is no file. A |
 | `readRootStreamReceipt` | function | The receipt for the root stream a run directory holds, recomputed from the file's bytes, or |
@@ -390,7 +387,7 @@ Import from `@tangle-network/agent-runtime/placement` — 12 exports.
 
 ### Intelligence SDK — Observe + provable-OFF billing
 
-Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
+Import from `@tangle-network/agent-runtime/intelligence` — 166 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -418,7 +415,6 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 | `isIntelligenceOff` | function | True when these settings admit NO intelligence spawn — the passthrough |
 | `manifestFromProfile` | function | Lower the EXISTING plane wire (`CertifiedProfile`) into a `CapabilityManifest`. |
 | `optimizationActivationReceiptFromMetadata` | function | Read and verify the optimizer evidence carried by a measured proposal. |
-| `parseCandidateProfileMaterialization` | function | Parse and check every native file hash plus both canonical document digests. |
 | `prepareAgentImprovementProfileActivation` | function | Compare product-owned profiles with an exact measured transition and prepare |
 | `proposeAgentImprovement` | function | Analyze, search, then remeasure the resulting exact candidate before proposing it. |
 | `proposeAgentProfileImprovement` | function | Search one profile, then independently measure its exact states before proposing. |
@@ -510,7 +506,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1114 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -520,7 +516,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `aggregateProviderModelRosterEvidence` | function | Read the exact snapshots served to an explicitly approved roster from the owned journal. |
 | `allWorkersStalled` | function | "Everyone is stuck." Fires when every live worker reads `stalled` — no metered activity for |
 | `analystsFromRegistry` | function | Adapt an `agent-eval` `AnalystRegistry` into the lens shape `supervise({ analysts })` takes. |
-| `analyzeTrace` | function | Collect the source's spans and run the agent-eval batch analyzers over them under one `runId`. |
+| `answerGate` | function | Answer one gate visit from any process that can write the run directory. The first outcome stands: |
 | `anyOf` | function | Stop when ANY rule stops — the ordinary composition (each rule is a separate reason to end). |
 | `anytimeReport` | function | Derive anytime metrics from waterfall spans. `targets` are the satisficing score |
 | `areaUnderCurve` | function | Mean of a best-so-far curve — the anytime AUC when the curve is normalized to [0,1]. Higher = |
@@ -538,7 +534,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `bestSoFar` | function | The best-so-far fold — the ONE definition of "how good was the run after k results", shared by |
 | `bindGraphProfileText` | function | Read and replace only admitted authored text. The normal graph loader resolves the |
 | `bindScopeRetainedOwnerProvider` | function | Bind the provider that owns native stop, checkpoint and environment acknowledgements. |
-| `boxSurfaceReader` | function | A {@link SurfaceReader} over a sandbox box's filesystem — the same `box.fs.read` seam |
+| `board` | function | Members on separate artifacts who read each other's notes between rounds. `budget` counts shots |
 | `breadthStrategy` | function | BREADTH: K independent rollouts (each own artifact), verifier picks the best. |
 | `buildSteerContext` | function | Build the `SteerContext` a combinator reads to steer (its `loopUntil.until`, `widen` gate, any |
 | `cancelRun` | function | Request the cancellation of the WHOLE run, idempotently, and return the operation's current |
@@ -553,20 +549,16 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `checkProgramDigest` | function | The canonical digest of a check program's files: the digest a record names a program by. |
 | `claimRetainedInteractiveControl` | function | Acquire provider-issued write authority without reading authority from status. |
 | `claimsAuthority` | function | True when `text` carries a phrase reserved for the run's authority. Both sides are normalised |
-| `closingWorkerNote` | function | The worker's closing commentary off a local harness run: the TAIL of its |
 | `collectAgentTurn` | function | Drain a `streamAgentTurn` stream (or any `RuntimeStreamEvent` stream that |
 | `compareCheckOutcomes` | function | The selection order: crash < ran; then official pass-fraction; authored guesses only |
 | `compileSearchSpec` | function | Compile a spec onto exactly one existing call. Every refusal names the axis or input and what |
-| `completionAuthorizes` | function | Decide whether a `CompletionVerdict` may end the node under the policy: authority scales with the verdict's determinism, and probabilistic verdicts must clear `minConfidence`. |
 | `composeCheckSources` | function | Concatenate check sources (official first by convention — ordering does not affect |
 | `composeReentryTask` | function | The task a re-entered driver receives: what changed, why it re-entered, and its objective. |
-| `composeWorkerEvidence` | function | Compose the settle evidence block. Section order is priority order under the |
 | `computeFindingId` | function | Compute the stable finding_id from the identity-defining fields. |
 | `connectRemoteSupervisor` | function | Connect with the server's readOnly URL and protected headers; credentials never enter a profile. |
 | `connectRemoteSupervisorControl` | function | Connect with the dedicated /control capability, keeping credentials on the protected transport. |
 | `connectStdioMcp` | function | Spawn a trusted host command, complete the stdio MCP handshake, and return |
 | `contentAddress` | function | Stable content address shared by result and trace artifacts. |
-| `copyUntrackedIntoClone` | function | Copy every untracked file of `sourceDir`'s working tree — including git-ignored |
 | `costReceiptFromUsage` | function | Map Runtime usage into Eval's canonical paid-call receipt without inventing cache classes. |
 | `createActivityLog` | function | Create a bounded activity ring. `limit` caps memory for a worker that runs thousands of tools. |
 | `createAgentEnvironmentProviderRegistry` | function | Create a registry that resolves provider names to concrete provider instances. |
@@ -574,6 +566,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `createChatSessionStore` | function | In-memory, process-local conversation store with detached reads and writes. |
 | `createCodeModeTools` | function | Present an existing authorized tool set as code mode. This is used by Runtime's |
 | `createCodexRolloutStoreReader` | function | Open an incremental reader over a codex store. |
+| `createEnvironmentPlaces` | function | Create a bound on open worker environments. Pass it as `environmentPlaces` to read `open`, |
 | `createEventBus` | function | Create the child→parent coordination bus: one typed pipe for settled outputs, questions, and analyst findings, with a priority-ordered pull queue and a pass-through subscribe lane. |
 | `createExecutor` | function | The single built-in executor factory. Picks a leaf backend by data (`config.backend`), |
 | `createExecutorRegistry` | function | The open resolver/registry. Pre-registers the three built-ins under their |
@@ -611,10 +604,9 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `defaultToolDetectors` | function | The default online panel for a tool-call pipe: a worker repeating the same call, or hammering |
 | `defineLeaderboard` | function | Assemble a declarative spec (`cases` + `prompt` + `score`) into a runnable |
 | `definePersona` | function | Build a frozen `Persona`. Fails loud on the executors-supplied invariant: a persona with |
-| `defineStrategy` | function | Author a Strategy from the composable steps — the open, compact way. |
+| `defineStrategy` | function | Author a Strategy from the composable steps — the open, compact way. `scoring` is what its |
 | `delegate` | function | Delegate an INTENT to a default authoring supervisor and return its `SupervisedResult` unchanged. |
 | `depthStrategy` | function | DEPTH: one persistent artifact, carried across analyst-steered shots. |
-| `deterministicCompletion` | function | Completion for a DETERMINISTIC check (build/test/lint/citation/proof): done iff the check |
 | `digestOfGraph` | function | Digest of a runnable graph exactly as the registry stores it — the value |
 | `envKeyProvider` | function | The env-backed provider: reads the (dotenvx-loaded) process env. Empty / |
 | `equalKOnCost` | function | Assert the arms are comparable at EQUAL conserved COST (tokens + usd), NOT raw iteration |
@@ -626,7 +618,6 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `flatWidenGate` | function | The flat default `ScopeWidenGate` — never widens, keeping the R2 selector≠judge collision |
 | `formatPromptHandle` | function | The string form of a handle: `<surface>/v<n>`. |
 | `freeSlots` | function | Free worker slots under a simultaneity cap: `cap - live`, floored at 0, or `null` when there is |
-| `fsSurfaceReader` | function | A {@link SurfaceReader} over the local filesystem, for worktree/local workers. Every path — |
 | `gateOnDeliverable` | function | Wrap an `Executor` so its settlement `valid` reflects the deliverable check, not the |
 | `getSqlSnapshotBlobFields` | function | Copy selected fields from a verified SQL snapshot. |
 | `gitWorkspace` | function | A `Workspace` over a git checkout: materialize an isolated worktree at `ref`, commit produced changes (conflict-aware), and read `head` — hooks disabled, identity pinned. |
@@ -642,14 +633,11 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `harnessTranscriptArtifact` | function | Rehydrate the exact persisted transcript a receipt points at, or `undefined` when the receipt |
 | `harnessUsageIsEmpty` | function | True when a report states any spend at all. |
 | `harvestCorpus` | function | Batch the selected observation implementation over completed runs and retain its findings. |
-| `harvestSurfaceDiffs` | function | Re-read every mounted (and watched) surface and report the ones whose settled state differs from |
 | `inlineSandboxClient` | function | Adapt an `ExecutorFactory` into a `SandboxClient` for `runAgentRounds`. The factory is |
 | `inProcessSandboxClient` | function | Adapt a single `onPrompt(prompt, ctx)` callback into a `SandboxClient` for |
 | `isPeerMailEnvelope` | function | True when `value` is an envelope this runtime produced. The worker inbox parses with this, so a |
-| `jjWorkspace` | function | A jj-backed `Workspace` (Jujutsu, colocated with git for the durable remote). |
 | `kernelPromptRegistry` | function | The kernel's seeded registry: every surface the runtime's own builders derive from. A caller |
 | `leaderboard` | function | Aggregate a fleet of records into the ranked, multi-axis report. Pure — no IO, deterministic. |
-| `legacySupervisorRunDir` | function | Where a pre-rename writer put the same run (`<root>/.loops/supervisor/<id>`). Readers that must |
 | `listGraphRuns` | function | All records, newest last. |
 | `loadGraph` | function | Read the exact content-addressed graph, including non-executable observations. |
 | `loadGraphFile` | function | Compile canonical YAML/JSON to content-addressed graph data. Host resolvers may perform I/O. |
@@ -659,6 +647,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `lookupGraph` | function | The designer's lookup: replay the known-good graph for this task shape, or |
 | `loopCampaignDispatch` | function | Adapter for plain `runCampaign` scenarios. This is the Runtime-side pair for |
 | `loopDispatch` | function | Adapter for `runProfileMatrix` (profile is an axis). Returns a |
+| `loopLessons` | function | What the next run of a loop can learn from a settled one, as corpus records under `area: loop`. |
 | `loopUntil` | function | `loopUntil(seed, spec)` — one `step` child per round; `fold` accumulates each settlement into |
 | `makeFinding` | function | Convenience factory: produce a fully-formed AnalystFinding with the |
 | `mapExecutorResult` | function | Transform a Runtime executor's terminal artifact without losing its private |
@@ -703,6 +692,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `readBoundHarnessSessions` | function | Compatibility entry. The shared reader owns native-family integrity; Runtime |
 | `readCodexRolloutSession` | function | Read one rollout's rows into a session record. |
 | `readDeclaredCheck` | function | Read the check once. `result` is the submitted result, absent for a read of the run's state. |
+| `readGateDecisions` | function | Every gate visit asked in this directory, oldest first, each with its outcome once it has one. |
 | `readGraphProfile` | function | Read the exact executable profile owned by one inline graph node. Refuses shared YAML, |
 | `readGraphStrings` | function | Node id → its prompt string, for each node whose prompt is its own and unshared: an anchored |
 | `readHarnessTranscriptSessions` | function | Resolve complete native sessions for one exact Runtime execution. The existing capture reader |
@@ -737,7 +727,6 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `resolveHarnessTranscriptCapture` | function | Read native metadata without archive I/O, or verify retained bytes before projecting bounded text. |
 | `resolveMcpServerLaunch` | function | Resolve a profile MCP server's `args`/`env` config values (interface ≥0.40 |
 | `resolveSandboxClient` | function | Resolve a `SandboxClient` for the chosen backend. The generic, dep-light core |
-| `resolveSecretEnv` | function | Resolve a declared secret-env map into the real env entries for a server |
 | `retainHarnessTranscript` | function | Describe already-verified retention, without reading the environment or copying archive bytes. |
 | `rollingDispatch` | function | Run the refilling dispatch loop over `scope` until the queue is dry (or a stop fires) and every |
 | `routeDrawIndex` | function | The index a routes edge's seeded draw picks among `count` elements on one firing of the edge: |
@@ -757,15 +746,12 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `sandboxCheckRunner` | function | Default CheckRunner backend: pipes the check program into `python3` over the sandbox |
 | `sanitizeMcpToolSchema` | function | Coerce an MCP inputSchema to an OpenAI-tool-valid top-level object schema. |
 | `searchSpecDigest` | function | The canonical digest of a spec: equal for two specs that mean the same, different otherwise. |
-| `secretEnvOfMcpServer` | function | Read (and validate) a server entry's declared secret-env map, if any. |
 | `selectBestIndex` | function | Argmax by `compareCheckOutcomes`, FIRST index wins ties (deterministic; with zero |
 | `selectValidWinner` | function | The single content-free valid-only winner selector. Among the gated-VALID children only |
-| `sentinelCompletion` | function | Completion for a sandbox-agent node: done iff the latest output carries the node's stop |
 | `serveCoordinationMcp` | function | Stand up the existing coordination tools with bounded HTTP access over one live scope. |
 | `setGraphProfile` | function | Materialize a measured profile in its owning node. Other source bytes and graph semantics |
 | `setGraphStrings` | function | Replace the named nodes' prompt strings in the graph's text and leave every other byte as it |
 | `settledToIteration` | function | The step-8 merge-boundary adapter (M4): rehydrate a `Settled.done` into the kernel's |
-| `settledWorkerOut` | function | What a settled worker exposes as its output artifact (the blob the brain's |
 | `sharedBoxPlacement` | function | Place accepted workers as processes in a pool of shared Sandbox boxes. |
 | `sharedBoxRefusal` | function | Why a shared box cannot carry `profile`, or `undefined` when it can. |
 | `sharedWorkerClientName` | function | The router client name of the worker that runs supervised node `nodeId`. |
@@ -773,7 +759,6 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `startRetainedInteractiveRun` | function | Start one retry-safe native coding-agent TUI without dispatching a headless turn. |
 | `startRetainedRun` | function | Dispatch one replayable run. Intent is durable before create; the promise resolves after dispatch is durable. |
 | `startRetainedRunInEnvironment` | function | Fresh session in an existing environment. A same-chat turn uses `continueNative`. |
-| `stopSentinel` | function | A unique, attributable stop sentinel for a node (ralph-loop style). Deterministic from the |
 | `storedGraphDigests` | function | Digests present on disk (integrity probe for tests and audits). |
 | `strategyTournament` | function | The tournament on one split, projected from the ledger: each settled cell's final attempt, |
 | `streamAgentTurn` | function | Run ONE agent turn on any backend kind and stream its events. Yields the |
@@ -797,7 +782,6 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `widen` | function | `widen(spec)` — the streaming spawn-on-completion driver. Spawns the seed lineages, then REACTS |
 | `withRunContext` | function | Hold a run context's ownership (when it has any) across the whole run, releasing after. |
 | `withRuntimeLimits` | function | Run `fn` with `limits` set for every call it makes, sync or async. An enclosing scope's limits |
-| `withUntrackedArtifacts` | function | Wrap a `Workspace` so every `materialize` (the per-worker `git clone` inside |
 | `workerFromBackend` | function | Build the worker seam from a backend (WHERE workers run) + an optional completion oracle (the |
 | `workerFromInteractiveProvider` | function | Build a `MakeWorkerAgent` that starts one provider-owned native TUI per worker. A Scope supplies |
 | `workerInboxFileFromEventDir` | function | Same, addressed from an already-known run directory (the reader's usual entry point). |
@@ -823,7 +807,6 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `delegatesWorkerBriefPrompt` | const | Default DELEGATES-edge directive: the standing instruction a worker receives with every |
 | `dumbContinuationFailPrompt` | const | Default DUMB steering continuations — the pass/fail-only control re-expressed as data: two |
 | `dumbContinuationPassPrompt` | const | The pass branch of the dumb steering control — see {@link dumbContinuationFailPrompt}. |
-| `EVIDENCE_MAX_CHARS` | const | Hard cap on one worker's evidence block so the brain's context cannot blow up. |
 | `graphCheckWhenSchema` | const | The final check's condition. It reads settled results only: the run that a counter counts is |
 | `graphFileNeedSchema` | const | Portable provider selection; credentials and concrete connection IDs belong to the host. |
 | `graphFileSchema` | const | Authoring envelope. Canonical profiles and topology are validated by their existing owners. |
@@ -832,14 +815,13 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `HARNESS_TRANSCRIPT_READ_LIMITS` | const | One native capture/read bound per child; replay resolves references rather than copying bytes. |
 | `HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS` | const | The longest a settle waits for an executor's final transcript. The provider executor's own |
 | `MAX_LIMIT_SECONDS` | const | Longest finite duration a limit accepts: Node's largest timer delay (2**31-1 ms), in seconds. |
-| `mcpSecretEnvMetadataKey` | const | The `AgentProfileMcpServer.metadata` key the declarative secret-env map |
 | `naiveContinuationPrompt` | const | Default NAIVE steering continuation — the no-signal control re-expressed as data: the same |
-| `NOTE_MAX_CHARS` | const | Cap on the worker's closing note inside the evidence block. |
 | `PEER_MAIL_WIRE_KEY` | const | The wire property carrying an envelope to a worker inbox. Deliberately its OWN discriminant: |
 | `peerMailVerbNames` | const | The tool names a mail capability endpoint serves. It serves NOTHING else. |
 | `portableContinuationPolicySchema` | const | The canonical policy admission, restricted to portable JSON rather than host callbacks. |
 | `questionEscalationTargets` | const | Where a question this driver cannot answer goes next. `answer_question` accepts these and |
 | `refine` | const | Built-in `Strategy`: attempt → `observe()` reads the trace → steer the next attempt → repeat (deepen one lineage). |
+| `relay` | const | One artifact, a new worker every leg. Each leg starts a fresh conversation on the work its |
 | `ROUTER_CLIENT_HEADER` | const | The request header the router records as a usage row's `clientName`. |
 | `RUNTIME_LIMIT_DEFAULTS` | const | Each limit's default, in its unit, by name. |
 | `RUNTIME_LIMITS` | const | Every runtime limit, in the order a caller would print them. |
@@ -854,9 +836,9 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `TRACE_ROOT_SCHEMA` | const | Schema identifier of a stored {@link TraceRootArtifact}. |
 | `TRACE_SUMMARY_SCHEMA` | const | Schema identifier of the {@link TraceSummary} carried by a trace root's last leaf. |
 | `UNPROVEN_CONTINUITY` | const | What a re-entry may assume when nothing proved its session, environment or workspace. |
-| `VERIFY_TAIL_CHARS` | const | Tail of the verify output — the failing assertion lives at the END of a test log. |
 | `WORK_JUDGE_TIMEOUT_MS` | const | The longest a worker waits for its judge. Only a worker with a {@link GoodWhen} waits at all. |
 | `CheckUnavailableError` | class | The check could not run: its box did not start, its judge's provider refused, its program |
+| `EnvironmentPlaceError` | class | Every place is held by an environment that cannot be given back, so what waits cannot start. |
 | `FileCoordinationLog` | class | FS-backed coordination log. Concurrent callers share a commit and wait for its fsync. |
 | `FileCorpus` | class | JSONL on disk — one validated `CorpusRecord` per line, append-only. `query` replays the whole |
 | `FileResultBlobStore` | class | FS `ResultBlobStore`. One JSON file per artifact under `dir`, named by a |
@@ -892,6 +874,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `AnalystFindingEvent` | interface | A trace-analyst result re-entered as a message on the bus (the `finding` event kind). |
 | `AnalystKind` | interface | One lens on the menu `list_analysts` shows and `run_analyst` resolves. |
 | `AnalystRunContext` | interface | What the coordination layer hands one registry lens run. |
+| `AskedGate` | interface | One gate visit a run has asked, open while it has neither an `answer` nor `closedAt`. |
 | `AttachWorkerOptions` | interface | Options for reconstructing one worker's exact retained interactive process. |
 | `AuthoredAnalystDefinition` | interface | A trace analyst a MANAGER authored at run time: the research question, the policy for answering |
 | `AuthoredAnalystLimits` | interface | Bounds on the recursive investigation a defined analyst may run. Each field is optional and is |
@@ -901,14 +884,13 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `BenchmarkReport` | interface | Benchmark output: per-strategy means plus the full per-task × per-strategy losses table an optimizer mines. |
 | `BlockedToolReport` | interface | One `report_blocked` whose probe failed too. |
 | `BoundaryAttempt` | interface | What one call across an external boundary (a Sandbox create or resume) answered. `refused` |
-| `BoxSurfaceReaderOptions` | interface | Retry and cancellation controls for {@link boxSurfaceReader}. |
 | `BridgeHarnessStore` | interface | A harness's own session store on the bridge host, named so the runtime may read it. |
 | `BridgeModelCredential` | interface | A live, request-scoped model credential reference for a local cli-bridge. |
 | `BridgeSeam` | interface | cli-bridge transport seam. The spawned `AgentProfile` is the harness authority and is forwarded |
 | `Budget` | interface | Explicit ceilings on a spawn or root. An omitted channel is uncapped and reserves nothing. |
 | `BudgetOverspend` | interface | One channel on which a settled reservation's measured spend exceeded what it reserved. |
 | `BudgetPoolRestore` | interface | Durable spend, unknown-work ceilings and remaining backing restored before new admission. |
-| `BudgetViolation` | interface | Measured spend past the reservation. The child stays done or down; unverifiable spend fails closed. |
+| `BudgetViolation` | interface | Measured spend past the reservation. The child stays done or down. |
 | `BusEvent` | interface | Every bus event is a discriminated union member keyed by `type`. |
 | `BusRecord` | interface | A published event stamped for ordering and observability. `seq` is the monotonic publish index; |
 | `CancelRunOptions` | interface | Options of {@link cancelRun} and {@link cancelRunAsync}. |
@@ -937,13 +919,9 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `CodexStoreDelta` | interface | What one incremental read of a store observed. |
 | `CodexTokenUsage` | interface | Exact aggregate usage emitted by Codex's terminal `turn.completed` JSONL event. |
 | `CollectedAgentTurn` | interface | A drained turn: the terminal summary plus every event the stream yielded. |
-| `CompletionAnalyst` | interface | Reads a node's trace → a completion verdict. Same input shape as the `analyze` hook, so |
 | `CompletionCheckContext` | interface | Kernel-owned leaf identity; never reconstructed from the worker's submitted output. |
-| `CompletionEvidence` | interface | Trace-derived evidence for a completion claim — an artifact (output) or a verifier metric, |
-| `CompletionPolicy` | interface | When a verdict authorizes the driver to END. Deterministic → trust (ground truth); |
-| `CompletionVerdict` | interface | The "is it done?" verdict an analyst returns to the parent. |
-| `ContextHandoff` | interface | What a new conversation starts from after its predecessor overflowed. Every part is retained by |
-| `ContextOverflow` | interface | A confirmed refusal of a request longer than the model accepts. |
+| `ContextHandoff` | interface | What a new conversation starts from after its predecessor ended. Every part is retained by |
+| `ContextOverflow` | interface | Why a conversation cannot continue, as its provider or harness confirmed it. |
 | `ContextTransition` | interface | What the drive that starts the new conversation carries (`DriverReentry`, `driver-failure`). |
 | `ContinuationEntry` | interface | One continuation as the settle record carries it (`DriverContinuationRecord.continuations`). |
 | `ContinuationInstruction` | interface | Durable authorization receipt written before a continuation reaches a worker. |
@@ -977,6 +955,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `DriverContinuationRecord` | interface | A manager's driver loop as its run's settle record carries it (`SupervisedResult.continuation`). |
 | `DriverRetryPolicy` | interface | How hard the root driver is retried after a transient failure; `enabled: false` restores pre-#741 behavior. |
 | `EdgeTraversal` | interface | One recorded edge traversal — the in-memory row; the journal twin is the `edge` SpawnEvent. |
+| `EnvironmentPlaces` | interface | A bound on open worker environments, with a queue for the workers past it. |
 | `EnvironmentTeardownReceipt` | interface | The receipt for one provider environment an executor held for a RETAINED execution and was |
 | `EqualKArm` | interface | One arm of an equal-k comparison — a labeled trajectory (a `TrajectoryReport` is one arm's whole |
 | `EqualKOnCostOptions` | interface | `equalKOnCost(arms, { tolerance? })` — assert arms are comparable at EQUAL conserved COST |
@@ -1005,7 +984,10 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `FinalizeContext` | interface | What a finalizer gets to decide with. `delivered` is the ONLY output material; `allSettled` |
 | `FinalizerSettled` | interface | One settled worker as the finalizer sees it — the ledger row (structural fields only). |
 | `FleetYield` | interface | Children across the owned forest after the join barrier and release sweep. |
+| `GateAnswer` | interface | The one decision a gate visit has, and when it was recorded. |
+| `GateOutcome` | interface | How a gate visit ended: answered, or closed because its run ended first. Neither while open. |
 | `GateRequest` | interface | What a gate asks its caller. `visit` is the 1-based count of times this run reached the gate; |
+| `GateVisit` | interface | One visit of one run to a gate: what `answerGate` addresses. Runs may share a directory. |
 | `GoodWhen` | interface | What would show that a worker's output is good, named by its manager when it starts the worker. |
 | `GraphCheckNode` | interface | A graph node that runs a command instead of an agent: no model, no seat. Locally it runs in the |
 | `GraphCheckNodes` | interface | The leaves of a flow's check nodes, for `supervise()`'s leaf path. |
@@ -1026,9 +1008,8 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `HarnessTranscriptBinding` | interface | Exact execution coordinates supplied by the trusted Bridge or provider capture owner. |
 | `HarnessTranscriptReadLimits` | interface | Projection limits do not change what the original archive retained. |
 | `HarnessUsage` | interface | One harness's own token-usage report for one turn, in the runtime's field names. |
-| `HarvestSurfaceDiffsOptions` | interface | Inputs to {@link harvestSurfaceDiffs}: the run's mount manifest, the read seam, and optional |
 | `HeldEnvironment` | interface | One provider environment an executor holds, named by the provider's own id. |
-| `HeldForContinuation` | interface | A budget-stopped turn's environment, held for a keyed continuation ({@link Executor.heldForContinuation}). |
+| `HeldForContinuation` | interface | A settled turn's environment, held for the node that continues it |
 | `InboxLease` | interface | Messages taken for one model input. Exactly one of `commit` per message or `release` settles |
 | `InMemoryRunContext` | interface | The bundle of stores a supervised run needs, shaped to spread into `SupervisorOpts`. |
 | `InMemoryRunContextOptions` | interface | Options for a supervised run context. |
@@ -1057,6 +1038,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `LeaderboardSpec` | interface | The declarative leaderboard spec. `TArtifact` is the artifact channel the |
 | `LeadMessage` | interface | A steer or an answer this manager received from its lead. |
 | `LeakedReservation` | interface | One reservation still open at the join barrier — a pool leak, with the holder to chase. |
+| `LeftoverSecret` | interface | A coordination secret that may still be stored after its manager ended. Its value is nowhere in |
 | `LocalMcpMaterialization` | interface | The live same-host materialization of a profile's `mcp` surface. |
 | `LoopCampaignDispatchOptions` | interface | Options for adapting plain agent-eval campaign scenarios into Runtime cells. |
 | `LoopIterationDispatchPayload` | interface | Where the iteration's worker was placed. `sibling` = a fresh sandbox the |
@@ -1078,6 +1060,8 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `NoWinnerError` | interface | Serializable act() rejection; non-Errors retain name NonError and their message. |
 | `ObservedSessionFacts` | interface | Structural projection of traces' SessionFacts. The trace reader owns all |
 | `OpenSandboxRunBeforeStartContext` | interface | Context available after the box/session exists and before the first prompt is |
+| `OperatorOperationRecord` | interface | The journal row of one operator operation: written when it is admitted, and again with what came |
+| `OperatorReceipt` | interface | What became of one operator operation. It names the request by digest and never repeats the |
 | `OutputAdapter` | interface | Stream of `SandboxEvent`s → typed `Output`. |
 | `OwnedTeamEntry` | interface | One team-private publication. Sequence numbers start at one and span all writers. |
 | `OwnedTeamMember` | interface | Bind this capability to one node's trusted executor. Its operations take no actor argument. |
@@ -1130,6 +1114,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `RegistryAnalyzeProjection` | interface | Project a `ScopeAnalyzeInput` into the `AnalystRegistry.run` arguments. The registry runs over a |
 | `RemoteSupervisorAgent` | interface | Minimal agent identity and topology returned by the protected reader. |
 | `RemoteSupervisorControl` | interface | A separate capability for the same manager's owned workers, without manager tool grants. |
+| `RemoteSupervisorOperations` | interface | Operations that survive a lost answer and the loss of the client that sent them. |
 | `RemoteSupervisorReader` | interface | The existing coordination transport, restricted to reading the owned tree and worker output. |
 | `RemoteSupervisorTree` | interface | Current owned tree, including nested managers and resumed nodes. |
 | `RenderCorpusToInstructionsOptions` | interface | Project accreted corpus facts into an `AgentProfile`'s instruction seams — the learning-flywheel |
@@ -1189,7 +1174,6 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `S3PrivateCasStoreOptions` | interface | An S3-compatible bucket (Amazon S3, Cloudflare R2) addressed with path-style requests. |
 | `SandboxClient` | interface | Minimal sandbox client surface the kernel calls. Satisfied structurally by |
 | `SandboxEvent` | interface | SSE event from sandbox streaming. |
-| `SandboxEvidenceReceipt` | interface | Historical receipt written by the retired client capture port. |
 | `SandboxLeafOut` | interface | Parsed output of one Sandbox executor turn. |
 | `SandboxLineage` | interface | Owns box + session handles for one loop run and offers the three |
 | `SandboxLineageHandle` | interface | A live box plus the session that threads its iterations together. Handed back |
@@ -1240,6 +1224,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `StoredListWriter` | interface | Items arriving one at a time. Until a store keeps them they are in a file without a name, which |
 | `StrategyArtifacts` | interface | Artifact lifecycle a strategy may manage itself — open/close ONLY. Raw `call`/`score` |
 | `StrategyCtx` | interface | What a strategy body composes with: the artifact lifecycle, the budget, and the two steps. |
+| `StrategyFailedStep` | interface | A shot, a review, a handoff or a note that gave no result, and why. |
 | `StrategyShotResult` | interface | Measured result of one strategy shot. |
 | `StrategyTournament` | interface | Every settled cell of one split, by task and strategy. Strategies measured on different |
 | `StructuralRolloutPolicy` | interface | The rollout's compute recipe — promoted from the proven rigs' env vars (K/REPAIRS/ |
@@ -1257,8 +1242,6 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `SupervisorSpanOutcome` | interface | How the supervised run ended, as `finish()` records it on the root span. |
 | `SupervisorToolDescriptor` | interface | One product-owned tool. It reuses the canonical MCP descriptor fields while Runtime supplies |
 | `SupervisorToolInvocationContext` | interface | Trusted context for one product-tool invocation. The node identity remains the same detached, |
-| `SurfaceDiff` | interface | One watched surface whose settled state differs from what was mounted (or from absence). |
-| `SurfaceReadBox` | interface | The minimal box surface the box-backed reader needs — structurally typed so the real |
 | `TaskQueueEntry` | interface | One identified task admitted by a caller-owned ready queue. |
 | `TeamProgress` | interface | The team a worker leads, as its own lead observes it mid-flight: every agent below the worker, |
 | `ToolLoopCallContext` | interface | Runtime-owned identity and cancellation for one logical inference call. The wrapper is frozen |
@@ -1278,7 +1261,6 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `UnconfirmedTeardown` | interface | One settled child whose executor teardown was never acknowledged: the run cannot prove the |
 | `VerifySpec` | interface | `verify({ implement, verifier })` — the 2-node sequential gate: an IMPLEMENT child produces a |
 | `VisibleCheck` | interface | One task-visible executable check (e.g. a single-line Python assert). |
-| `WatchedSurface` | interface | A path to check at settle that was NOT necessarily mounted — where a harness is known to write |
 | `WidenGate` | interface | The progressive-widening gate (MCTS-PW). Decides whether a settled child is |
 | `WidenLineage` | interface | A lineage the gate may widen toward — the settled child that looked promising + the findings |
 | `WidenSpec` | interface | `widen({ gate })` (G5) — the STREAMING spawn-on-completion driver. Unlike the static-fanout |
@@ -1307,7 +1289,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `CodexForkBoundary` | type | How this reader isolated the session's own rows from the parent rows prepended to its file. |
 | `CombinatorShape` | type | A combinator is just a `LoopShape`: a factory `(ShapeContext) => Agent` whose `Agent.act` |
 | `CompiledSearchSpec` | type | The one call a spec compiles to, with every option inspectable before spend. |
-| `ContextTransitionRecord` | type | How the retry loop answered a confirmed overflow, on that attempt's record. `started`: a new |
+| `ContextTransitionRecord` | type | How the retry loop answered a conversation that cannot continue, on that attempt's record. |
 | `ContinuationAppend` | type | A play's own section for one note. Return `undefined` to add nothing this time. |
 | `ContinuationPanel` | type | Ask the panel's questions over the run's own traces. |
 | `CoordinationEvent` | type | Every message on the one typed pipe. UP (child→parent): question / settled / finding — queued for |
@@ -1328,7 +1310,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `ExecutorFactory` | type | Builds a fresh `Executor` for one spawn from the resolved, immutable spec. Per-spawn (not shared) |
 | `ExecutorProgressEvent` | type | Live output observed while an executor runs, in Runtime's own vocabulary. It carries what the |
 | `FanoutWinnerSelector` | type | A winner-selection strategy: argmax/sort over the gathered child iterations (each output is the |
-| `GateDecision` | type | The caller's answer to one gate visit: route on a choice, or end the run. `by` names who |
+| `GateDecision` | type | The answer to one gate visit: route on a choice, or end the run. `by` names who decided and |
 | `GitRunner` | type | Pluggable git runner (sync) — replaceable in tests. |
 | `GraphProfileTextProjection` | type | Named authored text slots that a graph profile candidate may change. |
 | `GraphProfileTextSlot` | type | A text slot owned by the selected node's authored inline profile. |
@@ -1336,7 +1318,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `HarnessTranscriptCapture` | type | What the executor holds before settlement: a retained descriptor, inline files, or absence. |
 | `HarnessTranscriptEvidence` | type | The durable receipt on a settlement: a content-addressed pointer to a persisted |
 | `HarnessTranscriptUnavailableReason` | type | Why no transcript reached a record, from either the capture or the settle path. |
-| `HeldRelease` | type | Why a held budget-stop environment was released: its hold ceiling ran out, its manager |
+| `HeldRelease` | type | Why a held environment was released: its hold ceiling ran out, its manager |
 | `InProcessOnPrompt` | type | The user callback: given a prompt and its round, produce the box's event |
 | `InteractiveWorkerEnvironment` | type | Environment fields supplied to every interactive worker after Runtime adds the exact profile. |
 | `IsolatedCheckCpuEvidence` | type | Only the blocked workload tree enters this cgroup; the caller stays outside it. |
@@ -1364,6 +1346,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `ProviderModelExecutionEvidence` | type | Durable provider identity evidence, independent from the planned materialization alias. |
 | `ProviderPromptOptions` | type | Per-run Sandbox prompt options for the provider path — the same field, the same name, and the |
 | `RecoverRetainedRunResult` | type | `reattached` matched the recorded session. `resumed` replayed intent. `not_found` has nothing to destroy. `unverifiable` keeps the environment. |
+| `RemoteSupervisorOperation` | type | One steer or cancel under an id its caller keeps. Repeat it unchanged after a lost answer. |
 | `RemoteSupervisorSteerResult` | type | Actual handler outcomes; queue admission never stands in for delivered steering. |
 | `RemoteWorkerEvents` | type | The same bounded event page served by Scope's live observation owner. |
 | `ReservationRejection` | type | Why a reservation was refused. `usd-unbudgeted`: the root declared no dollar ceiling, so the |
@@ -1406,6 +1389,8 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `StoredGraph` | type | A graph as stored. Observed imports retain unknown directives and budgets; |
 | `StoredGraphInput` | type | Editable graph data; registration computes its digest when it is omitted. |
 | `StrategyMessage` | type | One provider-neutral conversation record carried between strategy shots. |
+| `StrategyScoring` | type | What a strategy's score counts. |
+| `StrategyStop` | type | Why a strategy stopped. `solved`: a shot passed the check. `budget`: every shot was used. |
 | `StructuralRolloutMessage` | type | Provider-neutral conversation records read by structural candidate extraction. |
 | `SupervisedResult` | type | Terminal receipt fields accompany every outcome; usage preserves measured lower bounds. |
 | `SuperviseOptionsForDispatch` | type | `supervise` options minus Eval-owned cancellation. |
@@ -1413,8 +1398,6 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `SupervisorNodeContextSeed` | type | Context known before `Agent.act`; Runtime adds the concrete node, profile, and task. |
 | `SupervisorProfile` | type | A supervisor is an exact canonical AgentProfile; no looser model/prompt shape exists. |
 | `SupervisorSpanAttributes` | type | OTLP span attribute values; exported because `SupervisorSpanOptions.attributes` is public. |
-| `SurfaceReader` | type | The read seam: fetch the current bytes at a mounted path. Implemented by a sandbox box's |
-| `SurfaceReadOutcome` | type | Outcome of reading one surface back at settle. `missing: true` means the path no longer exists |
 | `TaskQueueSettlement` | type | Native promise settlement, retaining the exact returned or thrown value. |
 | `TerminalDecision` | type | One of the kernel's terminal decision values. |
 | `TokenUsageProvenance` | type | How a token count was obtained. |
@@ -1436,7 +1419,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `WorktreeCheckRunner` | type | The single shell-command-in-worktree runner seam (replaces the per-executor copies). |
 | `WorktreePatchArtifact` | type | Terminal artifact of one worktree-CLI run — the canonical worktree-harness result (the captured |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AcquireOptions`, `AgentCandidateWorkspaceArchiveLimits`, `AgentEnvironment`, `AgentEnvironmentCapabilities`, `AgentEnvironmentEvent`, `AgentEnvironmentProvider`, `AgentEnvironmentQuery`, `AgentEnvironmentSummary`, `AgentGraph`, `AgenticOptions`, `AgenticRunResult`, `AgenticTask`, `AgenticTool`, `AgentSession`, `AgentSessionRef`, `AgentTurnInput`, `AgentTurnResult`, `AllWorkersStalledOptions`, `AnalystRegistry`, `AnytimeReport`, `AnytimeStrategySummary`, `AnytimeTaskCurve`, `ArtifactHandle`, `AuthoredHarness`, `AuthoredStrategy`, `AuthorStrategyOptions`, `BenchmarkConfig`, `BenchmarkLift`, `BenchmarkStrategySummary`, `BenchmarkTaskRow`, `BoundHarnessSession`, `BudgetPool`, `BusStats`, `CanonicalObservedModelParts`, `CheckpointRef`, `CheckpointRequest`, `CheckRunContext`, `CliWorktreeBridgeSeam`, `CodeModeTool`, `CodeModeToolContext`, `CodeModeToolset`, `ContinuationPanelResult`, `CoordinationMcpHandle`, `CopyOptions`, `CorpusReadbackOptions`, `CreateAgentEnvironmentInput`, `DefinedLeaderboard`, `DesignerToolsEnv`, `DispatchReport`, `Driver`, `EvolutionAuthor`, `EvolutionReport`, `ExecRequest`, `ExecResult`, `ExecutorResultMapping`, `ForkRequest`, `GitWorkspaceOptions`, `GraphDesignerExtraTools`, `GraphFromStoredOptions`, `GraphRegistryDir`, `GraphResult`, `HarnessFileBinding`, `HarnessTranscriptArtifact`, `HarnessTranscriptFile`, `HarnessTranscriptMetadata`, `HarnessTranscriptReadOptions`, `HarnessTranscriptUnavailable`, `HarvestFailure`, `HarvestReport`, `HttpMcpServerSpec`, `Inbox`, `InPlaceCliExecutorOptions`, `InProcessSandboxClientOptions`, `IsolatedCheckCpuCounters`, `IsolatedCheckCpuIdentity`, `IsolatedCheckCpuResources`, `IsolatedCheckOptions`, `IsolatedCheckOutputEvidence`, `Iteration`, `Leaderboard`, `LeaderboardOptions`, `LoadedGraphFile`, `LoadGraphFileOptions`, `LocalHarnessResult`, `LocalSandboxClientOptions`, `LoopDecisionPayload`, `LoopDispatchOptions`, `LoopEndedPayload`, `LoopIterationEndedPayload`, `LoopIterationStartedPayload`, `LoopPlanDescription`, `LoopResult`, `LoopSandboxPlacement`, `LoopStartedPayload`, `LoopTraceEmitter`, `LoopWinner`, `MaterializeLocalMcpOptions`, `McpEnvironmentOptions`, `McpListedTool`, `NodeSnapshot`, `NoProgressForOptions`, `Observation`, `ObserveInput`, `OpenSandboxRunOptions`, `OwnedTeam`, `OwnedTeamOptions`, `PairedCommandCall`, `PairedCommandMeasurement`, `PairedCommandOptions`, `PairwiseOptions`, `PeerMailbox`, `PeerMailboxOptions`, `PeerMailSendInput`, `PlacementInfo`, `PlateauOptions`, `PrivateCasArtifactPort`, `PrivateCasNamespaceObject`, `PrivateCasNamespaceRetirement`, `PrivateCasOptions`, `ProfileRegistryDir`, `ProviderModelRosterAttempt`, `ProviderWorkspaceCaptureReceipt`, `ProviderWorkspaceCaptureResult`, `PublishOptions`, `QuestionRecord`, `ReentryContinuity`, `ReentryTaskInput`, `ResolveSandboxClientOptions`, `ResourceRequest`, `RetainedHarnessTranscriptCapture`, `RollingDispatchOptions`, `RunAgenticOptions`, `RunAgentRoundsOptions`, `RunCodeModeOptions`, `SandboxRun`, `SeatSegment`, `ShotSpec`, `SpawnJournalReadOptions`, `SpawnJournalReadResult`, `SpawnOpts`, `SqlRunContextOptions`, `StdioMcpConnection`, `StdioMcpServerSpec`, `SteerableSandboxArgs`, `Strategy`, `StrategyEvolutionConfig`, `StrategyResult`, `StreamAgentTurnOptions`, `StructuralRolloutConfig`, `SuperviseOptions`, `SupervisorAgentDeps`, `SupervisorOpts`, `SupervisorSpanOptions`, `SupervisorSpanRecorder`, `SurfaceScore`, `TaskQueueOptions`, `ToolSpec`, `ToolStepInput`, `TournamentRow`, `TraceSource`, `TrajectoryAnalysis`, `UntrackedCopyStats`, `ValidateStoredGraphOptions`, `ValidationCtx`, `Validator`, `VerdictSummary`, `VerifierEnvironmentOptions`, `WatchTraceOptions`, `WaterfallCollector`, `WaterfallReport`, `WaterfallSpan`, `WorkerEventEntry`, `WorkerEvidenceInput`, `Workspace`, `WorkspaceRequest`, `WorkspaceRun`, `WorktreeCliExecutorOptions`, `WorktreeFanoutOptions`, `AgentEnvironmentStatus`, `AgentSessionStatus`, `CodeModeStore`, `GraphEdge`, `GraphFileNeed`, `GraphFileSeat`, `GraphSelection`, `GraphTriggerBinding`, `HarvestCorpusOptions`, `InboxMessage`, `IsolatedCheckCpuSessionResult`, `IsolatedCheckResult`, `JudgeWorker`, `LoopTraceEvent`, `MakeWorkerAgent`, `ObserveOptions`, `OwnedTeamEvent`, `PairedCommandInput`, `PeerMailOutcome`, `ProviderModelRosterEvidence`, `QuestionDecision`, `QuestionEscalationTarget`, `QuestionPolicy`, `RemoteSupervisorCancelResult`, `RepairStop`, `SnapshotKind`, `SpawnEvent`, `UsageEvent`, `WorkerEventPage`, `WorkspaceCommit`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AcquireOptions`, `AgentCandidateWorkspaceArchiveLimits`, `AgentEnvironment`, `AgentEnvironmentCapabilities`, `AgentEnvironmentEvent`, `AgentEnvironmentProvider`, `AgentEnvironmentQuery`, `AgentEnvironmentSummary`, `AgentGraph`, `AgenticOptions`, `AgenticRunResult`, `AgenticTask`, `AgenticTool`, `AgentSession`, `AgentSessionRef`, `AgentTurnInput`, `AgentTurnResult`, `AllWorkersStalledOptions`, `AnalystRegistry`, `AnytimeReport`, `AnytimeStrategySummary`, `AnytimeTaskCurve`, `ArtifactHandle`, `AuthoredHarness`, `AuthoredStrategy`, `AuthorStrategyOptions`, `BenchmarkConfig`, `BenchmarkLift`, `BenchmarkStrategySummary`, `BenchmarkTaskRow`, `BoardOptions`, `BoundHarnessSession`, `BudgetPool`, `BusStats`, `CanonicalObservedModelParts`, `CheckpointRef`, `CheckpointRequest`, `CheckRunContext`, `CliWorktreeBridgeSeam`, `CodeModeTool`, `CodeModeToolContext`, `CodeModeToolset`, `ContinuationPanelResult`, `CoordinationMcpHandle`, `CorpusReadbackOptions`, `CreateAgentEnvironmentInput`, `DefinedLeaderboard`, `DesignerToolsEnv`, `DispatchReport`, `Driver`, `EvolutionAuthor`, `EvolutionReport`, `ExecRequest`, `ExecResult`, `ExecutorResultMapping`, `ForkRequest`, `GitWorkspaceOptions`, `GraphDesignerExtraTools`, `GraphFromStoredOptions`, `GraphRegistryDir`, `GraphResult`, `HarnessFileBinding`, `HarnessTranscriptArtifact`, `HarnessTranscriptFile`, `HarnessTranscriptMetadata`, `HarnessTranscriptReadOptions`, `HarnessTranscriptUnavailable`, `HarvestFailure`, `HarvestReport`, `HttpMcpServerSpec`, `Inbox`, `InPlaceCliExecutorOptions`, `InProcessSandboxClientOptions`, `IsolatedCheckCpuCounters`, `IsolatedCheckCpuIdentity`, `IsolatedCheckCpuResources`, `IsolatedCheckOptions`, `IsolatedCheckOutputEvidence`, `Iteration`, `Leaderboard`, `LeaderboardOptions`, `LoadedGraphFile`, `LoadGraphFileOptions`, `LocalHarnessResult`, `LocalSandboxClientOptions`, `LoopDecisionPayload`, `LoopDispatchOptions`, `LoopEndedPayload`, `LoopIterationEndedPayload`, `LoopIterationStartedPayload`, `LoopPlanDescription`, `LoopResult`, `LoopSandboxPlacement`, `LoopStartedPayload`, `LoopTraceEmitter`, `LoopWinner`, `MaterializeLocalMcpOptions`, `McpEnvironmentOptions`, `McpListedTool`, `NodeSnapshot`, `NoProgressForOptions`, `Observation`, `ObserveInput`, `OpenSandboxRunOptions`, `OwnedTeam`, `OwnedTeamOptions`, `PairedCommandCall`, `PairedCommandMeasurement`, `PairedCommandOptions`, `PairwiseOptions`, `PeerMailbox`, `PeerMailboxOptions`, `PeerMailSendInput`, `PlacementInfo`, `PlateauOptions`, `PrivateCasArtifactPort`, `PrivateCasNamespaceObject`, `PrivateCasNamespaceRetirement`, `PrivateCasOptions`, `ProfileRegistryDir`, `ProviderModelRosterAttempt`, `ProviderWorkspaceCaptureReceipt`, `ProviderWorkspaceCaptureResult`, `PublishOptions`, `QuestionRecord`, `ReentryContinuity`, `ReentryTaskInput`, `ResolveSandboxClientOptions`, `ResourceRequest`, `RetainedHarnessTranscriptCapture`, `RollingDispatchOptions`, `RunAgenticOptions`, `RunAgentRoundsOptions`, `RunCodeModeOptions`, `SandboxRun`, `SeatSegment`, `ShotSpec`, `SpawnJournalReadOptions`, `SpawnJournalReadResult`, `SpawnOpts`, `SqlRunContextOptions`, `StdioMcpConnection`, `StdioMcpServerSpec`, `SteerableSandboxArgs`, `Strategy`, `StrategyEvolutionConfig`, `StrategyResult`, `StreamAgentTurnOptions`, `StructuralRolloutConfig`, `SuperviseOptions`, `SupervisorAgentDeps`, `SupervisorOpts`, `SupervisorSpanOptions`, `SupervisorSpanRecorder`, `SurfaceScore`, `TaskQueueOptions`, `ToolSpec`, `ToolStepInput`, `TournamentRow`, `TraceSource`, `ValidateStoredGraphOptions`, `ValidationCtx`, `Validator`, `VerdictSummary`, `VerifierEnvironmentOptions`, `WatchTraceOptions`, `WaterfallCollector`, `WaterfallReport`, `WaterfallSpan`, `WorkerEventEntry`, `Workspace`, `WorkspaceRequest`, `WorkspaceRun`, `WorktreeCliExecutorOptions`, `WorktreeFanoutOptions`, `AgentEnvironmentStatus`, `AgentSessionStatus`, `CodeModeStore`, `GraphEdge`, `GraphFileNeed`, `GraphFileSeat`, `GraphSelection`, `GraphTriggerBinding`, `HarvestCorpusOptions`, `InboxMessage`, `IsolatedCheckCpuSessionResult`, `IsolatedCheckResult`, `JudgeWorker`, `LoopTraceEvent`, `MakeWorkerAgent`, `ObserveOptions`, `OperatorOutcome`, `OwnedTeamEvent`, `PairedCommandInput`, `PeerMailOutcome`, `ProviderModelRosterEvidence`, `QuestionDecision`, `QuestionEscalationTarget`, `QuestionPolicy`, `RemoteSupervisorCancelResult`, `RepairStop`, `SnapshotKind`, `SpawnEvent`, `UsageEvent`, `WorkerEventPage`, `WorkspaceCommit`.
 
 ### Analyst loop — trace findings on a running loop
 
@@ -1455,32 +1438,22 @@ Import from `@tangle-network/agent-runtime/analyst-loop` — 12 exports.
 
 ### Built-in agent profiles
 
-Import from `@tangle-network/agent-runtime/profiles` — 24 exports.
+Import from `@tangle-network/agent-runtime/profiles` — 11 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
-| `buildAuditorSystemPrompt` | function | Build a system prompt for a single auditor iteration. |
 | `graphDesignerProfile` | function | Compose graph design capabilities onto a complete execution profile; the skills remain |
 | `graphDesignerSkills` | function | Read this installation's bundled skills without depending on a user's skill installation. |
-| `parseAuditorEvents` | function | Parse raw `SandboxEvent` emissions from an audit iteration into structured `UiAuditOutput`. |
 | `researcherProfile` | function | Build a source-grounded researcher profile with output parsing and validation. |
 | `graphDesignerSkillSources` | const | Canonical owners of the separately bundled designer capabilities. |
-| `LENS_BRIEFS` | const | Per-lens auditor briefs: concrete signals to look for and cross-lens distinctions to respect. |
-| `SHARED_AUDITOR_RULES` | const | Cross-lens rules injected into every UI audit iteration: finding quality standards and scope limits. |
 | `KnowledgeItem` | interface | Knowledge item emitted by the researcher. |
 | `ResearcherProfileOptions` | interface | Options for the source-grounded researcher profile preset. |
 | `ResearchOutput` | interface | Researcher output. Required fields are typed; optional fields preserve |
 | `ResearchTask` | interface | Task contract for a source-grounded research agent. |
-| `UiAuditOutput` | interface | Output of one iteration. `findings` is the headline payload; `captures` |
-| `UiAuditTask` | interface | One iteration's task: audit a single (lens × route) pair, capturing the |
-| `UiFinding` | interface | A single UI audit finding — the unit of work a contributor can act on. |
-| `UiFindingScreenshot` | interface | Pointer to a screenshot referenced by a finding (workspace-relative path). |
 | `KnowledgeUpdate` | type | A proposed write to the knowledge base. The profile does NOT apply |
-| `ResearchSource` | type | Source families a researcher profile may prefer for a task. One owner: the delegation |
-| `UiFindingSeverity` | type | Severity scale. |
-| `UiLens` | type | Canonical audit lenses. Each lens scopes a finding to a single class of |
+| `ResearchSource` | type | Source families a researcher profile may prefer for a task. |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `GraphDesignerProfileOptions`, `UiAuditCapture`, `UiAuditCaptureRequest`, `UiAuditViewport`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `GraphDesignerProfileOptions`.
 
 ### Platform glue
 
@@ -1600,21 +1573,19 @@ Import from `@tangle-network/agent-runtime/candidate-execution` — 130 exports.
 
 ### Testing fixtures — validated Runtime wire records
 
-Import from `@tangle-network/agent-runtime/testing` — 24 exports.
+Import from `@tangle-network/agent-runtime/testing` — 22 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
 | `driverAgent` | function | Build the intelligent recursive driver. Its `act` is the LLM tool-loop; spawn it as a |
 | `loadAgentImprovementProposalFixture` | function | Load an isolated, production-validated Runtime proposal for consumer tests. |
 | `loadAgentProfileImprovementFixture` | function | Load an isolated profile proposal and its private activation state for consumer tests. |
-| `runGraphWithTestBrain` | function | Alias for graph tests written before `RunGraphOptions.brain` was production. The production |
 | `superviseWithTestBrain` | function | Deterministic scripted-brain path for tests. Not exported from Runtime's main entry. |
 | `supervisorAgentWithTestBrain` | function | Scripted-brain construction for deterministic tests. Not exported from Runtime's main entry. |
 | `AgentProfileImprovementFixture` | interface | Complete private state for exercising profile activation and restore in consumer tests. |
 | `GraphSubtasks` | interface | How a run starts an agent graph as ONE subtask of a manager (`run_graph`). `supervise()` |
 | `PeerAuditAccess` | interface | Run-owned read routing between sibling managers. It grants no mutation tools. |
 | `PriorCoordination` | interface | Coordination evidence loaded from prior processes of one durable supervised run. |
-| `RunGraphTestOptions` | interface | `RunGraphOptions` with the brain REQUIRED — the shape the `/testing` entry's |
 | `SpawnPreflightContext` | interface | What a pre-flight sees: the authored child profile and the spawn it is being asked to admit. |
 | `SpawnRefusal` | interface | A pre-flight's refusal: the cause it decided on, and the operator-facing evidence for it. |
 | `SuperviseTestOptions` | interface | Test-only one-call shape, exported only through the package's explicit `/testing` entry. |
@@ -1630,43 +1601,30 @@ Import from `@tangle-network/agent-runtime/testing` — 24 exports.
 
 **Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `DriverAgentOptions`.
 
-### MCP servers — delegate / coordination / detached-session
+### MCP servers — delegate / coordination / events
 
-Import from `@tangle-network/agent-runtime/mcp` — 119 exports.
+Import from `@tangle-network/agent-runtime/mcp` — 64 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
 | `collidesWithHarnessNativeTool` | function | The sourced harnesses that publish `name` natively — empty when the name is clear of all of them. |
-| `composeLoopTraceEmitters` | function | Fan one `LoopTraceEvent` stream into several emitters — e.g. the |
 | `createCoordinationTools` | function | Build the driver's MCP tools over a live scope. |
 | `createDelegateHandler` | function | Build the `delegate` tool handler. Closes over the injected supervisor substrate (`router` / |
 | `createFleetWorkspaceExecutor` | function | Build an executor that resolves each delegated iteration to an existing |
-| `createInProcessExecutor` | function | Build an in-process executor. Returns a {@link DelegationExecutor} whose `client.create()` |
 | `createKbGate` | function | Build a fail-closed KB gate. The returned function runs the built-in floor |
-| `createMcpServer` | function | Stdio JSON-RPC MCP server exposing the delegation tools (`delegate`, `delegate_feedback`, `delegation_status`, `delegation_history`, optional `delegate_ui_audit`) to sandbox coding-harness agents. |
-| `createPropagatingTraceEmitter` | function | Create a LoopTraceEmitter that: |
+| `createMcpServer` | function | Stdio JSON-RPC MCP server exposing the generic `delegate` verb, the `events_*` tools and the caller's extra tools to sandbox coding-harness agents. |
 | `createSiblingSandboxExecutor` | function | Wrap a raw sandbox SDK client so the kernel emits |
 | `createStdioToolServer` | function | Build the generic stdio JSON-RPC tool server. |
-| `detachedSessionDelegate` | function | Build the sandbox-session coder delegate. It drives `runAgentRounds` against the project's |
 | `environmentReader` | function | The environment reader: a manager running inside a provider environment. |
 | `harnessNativeToolNames` | function | The tool names `harness` publishes natively, or `undefined` when no list has been sourced for it. |
-| `readTraceContextFromEnv` | function | Read trace context from a process environment (defaults to `process.env`). |
+| `hostDirectoryReader` | function | The host-directory reader: a manager whose workspace is a directory this process can open. It |
 | `resolveSpawnResourcePaths` | function | Replace every `{ kind: 'inline', name, path }` under `profile.resources` with the inline |
-| `runDetachedTurn` | function | Dispatch one detached turn and advance it to a terminal state with |
 | `LOCAL_HARNESSES` | const | Every local harness, in registry order: the one list `AGENT_RUNTIME_LOCAL_HARNESSES` and any |
-| `DelegationPersistenceError` | class | A delegation-store read or write failed (filesystem error, store |
-| `DelegationTaskQueue` | class | In-process queue for async delegation tasks — submit, cancel, poll status, and read history. |
-| `FileDelegationStore` | class | JSON-file persistence for the delegation queue. Each write serializes |
 | `AwaitWakeInput` | interface | What a manager waits for, from `awaitWake`. |
 | `CheckRead` | interface | One time the check ran inside the run, whatever started it. |
 | `CoordinationStats` | interface | Bus throughput plus the pre-flight's own refusal ledger. |
 | `CoordinationTools` | interface | The supervisor-side toolbox returned by {@link createCoordinationTools}: the MCP tool |
-| `DelegateCodeConfig` | interface | Minimal `CoderTask` overrides exposed over the MCP wire. The full |
 | `DelegateError` | interface | What killed a delegation, projected for the calling agent: the rejection's name and message. |
-| `DelegateUiAuditRoute` | interface | Optional per-route capture spec the agent surfaces over the wire. |
-| `DelegationRecord` | interface | Must be JSON-safe end to end (`args`, `result`, `error`, `feedback`) — |
-| `DelegationResumeDriver` | interface | Re-attaches restored in-flight records to their detached runs. The queue |
-| `DelegationTraceSpan` | interface | One span of a delegation's compact trace. Flat (parent linkage by id), all |
 | `EventSubscription` | interface | Registered subscription state. The cursor is the last ACKNOWLEDGED sequence. |
 | `EventSubscriptionStore` | interface | Injectable subscription store. The default is in-memory; durable owners may supply their own. |
 | `FleetHandle` | interface | Minimal `SandboxFleet` surface the fleet executor calls. Declared |
@@ -1678,26 +1636,19 @@ Import from `@tangle-network/agent-runtime/mcp` — 119 exports.
 | `McpToolAnnotations` | interface | MCP tool annotations (protocol 2025-03-26 and later). Hints a client reads |
 | `McpToolDescriptor` | interface | A callable MCP tool exposed by either stdio server. |
 | `McpTransport` | interface | Stdio-shaped transport used by the shared JSON-RPC server implementation. |
-| `ResearchOutputShape` | interface | Provider-neutral research output carried over the MCP boundary. The MCP |
 | `SpawnCeilings` | interface | What a run admits for a launch, as `CoordinationToolsOptions.spawnCeilings` carries it. |
 | `SpawnResourceBytes` | interface | One successful read: what the child receives, plus the identity the journal records. |
 | `SpawnResourceEnvironment` | interface | The part of an execution environment a by-path resource needs. |
 | `SpawnResourcePathIssue` | interface | One resource that could not be read, and the call that would work. |
 | `SpawnResourceReader` | interface | Where a by-path resource's bytes come from. `describe` names the source in a refusal so a |
 | `TemporaryReadFailure` | interface | A read the environment could not serve for now: its host agent restarting, its sidecar busy, or |
-| `UiAuditorDelegationOutput` | interface | Wire-shape of a completed UI-audit delegation. The `findings` array |
 | `WorkerSpawnContext` | interface | Immutable task, allocation, identity attribution, and semantic key supplied while a manager's |
-| `CoderReviewer` | type | Optional adversarial reviewer over a coder candidate that already passed |
 | `CoordinationEvent` | type | Every message on the one typed pipe. UP (child→parent): question / settled / finding — queued for |
 | `DelegateResult` | type | The synchronous result the `delegate` tool returns to the calling agent: the delivered output (or |
-| `DelegationArgs` | type | Arguments accepted by the durable delegation queue. |
-| `DelegationResultPayload` | type | Polymorphic `result` field: `CoderOutput` when the underlying profile |
-| `DelegationResumeTick` | type | One observation of a detached run, mapped 1:1 from a single-tick driver |
 | `LocalHarness` | type | A harness the local path can launch: a registry row whose profile also lowers through the shared |
 | `SpawnRefusalCause` | type | Why a pre-flight refused a spawn. Each cause is a distinct, separately countable decision. |
-| `UiAuditorDelegate` | type | UI-auditor delegate — fully consumer-injected. agent-runtime ships no |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AnalystRegistry`, `CoderOutput`, `CoderReview`, `CoderTask`, `CoordinationToolsOptions`, `CreateKbGateOptions`, `DelegateCodeArgs`, `DelegateHandlerOptions`, `DelegateResearchArgs`, `DelegateResearchConfig`, `DelegateRunCtx`, `DelegateUiAuditArgs`, `DelegateUiAuditConfig`, `DelegationError`, `DelegationExecutor`, `DelegationFeedbackSnapshot`, `DelegationHistoryArgs`, `DelegationHistoryEntry`, `DelegationProgress`, `DelegationResumeContext`, `DelegationRunContext`, `DelegationStatusResult`, `DelegationStore`, `DelegationTaskQueueOptions`, `DetachedSessionDelegateOptions`, `DetachedTurn`, `FactCandidate`, `FactJudge`, `FactJudgeVerdict`, `FeedbackEvent`, `FeedbackRating`, `FeedbackRefersTo`, `FeedbackStore`, `FileDelegationStoreOptions`, `FleetWorkspaceExecutorOptions`, `InProcessExecutorOptions`, `KbGateResult`, `McpServer`, `McpServerOptions`, `Question`, `QuestionOption`, `ResolvedSpawnResourcePath`, `RunDetachedTurnOptions`, `RunLocalHarnessOptions`, `SiblingSandboxExecutorOptions`, `StdioToolServer`, `StdioToolServerOptions`, `SubmitInput`, `SubmitOutput`, `TraceContext`, `CoderDelegate`, `DelegationStatus`, `DetachedWinnerSelection`, `MakeWorkerAgent`, `QuestionLevel`, `QuestionUrgency`, `ResolveSpawnResourcePathsResult`, `SpawnResourceRead`, `UiAuditLensFilter`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AnalystRegistry`, `CoordinationToolsOptions`, `CreateKbGateOptions`, `DelegateHandlerOptions`, `DelegationExecutor`, `FactCandidate`, `FactJudge`, `FactJudgeVerdict`, `FleetWorkspaceExecutorOptions`, `KbGateResult`, `McpServer`, `McpServerOptions`, `Question`, `QuestionOption`, `ResolvedSpawnResourcePath`, `RunLocalHarnessOptions`, `SiblingSandboxExecutorOptions`, `StdioToolServer`, `StdioToolServerOptions`, `MakeWorkerAgent`, `QuestionLevel`, `QuestionUrgency`, `ResolveSpawnResourcePathsResult`, `SpawnResourceRead`.
 
 ### Supervisor TUI — live terminal view over the on-disk run layout
 

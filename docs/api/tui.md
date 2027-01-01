@@ -805,6 +805,14 @@ Verified local check results and user-declared files.
 
 **`Experimental`**
 
+##### dollarLimit?
+
+> `readonly` `optional` **dollarLimit?**: `string`
+
+**`Experimental`**
+
+The dollar limit that was closed when the run ended, and why: its result may be a part.
+
 ##### lastRoute?
 
 > `readonly` `optional` **lastRoute?**: \{ `kind`: `"stopped"`; `code?`: `string`; `at`: `string`; `workerId`: `string`; `reason`: `string`; `edge?`: `string`; \} \| \{ `kind`: `"unrouted"`; `reason`: `"unrouted"` \| `"target-live"`; `node`: `string`; `workerId`: `string`; `detail`: `string`; `result?`: `unknown`; \}

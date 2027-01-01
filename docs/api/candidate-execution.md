@@ -1307,7 +1307,7 @@ Provider-neutral model request resolved before any grant is reserved.
 
 ###### harness
 
-> **harness**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+> **harness**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 ###### reasoningEffort
 
@@ -1544,7 +1544,7 @@ Catalog/snapshot resolution stays separate from credential issuance.
 
 ###### harness
 
-`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 ###### reasoningEffort
 
@@ -1622,7 +1622,7 @@ Caller-side runtime hooks (telemetry, policy, product extensions). Composed AFTE
 
 ###### Inherited from
 
-[`RunGraphOptions`](runtime.md#rungraphoptions).[`hooks`](runtime.md#hooks-6)
+[`SuperviseGraphPursuitOptions`](durable.md#supervisegraphpursuitoptions).[`hooks`](durable.md#hooks-4)
 
 ##### analysts?
 
@@ -1635,16 +1635,20 @@ The analyst lens registry `analyzes` edges resolve against. ENVIRONMENT — need
 
 ###### Inherited from
 
-[`RunGraphOptions`](runtime.md#rungraphoptions).[`analysts`](runtime.md#analysts-1)
+[`SuperviseGraphPursuitOptions`](durable.md#supervisegraphpursuitoptions).[`analysts`](durable.md#analysts-1)
 
 ##### decideGate?
 
-> `readonly` `optional` **decideGate?**: (`request`) => `Promise`\<[`GateDecision`](runtime.md#gatedecision)\>
+> `readonly` `optional` **decideGate?**: (`request`, `signal`) => `Promise`\<[`GateDecision`](runtime.md#gatedecision) \| `undefined`\>
 
 **`Experimental`**
 
 Answers a flow gate while the process holds the run; the wait counts against its deadline.
- ENVIRONMENT, like `analysts`; required when the graph declares gates.
+ ENVIRONMENT, like `analysts`. With `runDir`, any process may answer first through
+ `answerGate`; a gate with a `default` answers itself when that is due. Called for one gate at a
+ time, so two open gates never prompt together; `signal` aborts once this answer is no longer
+ wanted. A callback that only tells a person returns undefined, which leaves the answer to the
+ other channels.
 
 ###### Parameters
 
@@ -1652,9 +1656,13 @@ Answers a flow gate while the process holds the run; the wait counts against its
 
 [`GateRequest`](runtime.md#gaterequest)
 
+###### signal
+
+`AbortSignal`
+
 ###### Returns
 
-`Promise`\<[`GateDecision`](runtime.md#gatedecision)\>
+`Promise`\<[`GateDecision`](runtime.md#gatedecision) \| `undefined`\>
 
 ###### Inherited from
 
@@ -1674,7 +1682,7 @@ Directive registry. Default: the seeded kernel registry (`kernelPromptRegistry()
 
 ###### Inherited from
 
-[`RunGraphOptions`](runtime.md#rungraphoptions).[`registry`](runtime.md#registry-2)
+[`SuperviseGraphPursuitOptions`](durable.md#supervisegraphpursuitoptions).[`registry`](durable.md#registry-1)
 
 ##### checkArtifacts?
 
@@ -1686,7 +1694,7 @@ Trusted readable artifact store for declared check outputs, retained before box 
 
 ###### Inherited from
 
-[`RunGraphOptions`](runtime.md#rungraphoptions).[`checkArtifacts`](runtime.md#checkartifacts)
+[`SuperviseGraphPursuitOptions`](durable.md#supervisegraphpursuitoptions).[`checkArtifacts`](durable.md#checkartifacts)
 
 ##### signal?
 
@@ -2170,7 +2178,7 @@ any archive encoding, or no-op when the exact workspace is already present.
 
 ###### harness
 
-`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 ###### reasoningEffort
 

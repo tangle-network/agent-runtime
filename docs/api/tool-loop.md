@@ -180,14 +180,6 @@ Messages in the request sent in its place, the note included.
 
 > **stopReason**: [`ToolLoopStopReason`](#toolloopstopreason)
 
-##### ~~cappedOut~~
-
-> **cappedOut**: `boolean`
-
-###### Deprecated
-
-Use `stopReason !== 'completed'` instead.
-
 ##### historyShortened?
 
 > `optional` **historyShortened?**: [`HistoryShortened`](#historyshortened)[]

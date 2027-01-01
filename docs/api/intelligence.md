@@ -4658,28 +4658,6 @@ Candidate surfaces implemented by the neutral exact-process executor.
 
 ## Functions
 
-### parseCandidateProfileMaterialization()
-
-> **parseCandidateProfileMaterialization**(`input`, `expectedProfilePlanDigest?`): `AgentCandidateProfileActivation`
-
-Parse and check every native file hash plus both canonical document digests.
-
-#### Parameters
-
-##### input
-
-`unknown`
-
-##### expectedProfilePlanDigest?
-
-`` `sha256:${string}` ``
-
-#### Returns
-
-`AgentCandidateProfileActivation`
-
-***
-
 ### createAgentImprovementActivationResult()
 
 > **createAgentImprovementActivationResult**(`transition`, `options`): `AgentImprovementActivationResult`
