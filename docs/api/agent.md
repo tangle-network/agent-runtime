@@ -659,7 +659,7 @@ Declares which AgentProfile axes a concrete run path really carries.
 
 > **name**: `string`
 
-Human-readable run path, e.g. `createSandboxAct` or `prompt-only-message`.
+Human-readable run path, e.g. `sandbox-profile-execution` or `prompt-only-message`.
 
 ##### axes
 
@@ -760,158 +760,6 @@ Input for throwing on dropped profile axes.
 > `optional` **context?**: `string`
 
 Extra label included in the thrown error, usually the caller or run id.
-
-***
-
-### SandboxActComposeOverrides
-
-Per-persona profile-merge slots applied over the base profile (§1.5: the caller authors the
- per-persona profile). Each slot overlays the base; an absent slot leaves the base untouched.
-
-#### Properties
-
-##### systemPrompt?
-
-> `optional` **systemPrompt?**: `string`
-
-Replace the base profile's system prompt (e.g. a workspace-augmented prompt).
-
-##### extraFiles?
-
-> `optional` **extraFiles?**: `AgentProfileFileMount`[]
-
-Extra file mounts layered after the base profile's `resources.files`.
-
-##### name?
-
-> `optional` **name?**: `string`
-
-Override the profile `name`. Defaults to the base profile's name.
-
-##### tools?
-
-> `optional` **tools?**: `Record`\<`string`, `boolean`\>
-
-Box built-in tool ON/OFF flags merged over the base profile's `tools` (overlay wins per key).
-
-##### mcpConnections?
-
-> `optional` **mcpConnections?**: `Record`\<`string`, `AgentProfileMcpServer`\>
-
-MCP connections merged over the base profile's `mcp` (overlay wins per key).
-
-***
-
-### CreateSandboxActOptions
-
-#### Type Parameters
-
-##### TPersona
-
-`TPersona`
-
-##### TRunOutput
-
-`TRunOutput`
-
-#### Properties
-
-##### baseProfile
-
-> **baseProfile**: `AgentProfile`
-
-Canonical agent profile — the same one the prod chat turn uses.
-
-##### sandboxClient
-
-> **sandboxClient**: [`SandboxClient`](runtime.md#sandboxclient-5)
-
-Sandbox client used to boot the per-run sandbox.
-
-##### buildPrompt
-
-> **buildPrompt**: (`persona`) => `string`
-
-Persona → prompt. Pure; the eval cell's input.
-
-###### Parameters
-
-###### persona
-
-`TPersona`
-
-###### Returns
-
-`string`
-
-##### output
-
-> **output**: [`OutputAdapter`](runtime.md#outputadapter)\<`TRunOutput`\>
-
-Sandbox event stream → typed output the rubric scores.
-
-##### compose?
-
-> `optional` **compose?**: (`persona`) => [`SandboxActComposeOverrides`](#sandboxactcomposeoverrides)
-
-Per-persona profile overrides (workspace-augmented system prompt, extra
-file mounts, tool flags, MCP connections). Overlaid onto `baseProfile`.
-
-###### Parameters
-
-###### persona
-
-`TPersona`
-
-###### Returns
-
-[`SandboxActComposeOverrides`](#sandboxactcomposeoverrides)
-
-##### sandboxOverrides?
-
-> `optional` **sandboxOverrides?**: `Partial`\<`Omit`\<`CreateSandboxOptions`, `"backend"`\>\> & `object`
-
-Sandbox-SDK overrides forwarded to `createSandboxForSpec`.
-
-###### Type Declaration
-
-###### backend?
-
-> `optional` **backend?**: `Omit`\<`BackendConfig`, `"profile"`\>
-
-##### requiredProfileAxes?
-
-> `optional` **requiredProfileAxes?**: readonly [`AgentProfileMaterializationAxis`](placement.md#agentprofilematerializationaxis)[]
-
-Optional changed axes the caller expects this path to carry.
-
-##### name?
-
-> `optional` **name?**: `string`
-
-Stable run name surfaced in mapped `llm_call` events.
-
-##### mapEvent?
-
-> `optional` **mapEvent?**: (`event`, `opts`) => [`RuntimeStreamEvent`](index.md#runtimestreamevent) \| `undefined`
-
-Override the `SandboxEvent → RuntimeStreamEvent` mapper.
-
-###### Parameters
-
-###### event
-
-`SandboxEvent`
-
-###### opts
-
-###### agentRunName?
-
-`string`
-
-###### Returns
-
-[`RuntimeStreamEvent`](index.md#runtimestreamevent) \| `undefined`
 
 ***
 
@@ -1214,37 +1062,6 @@ readonly (`"mcp"` \| `"extensions"`)[]
 #### Returns
 
 `WorkspacePlan`
-
-***
-
-### createSandboxAct()
-
-> **createSandboxAct**\<`TPersona`, `TRunOutput`\>(`options`): (`persona`, `ctx`) => [`AgentRunInvocation`](#agentruninvocation)\<`TRunOutput`\>
-
-Build an `AgentRuntime.act` implementation backed by a single prod-profile
-sandbox run. The returned function honours the `act` contract: it returns
-synchronously with a live `events` iterator and an `output` promise that
-resolves only after the iterator drains.
-
-#### Type Parameters
-
-##### TPersona
-
-`TPersona`
-
-##### TRunOutput
-
-`TRunOutput`
-
-#### Parameters
-
-##### options
-
-[`CreateSandboxActOptions`](#createsandboxactoptions)\<`TPersona`, `TRunOutput`\>
-
-#### Returns
-
-(`persona`, `ctx`) => [`AgentRunInvocation`](#agentruninvocation)\<`TRunOutput`\>
 
 ***
 

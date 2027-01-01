@@ -69,7 +69,7 @@ type ScopeOwnerSecretLeft = Omit<LeftoverSecret, 'id' | 'detail'> & {
 }
 export const secretLeftRecorders = new WeakMap<
   object,
-  (secret: ScopeOwnerSecretLeft) => Promise<void>
+  (secret: ScopeOwnerSecretLeft) => Promise<string | undefined>
 >()
 export const driverAttemptRecorders = new WeakMap<
   object,
@@ -120,13 +120,14 @@ export const admissionSeals = new WeakMap<object, () => void>()
 export const scopeSeatAccountingUpdates = new WeakMap<Scope<unknown>, () => Promise<void>>()
 export const seatAdmissionPauses = new WeakMap<
   object,
-  (resumeAt: string) => Promise<() => Promise<void>>
+  (resumeAt: string, detail?: string) => Promise<() => Promise<void>>
 >()
 export async function pauseScopeSeatAdmission(
   scope: Scope<unknown>,
   resumeAt: string,
+  detail?: string,
 ): Promise<() => Promise<void>> {
-  return (await seatAdmissionPauses.get(scope)?.(resumeAt)) ?? (async () => {})
+  return (await seatAdmissionPauses.get(scope)?.(resumeAt, detail)) ?? (async () => {})
 }
 /** Each scope's reader of its own team, for the settlement its owner writes one level up. */
 export const subtreeReaders = new WeakMap<object, () => SubtreeSummary | undefined>()
@@ -598,11 +599,12 @@ export function recordScopeOwnerBarrenPause(
   return record(pause)
 }
 
-/** @internal Journal what this scope's owner knows at its end about a secret that it stored. */
+/** @internal Journal what this scope's owner knows about a secret that it stores. Returns the detail
+ *  that stood before. */
 export async function recordScopeOwnerSecretLeft(
   scope: Scope<unknown>,
   secret: ScopeOwnerSecretLeft,
-): Promise<void> {
+): Promise<string | undefined> {
   const record = secretLeftRecorders.get(scope as object)
   if (record === undefined) {
     throw new ValidationError('scope: leftover secret recorder is not bound to this scope')

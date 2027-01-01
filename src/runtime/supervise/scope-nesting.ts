@@ -234,10 +234,15 @@ export function makeNestedScopeSeam(
     budgetLeaseUpdates.set(pool, synchronize)
     scopeSeatAccountingUpdates.set(scope, synchronize)
     admission.prepareAccounting = synchronize
-    const transition = async (gate?: 'seat' | 'budget' | 'slot', resumeAt?: string) => {
+    const transition = async (
+      gate?: 'seat' | 'budget' | 'slot',
+      resumeAt?: string,
+      detail?: string,
+    ) => {
       // Mirror the re-entry gate onto the live child, exactly as `scope-spawn` does at admission.
       admission.gate = gate
       admission.resumeAt = gate === undefined ? undefined : resumeAt
+      admission.gateDetail = detail
       const events = (await loadNodeEvents(args.journal, args.root, childNodeId)).filter(
         (event): event is Extract<SpawnEvent, { kind: 'admission-queued' | 'admission-granted' }> =>
           event.kind === 'admission-queued' || event.kind === 'admission-granted',
@@ -256,6 +261,7 @@ export function makeNestedScopeSeam(
               attemptId,
               gate,
               ...(resumeAt === undefined ? {} : { resumeAt }),
+              ...(detail === undefined ? {} : { detail }),
               seq,
               at: new Date(now()).toISOString(),
             }
@@ -279,7 +285,7 @@ export function makeNestedScopeSeam(
       admission.onStatus?.('running')
       admission.onSeat?.(true)
     }
-    seatAdmissionPauses.set(scope, async (resumeAt) => {
+    seatAdmissionPauses.set(scope, async (resumeAt, detail) => {
       scope.signal.throwIfAborted()
       activated = true
       parked = true
@@ -287,9 +293,10 @@ export function makeNestedScopeSeam(
       pauseWorkerSlot(childSlot)
       admission.gate = 'seat'
       admission.resumeAt = resumeAt
+      admission.gateDetail = detail
       admission.onStatus?.('queued')
       if (queuedResumeAt !== resumeAt) {
-        await transition('seat', resumeAt)
+        await transition('seat', resumeAt, detail)
         queuedResumeAt = resumeAt
         admission.onSeat?.(false)
       }

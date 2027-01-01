@@ -164,16 +164,11 @@ if (mode.startsWith('trace-tree-')) {
   )
 }
 const fence = `The answer follows.\n\n\`\`\`json\n${JSON.stringify(output, null, 2)}\n\`\`\`\n`
-const prose = 'No way to run it here, so I worked out the plan by reading the code path.'
 const plainText = '[[ ## answer ## ]]\n{"approved":false}\n[[ ## completed ## ]]'
 const answers: Record<string, string> = {
   'json-malformed': 'private-json-answer-canary',
   'json-malformed-incomplete': 'private-json-answer-canary',
-  'json-fenced': fence,
-  'json-prose-then-object': `${prose}\n\n${JSON.stringify(output)}`,
-  'json-object-then-fence': `${JSON.stringify(output)}\n\n\`\`\`json\n${JSON.stringify(output)}\n\`\`\``,
   'json-fence-then-text': `${fence}\nThat covers the review.`,
-  'json-fence-then-object': `${fence}\nprivate-json-answer-canary:\n${JSON.stringify(output)}`,
   ...(name === 'fetch-pr' && { 'json-final-text': plainText }),
 }
 process.stdout.write(answers[mode] ?? JSON.stringify(output))

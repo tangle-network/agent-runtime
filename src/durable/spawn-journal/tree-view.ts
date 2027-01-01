@@ -91,6 +91,15 @@ export function materializeTreeView(events: SpawnEvent[]): TreeView {
   // reopens), `admission-granted` clears it and carries the node's own deadline. A later
   // `reconciled` writes accounting only, so it must not drop a still-waiting node's gate.
   for (const ev of events) {
+    // The root has no admission rows, so its next seat is what ends its wait.
+    if (ev.kind === 'seat-segment' && ev.phase === 'started') {
+      const node = nodes.get(ev.id)
+      if (node?.gate !== 'seat') continue
+      delete node.gate
+      delete node.resumeAt
+      delete node.gateDetail
+      continue
+    }
     if (
       ev.kind !== 'reconciled' &&
       ev.kind !== 'admission-queued' &&
@@ -107,9 +116,12 @@ export function materializeTreeView(events: SpawnEvent[]): TreeView {
       node.gate = ev.kind === 'seat-paused' ? 'seat' : ev.gate
       if (ev.resumeAt === undefined) delete node.resumeAt
       else node.resumeAt = ev.resumeAt
+      if (ev.detail === undefined) delete node.gateDetail
+      else node.gateDetail = ev.detail
     } else if (ev.kind === 'admission-granted') {
       delete node.gate
       delete node.resumeAt
+      delete node.gateDetail
       const deadlineAt = ev.deadlineAt === undefined ? undefined : Date.parse(ev.deadlineAt)
       if (deadlineAt !== undefined && Number.isFinite(deadlineAt)) node.deadlineAt = deadlineAt
       else delete node.deadlineAt
@@ -167,6 +179,7 @@ function freezeSnapshot(node: MutableSnapshot): NodeSnapshot {
     status: node.status,
     ...(node.gate === undefined ? {} : { gate: node.gate }),
     ...(node.resumeAt === undefined ? {} : { resumeAt: node.resumeAt }),
+    ...(node.gateDetail === undefined ? {} : { gateDetail: node.gateDetail }),
     ...(node.deadlineAt === undefined ? {} : { deadlineAt: node.deadlineAt }),
     ...(node.failure === undefined ? {} : { failure: node.failure }),
     runtime: node.runtime,

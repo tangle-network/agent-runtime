@@ -5,7 +5,7 @@ import type { SettledUsage } from '../settled-usage'
 import type { Spend, SpendGap } from './accounting'
 import type { LeftoverSecret, UnconfirmedTeardown } from './agent-scope'
 import type { AgentExecutionRef } from './execution-identity'
-import type { TreeView } from './node-lifecycle'
+import type { NodeId, TreeView } from './node-lifecycle'
 
 export type { SettledUsage } from '../settled-usage'
 
@@ -123,6 +123,12 @@ export type SupervisedResult<Out> =
       readonly providerModel?: ProviderModelExecutionEvidence
       teardownUnconfirmed?: ReadonlyArray<UnconfirmedTeardown>
       secretsLeft?: ReadonlyArray<LeftoverSecret>
+      /** Managers that were granted a seat they could not take: why, and what ends that wait. */
+      readonly seatWaits?: ReadonlyArray<{
+        readonly id: NodeId
+        readonly resumeAt: string
+        readonly detail: string
+      }>
       leakedReservations?: ReadonlyArray<import('../budget').LeakedReservation>
       spendGaps?: ReadonlyArray<SpendGap>
       fleetYield: FleetYield
@@ -168,6 +174,12 @@ export type SupervisedResult<Out> =
       readonly providerModel?: ProviderModelExecutionEvidence
       teardownUnconfirmed?: ReadonlyArray<UnconfirmedTeardown>
       secretsLeft?: ReadonlyArray<LeftoverSecret>
+      /** Managers that were granted a seat they could not take: why, and what ends that wait. */
+      readonly seatWaits?: ReadonlyArray<{
+        readonly id: NodeId
+        readonly resumeAt: string
+        readonly detail: string
+      }>
       leakedReservations?: ReadonlyArray<import('../budget').LeakedReservation>
       spendGaps?: ReadonlyArray<SpendGap>
       fleetYield: FleetYield

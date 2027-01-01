@@ -305,6 +305,7 @@ export function nodeSnapshot(root: NodeId, c: LiveChild): NodeSnapshot {
       ? {
           gate: c.admission.gate,
           ...(c.admission.resumeAt === undefined ? {} : { resumeAt: c.admission.resumeAt }),
+          ...(c.admission.gateDetail === undefined ? {} : { gateDetail: c.admission.gateDetail }),
           ...(c.admission.deadlineAtMs === undefined
             ? {}
             : { deadlineAt: c.admission.deadlineAtMs }),

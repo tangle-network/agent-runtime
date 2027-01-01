@@ -1027,7 +1027,7 @@ Exact profile identity admitted before the shot.
 
 ##### harness
 
-> `readonly` **harness**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+> `readonly` **harness**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 ##### provider
 
@@ -7816,11 +7816,11 @@ The Router catalog file and commit these prices were copied from.
 
 ##### commit
 
-> `readonly` **commit**: `"c8dc9fe94636acb06cb670606e95280fd78a68c1"` = `"c8dc9fe94636acb06cb670606e95280fd78a68c1"`
+> `readonly` **commit**: `"5ece53fbcdcbc4a45a95ee8bfa0b703bffaebbcd"` = `"5ece53fbcdcbc4a45a95ee8bfa0b703bffaebbcd"`
 
 ##### committedAt
 
-> `readonly` **committedAt**: `"2026-12-30T00:48:32+00:00"` = `"2026-12-30T00:48:32+00:00"`
+> `readonly` **committedAt**: `"2027-01-01T13:45:05+09:00"` = `"2027-01-01T13:45:05+09:00"`
 
 ***
 

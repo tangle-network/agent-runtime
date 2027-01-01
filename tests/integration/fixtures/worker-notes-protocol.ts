@@ -3,7 +3,7 @@ export type NoteScenario =
   | 'ends'
   | 'retry'
   | 'unknown'
-  | 'forty'
+  | 'many'
   | 'silent'
   | 'interrupting'
   | 'restart'

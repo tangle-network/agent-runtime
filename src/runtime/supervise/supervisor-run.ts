@@ -662,8 +662,8 @@ async function noWinner<Out>(
     settled.now() - settled.runEpochMs,
     settled.opts.requestedProfile,
   )
-  const { tree, spentTotal, gaps, secretsLeft, providerModel, fleetYield, usage, spentSplit } =
-    accounting
+  const { tree, spentTotal, gaps, secretsLeft, seatWaits, providerModel, fleetYield } = accounting
+  const { usage, spentSplit } = accounting
   const common = {
     kind: 'no-winner' as const,
     tree,
@@ -675,6 +675,7 @@ async function noWinner<Out>(
     ...(teardownUnconfirmed.length > 0 ? { teardownUnconfirmed } : {}),
     ...(leakedReservations.length > 0 ? { leakedReservations } : {}),
     ...(secretsLeft.length > 0 ? { secretsLeft } : {}),
+    ...(seatWaits.length > 0 ? { seatWaits } : {}),
     ...(gaps.length > 0 ? { spendGaps: gaps } : {}),
     fleetYield,
     spentSplit,

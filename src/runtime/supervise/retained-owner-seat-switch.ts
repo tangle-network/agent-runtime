@@ -6,6 +6,7 @@ import {
   unprovenCloseOf,
 } from '../environment-close-answer'
 import { describeRetainedNativeStops } from '../retained-native-stop'
+import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { runAbortable } from './abortable'
 import { type EnvironmentRelease, scopeEnvironmentPlace } from './environment-places'
 import { errMessage } from './error-message'
@@ -67,12 +68,61 @@ export async function prepareScopeRetainedOwnerSeatSwitch(
     const why =
       state.checkpointsUnavailable ??
       (refusal?.kind === 'workspace-checkpoint-refused' ? refusal.message : 'none was taken')
-    throw new ValidationError(`no checkpoint of its committed source: ${why}`)
+    throw new ValidationError(
+      `no checkpoint of its committed source: ${why}. It is asked for again until there is one. To go on without the files of environment ${sourceEnvironmentId}, delete it at provider ${state.provider?.name}; otherwise cancel the run`,
+    )
   }
   // A seat may move from a verified checkpoint while the old source remains evidence.
   await retireCheckpointed(scope, state, owned, checkpoint, 'seat changed')
   state.forceNewSession = true
   return checkpoint.at
+}
+
+/**
+ * The environment this owner continues in, when another provider than the bound one holds it. A
+ * restarted run is bound to its first seat's provider until a seat is granted, and that provider
+ * answers `null` for it, which must not be journaled as a delete.
+ */
+export async function scopeOwnerEnvironmentElsewhere(
+  scope: Scope<unknown>,
+): Promise<RetainedRunEnvironmentAdmission | undefined> {
+  const state = owners.get(scope)
+  if (state?.provider === undefined) return undefined
+  const { provider, args } = state
+  const owned = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
+  const admission = continuedEnvironment(owned)?.admission
+  return admission === undefined ||
+    admission.provider === provider.name ||
+    unusableEnvironmentIds(owned).has(admission.environmentId)
+    ? undefined
+    : admission
+}
+
+/** Go on without an environment whose provider this process has no handle on, once its turn is
+ *  committed. Nothing can checkpoint or delete it from here, so it stays, and the run's result
+ *  names it. */
+export async function leaveScopeOwnerEnvironment(
+  scope: Scope<unknown>,
+  { provider, environmentId }: RetainedRunEnvironmentAdmission,
+): Promise<void> {
+  const state = owners.get(scope)
+  if (!state?.acceptedRef || !state.acceptedConsumed)
+    throw new ValidationError(
+      `the end of its last turn in environment ${environmentId} is not recorded, and only a seat at provider ${provider} can read it. Grant one, or cancel the run`,
+    )
+  const { args, nextSequence } = state
+  scope.signal.throwIfAborted()
+  await args.journal.appendEvent(args.rootId, {
+    kind: 'environment-teardown',
+    id: args.nodeId,
+    provider,
+    environmentId,
+    destroyed: false,
+    retired: true,
+    detail: `retired, not deleted: no seat at provider ${provider} was granted since the run restarted`,
+    seq: nextSequence(),
+    at: new Date(args.now()).toISOString(),
+  })
 }
 
 /** An exhausted seat chain pauses its manager until `resumeAt` with no turn to run: on
@@ -99,6 +149,9 @@ export async function giveBackScopeRetainedOwnerEnvironment(
 ): Promise<EnvironmentRelease> {
   const state = owners.get(scope)
   if (state?.provider === undefined) return 'released'
+  const elsewhere = await scopeOwnerEnvironmentElsewhere(scope)
+  if (elsewhere !== undefined)
+    return { kept: `no seat at its provider ${elsewhere.provider} was granted since the restart` }
   // Before a checkpoint is asked for: the request would stay unanswered and keep the environment.
   if (scopeEnvironmentPlace(scope)?.bounded === true && (await endedWhileWaiting(scope, state)))
     return releaseRetiredScopeOwnerEnvironments(scope)

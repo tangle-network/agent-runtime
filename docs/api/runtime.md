@@ -987,6 +987,36 @@ FS-backed coordination log. Concurrent callers share a commit and wait for its f
 
 ***
 
+### EnvironmentPlaceError
+
+Every place is held by an environment that cannot be given back, so what waits cannot start.
+
+#### Extends
+
+- `ValidationError`
+
+#### Constructors
+
+##### Constructor
+
+> **new EnvironmentPlaceError**(`message`): [`EnvironmentPlaceError`](#environmentplaceerror)
+
+###### Parameters
+
+###### message
+
+`string`
+
+###### Returns
+
+[`EnvironmentPlaceError`](#environmentplaceerror)
+
+###### Overrides
+
+`ValidationError.constructor`
+
+***
+
 ### GraphFileResolutionError
 
 A provider name in authored data needs an environment-owned canonical connection binding.
@@ -1221,6 +1251,14 @@ with the run's result blob store and applies its model policy before sending an 
 
 > `readonly` **controlRef**: `AgentExactRunControlRef`
 
+##### turnEnded?
+
+> `readonly` `optional` **turnEnded?**: `true`
+
+Only with `betweenTurns`: this execution's turn has a recorded result and nothing has replaced
+ it. The node waits out a pause or waits for its next turn, and its session can still take a
+ model for that turn.
+
 ##### profileRef?
 
 > `readonly` `optional` **profileRef?**: `string`
@@ -1288,7 +1326,7 @@ The exact replacement workspace required to start this segment after a seat rese
 
 ###### reason?
 
-> `optional` **reason?**: `"completed"` \| `"failed"` \| `"cancelled"` \| `"usage-limit"` \| `"paused"`
+> `optional` **reason?**: `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"` \| `"usage-limit"`
 
 ###### seq
 
@@ -1452,7 +1490,7 @@ Typed terminal diagnosis, beside status and never a replacement for lifecycle re
 
 ###### Inherited from
 
-[`NodeSnapshot`](#nodesnapshot).[`id`](#id-23)
+[`NodeSnapshot`](#nodesnapshot).[`id`](#id-24)
 
 ##### parent?
 
@@ -1500,7 +1538,7 @@ Typed terminal diagnosis, beside status and never a replacement for lifecycle re
 
 Why a waiting node has not started: the admission gate it holds on (`slot`, `budget` or
  `seat`). Absent once admitted. A `seat` gate means it waits for a model seat, not a worker
- slot.
+ slot. `slot` also covers a wait for one of the run's `environmentPlaces`.
 
 ###### Inherited from
 
@@ -1532,12 +1570,24 @@ Present while an admitted node has no machine to run on: its provider is still p
 
 > `readonly` `optional` **deadlineAt?**: `number`
 
-Epoch ms of this node's own execution deadline, from its admission grant when known. A
- `resumeAt` at or after it means the node cannot run in this run.
+Epoch ms of this node's own execution deadline, from its admission grant when known. A node
+ that is told at its time box goes on after it while it progresses.
 
 ###### Inherited from
 
 [`NodeSnapshot`](#nodesnapshot).[`deadlineAt`](#deadlineat-1)
+
+##### stopAt?
+
+> `readonly` `optional` **stopAt?**: `number`
+
+Epoch ms at which Runtime stops this waiting node for time, whatever it does: the run's
+ deadline, or its own time box when `deadlineCheckIn` is `false`. A `resumeAt` at or after it
+ means the node cannot run in this run. Known only in the live tree.
+
+###### Inherited from
+
+[`NodeSnapshot`](#nodesnapshot).[`stopAt`](#stopat-1)
 
 ##### ownedTreeRoot?
 
@@ -2665,6 +2715,12 @@ Whether the output was good, and who said so. Absent: nobody was asked.
 
 > `readonly` `optional` **outRef?**: `string`
 
+##### unprovenStop?
+
+> `readonly` `optional` **unprovenStop?**: `string`
+
+Beside a `done` worker's result, which stands: why its environment was not confirmed closed.
+
 ##### reason?
 
 > `readonly` `optional` **reason?**: `string`
@@ -2821,6 +2877,12 @@ The worker this spawn revises or replaces, when the manager named one (`spawn_wo
  relation on the new node, so the run record shows who took over whose work. A seam may read
  it to hand the successor its predecessor's workspace or retained output; Runtime mounts
  nothing on its behalf. Independent of `resume`, which re-attaches the same node's session.
+
+##### returnTo?
+
+> `readonly` `optional` **returnTo?**: `string`
+
+The finished worker whose computer and conversation this worker goes on in.
 
 ##### goodWhen?
 
@@ -3393,6 +3455,142 @@ What the sender said this steer should change. Absent: the sender named nothing.
 
 ***
 
+### OperatorReceipt
+
+What became of one operator operation. It names the request by digest and never repeats the
+instruction or the reason, so a client may keep it as recovery evidence.
+
+`applied`: the effect happened; a cancelled worker is confirmed to have stopped. `held`: Runtime
+keeps the message in memory and delivers it when the worker starts; the receipt then becomes
+`applied`, or `unknown` if Runtime restarts first. `requested`: the worker was told to stop and
+may still run and spend. It becomes `applied` once its stop is confirmed, or `refused` when the
+worker ended by itself first. After a restart Runtime tells a recovered worker to stop again, and
+answers `unknown` for one that left no proof of its end. `refused`: nothing happened. `unknown`:
+the effect may have happened, so the same request is never sent again; a cancel may be sent again
+under a new id.
+
+#### Extended by
+
+- [`OperatorOperationRecord`](#operatoroperationrecord)
+
+#### Properties
+
+##### operationId
+
+> `readonly` **operationId**: `string`
+
+##### kind
+
+> `readonly` **kind**: `"steer"` \| `"cancel"`
+
+##### workerId
+
+> `readonly` **workerId**: `string`
+
+##### state
+
+> `readonly` **state**: `"refused"` \| `"unknown"` \| `"requested"` \| `"held"` \| `"applied"`
+
+##### outcome
+
+> `readonly` **outcome**: [`OperatorOutcome`](#operatoroutcome)
+
+##### machineMayRemain?
+
+> `readonly` `optional` **machineMayRemain?**: `true`
+
+Nothing has confirmed that the ended worker's machine was released. A cloud machine is
+ normally kept until the run ends, and can cost money until then.
+
+##### at
+
+> `readonly` **at**: `number`
+
+Epoch ms of the last change to this receipt.
+
+***
+
+### OperatorOperationRecord
+
+The journal row of one operator operation: written when it is admitted, and again with what came
+ of it. A steer that was sent has its outcome in its own `steer` row instead. The end of a
+ requested cancel is written before it is first shown.
+
+#### Extends
+
+- [`OperatorReceipt`](#operatorreceipt)
+
+#### Properties
+
+##### operationId
+
+> `readonly` **operationId**: `string`
+
+###### Inherited from
+
+[`OperatorReceipt`](#operatorreceipt).[`operationId`](#operationid)
+
+##### kind
+
+> `readonly` **kind**: `"steer"` \| `"cancel"`
+
+###### Inherited from
+
+[`OperatorReceipt`](#operatorreceipt).[`kind`](#kind-5)
+
+##### workerId
+
+> `readonly` **workerId**: `string`
+
+###### Inherited from
+
+[`OperatorReceipt`](#operatorreceipt).[`workerId`](#workerid-1)
+
+##### state
+
+> `readonly` **state**: `"refused"` \| `"unknown"` \| `"requested"` \| `"held"` \| `"applied"`
+
+###### Inherited from
+
+[`OperatorReceipt`](#operatorreceipt).[`state`](#state)
+
+##### outcome
+
+> `readonly` **outcome**: [`OperatorOutcome`](#operatoroutcome)
+
+###### Inherited from
+
+[`OperatorReceipt`](#operatorreceipt).[`outcome`](#outcome-2)
+
+##### machineMayRemain?
+
+> `readonly` `optional` **machineMayRemain?**: `true`
+
+Nothing has confirmed that the ended worker's machine was released. A cloud machine is
+ normally kept until the run ends, and can cost money until then.
+
+###### Inherited from
+
+[`OperatorReceipt`](#operatorreceipt).[`machineMayRemain`](#machinemayremain)
+
+##### at
+
+> `readonly` **at**: `number`
+
+Epoch ms of the last change to this receipt.
+
+###### Inherited from
+
+[`OperatorReceipt`](#operatorreceipt).[`at`](#at-1)
+
+##### requestDigest
+
+> `readonly` **requestDigest**: `string`
+
+Tells a repeat of the request from another request under the same id.
+
+***
+
 ### QuestionRecord
 
 #### Extends
@@ -3405,9 +3603,11 @@ What the sender said this steer should change. Absent: the sender named nothing.
 
 > `readonly` **id**: `string`
 
+Names this one question in its run. Runtime draws it and never gives it to another.
+
 ###### Inherited from
 
-[`Question`](mcp.md#question).[`id`](mcp.md#id-3)
+[`Question`](mcp.md#question).[`id`](mcp.md#id-2)
 
 ##### from
 
@@ -3416,6 +3616,17 @@ What the sender said this steer should change. Absent: the sender named nothing.
 ###### Inherited from
 
 [`Question`](mcp.md#question).[`from`](mcp.md#from)
+
+##### askedAs?
+
+> `readonly` `optional` **askedAs?**: `string`
+
+The asker's own id for it, when a worker that manages work of its own raised it. The answer
+ goes down under this id, the only one the asker knows.
+
+###### Inherited from
+
+[`Question`](mcp.md#question).[`askedAs`](mcp.md#askedas)
 
 ##### level
 
@@ -3557,6 +3768,21 @@ A vertex that is not an agent: reaching it asks the caller for one of `choices`.
 
 > `readonly` **choices**: readonly `string`[]
 
+##### default?
+
+> `readonly` `optional` **default?**: `object`
+
+The choice the run takes when nobody has answered `afterMs` after the gate was first reached.
+ Omit = the gate waits until the run's own deadline.
+
+###### choice
+
+> `readonly` **choice**: `string`
+
+###### afterMs
+
+> `readonly` **afterMs**: `number`
+
 ***
 
 ### GateRequest
@@ -3585,6 +3811,27 @@ What a gate asks its caller. `visit` is the 1-based count of times this run reac
 ##### evidence
 
 > `readonly` **evidence**: `Readonly`\<`Record`\<`string`, `unknown`\>\>
+
+##### digest?
+
+> `readonly` `optional` **digest?**: `string`
+
+Identity of this question: what led to it and everything above. An answer is followed only by
+ the question it was given to.
+
+##### default?
+
+> `readonly` `optional` **default?**: `object`
+
+The choice an unanswered gate takes, and the ISO instant it takes it.
+
+###### choice
+
+> `readonly` **choice**: `string`
+
+###### at
+
+> `readonly` **at**: `string`
 
 ***
 
@@ -5055,111 +5302,6 @@ session under `root`, which is correct only for a store no other run writes to.
 
 ***
 
-### CompletionEvidence
-
-Trace-derived evidence for a completion claim — an artifact (output) or a verifier metric,
- never the judge's own verdict. Mirrors the steer-firewall's provenance discipline.
-
-#### Properties
-
-##### kind
-
-> **kind**: `"artifact"` \| `"metric"`
-
-##### uri
-
-> **uri**: `string`
-
-***
-
-### CompletionVerdict
-
-The "is it done?" verdict an analyst returns to the parent.
-
-#### Properties
-
-##### done
-
-> **done**: `boolean`
-
-##### determinism
-
-> **determinism**: `"deterministic"` \| `"probabilistic"`
-
-How verifiable the claim is — sets whether the driver trusts it or validates it.
-
-##### reasons?
-
-> `optional` **reasons?**: `string`
-
-Why the analyst believes it is (or isn't) done — what the driver validates.
-
-##### confidence?
-
-> `optional` **confidence?**: `number`
-
-0..1, for probabilistic verdicts; the driver's validation threshold reads this.
-
-##### evidence?
-
-> `optional` **evidence?**: readonly [`CompletionEvidence`](#completionevidence)[]
-
-***
-
-### CompletionAnalyst
-
-Reads a node's trace → a completion verdict. Same input shape as the `analyze` hook, so
- ONE analyst node can back both channels (findings for steer, a verdict for stop).
-
-#### Type Parameters
-
-##### Task
-
-`Task`
-
-##### Output
-
-`Output`
-
-#### Methods
-
-##### assess()
-
-> **assess**(`input`): [`CompletionVerdict`](#completionverdict) \| `Promise`\<[`CompletionVerdict`](#completionverdict)\>
-
-###### Parameters
-
-###### input
-
-###### task
-
-`Task`
-
-###### history
-
-readonly [`Iteration`](#iteration-1)\<`Task`, `Output`\>[]
-
-###### Returns
-
-[`CompletionVerdict`](#completionverdict) \| `Promise`\<[`CompletionVerdict`](#completionverdict)\>
-
-***
-
-### CompletionPolicy
-
-When a verdict authorizes the driver to END. Deterministic → trust (ground truth);
- probabilistic → validate by confidence threshold (the driver's check).
-
-#### Properties
-
-##### minConfidence?
-
-> `optional` **minConfidence?**: `number`
-
-Minimum confidence a PROBABILISTIC verdict must clear to end. Default 0.8.
-
-***
-
 ### DeclaredCheck
 
 A check program as a record declares it.
@@ -5403,7 +5545,7 @@ Every parsed flag (standard + `spec.flags`), by name without `--`.
 
 ##### harnesses
 
-> **harnesses**: readonly (`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`)[]
+> **harnesses**: readonly (`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`)[]
 
 ##### models
 
@@ -5686,7 +5828,7 @@ Harness × model axes for `expandProfileAxes`. Defaults: the canonical
 
 ###### harnesses?
 
-> `optional` **harnesses?**: readonly (`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`)[]
+> `optional` **harnesses?**: readonly (`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`)[]
 
 ###### models?
 
@@ -6086,8 +6228,9 @@ submission JSON remains metadata and cannot select a different source or path.
 
 **`Experimental`**
 
-Trusted host capture after exact retained terminal proof. Reuses the Bridge capture
-contract and Scope/CAS retention; absent keeps the environment-reader behavior.
+Trusted host capture after exact retained terminal proof, or with `ending: 'unknown'` when the
+provider cannot say how the run ended. Reuses the Bridge capture contract and Scope/CAS
+retention; absent keeps the environment-reader behavior.
 
 ###### Parameters
 
@@ -6099,7 +6242,7 @@ contract and Scope/CAS retention; absent keeps the environment-reader behavior.
 
 ###### harness
 
-`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 ###### profileDigest
 
@@ -6122,6 +6265,16 @@ readonly `object`[]
 `AgentExactRunControlRef`
 
 Present on the retained provider path; verified against its terminal status.
+
+###### ending?
+
+`"unknown"`
+
+The provider does not know how the run ended, so its agent may still be running. The run may
+ not even have ended: a provider can also answer `unknown` when its read of a live run
+ failed. Answer `agentStopped: true` only with proof that the whole process tree of the run
+ is gone; a process's exit alone is not enough. Without it the record stays incomplete and
+ its source environment is kept.
 
 ###### signal
 
@@ -6707,7 +6860,7 @@ measured none.
 
 ##### harness
 
-> `readonly` **harness**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+> `readonly` **harness**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 The harness family whose adapter produced this report.
 
@@ -8663,7 +8816,7 @@ The scope analyst (selector≠judge firewall) the combinator steers from. Absent
 
 ##### spawnChild()
 
-> **spawnChild**(`name`, `spec`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`D`\>\>
+> **spawnChild**(`name`, `spec`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-5)\<`D`\>\>
 
 Wrap an `AgentSpec` into a leaf `Agent` carrying it as `executorSpec`, so the shape can
 `scope.spawn(spawnChild(spec), task, opts)`. `name` labels the child for traces. The
@@ -8682,7 +8835,7 @@ spec drives the resolved `Executor`; `act` exists only to satisfy the `Agent` sh
 
 ###### Returns
 
-[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`D`\>\>
+[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-5)\<`D`\>\>
 
 ##### childSpec()
 
@@ -8870,6 +9023,13 @@ Forwarded to `SupervisorOpts.teardownConfirmMs`: how long settlement keeps retry
 Forwarded to `SupervisorOpts.workerSlots`: the tree-wide bound on simultaneously working
  agents; spawns past it queue. Omit to bound concurrency by the budget alone.
 
+##### environmentPlaces?
+
+> `readonly` `optional` **environmentPlaces?**: `number` \| [`EnvironmentPlaces`](#environmentplaces-2)
+
+Forwarded to `SupervisorOpts.environmentPlaces`: the bound on worker environments open at
+ once. Omit for no bound.
+
 ##### resume?
 
 > `readonly` `optional` **resume?**: `boolean`
@@ -8890,7 +9050,7 @@ the recorded root.
 
 ##### handle?
 
-> `readonly` `optional` **handle?**: [`RootHandle`](#roothandle)\<[`Outcome`](#outcome-3)\<`D`\>\>
+> `readonly` `optional` **handle?**: [`RootHandle`](#roothandle)\<[`Outcome`](#outcome-5)\<`D`\>\>
 
 A live root handle to attach (view/signal/abort) before the run starts.
 
@@ -8985,7 +9145,7 @@ Derive this stage's task from the prior stage's deliverable (or the root task fo
 
 ##### collect()
 
-> **collect**(`settled`): [`Outcome`](#outcome-3)\<`StepOut`\>
+> **collect**(`settled`): [`Outcome`](#outcome-5)\<`StepOut`\>
 
 Read this stage's settled child output into the typed `StepOut` the next stage feeds on.
  Fail loud (return a `blocked`) when the child produced nothing usable for the next stage.
@@ -8994,11 +9154,11 @@ Read this stage's settled child output into the typed `StepOut` the next stage f
 
 ###### settled
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`StepOut`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-5)\<`StepOut`\>\>
 
 ###### Returns
 
-[`Outcome`](#outcome-3)\<`StepOut`\>
+[`Outcome`](#outcome-5)\<`StepOut`\>
 
 ***
 
@@ -9158,7 +9318,7 @@ How a fanout's synthesis child is built + read. `synthesisTask` projects the dra
 
 ###### gathered
 
-readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
+readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-5)\<`D`\>\>[]
 
 ###### ctx
 
@@ -9170,17 +9330,17 @@ readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
 
 ##### collect()
 
-> **collect**(`settled`): [`Outcome`](#outcome-3)\<`D`\>
+> **collect**(`settled`): [`Outcome`](#outcome-5)\<`D`\>
 
 ###### Parameters
 
 ###### settled
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-5)\<`D`\>\>
 
 ###### Returns
 
-[`Outcome`](#outcome-3)\<`D`\>
+[`Outcome`](#outcome-5)\<`D`\>
 
 ***
 
@@ -9249,7 +9409,7 @@ Fold one settled step into the accumulated state (the loop's running deliverable
 
 ###### settled
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-5)\<`D`\>\>
 
 ###### Returns
 
@@ -9257,7 +9417,7 @@ Fold one settled step into the accumulated state (the loop's running deliverable
 
 ##### until()
 
-> **until**(`state`, `findings`): [`Outcome`](#outcome-3)\<`D`\> \| `null`
+> **until**(`state`, `findings`): [`Outcome`](#outcome-5)\<`D`\> \| `null`
 
 The satisfiability gate: given the accumulated state + the round's trace findings, has the
 goal been reached? Returns the terminal deliverable when satisfied, or `null` to keep going.
@@ -9275,7 +9435,7 @@ readonly `AnalystFinding`[]
 
 ###### Returns
 
-[`Outcome`](#outcome-3)\<`D`\> \| `null`
+[`Outcome`](#outcome-5)\<`D`\> \| `null`
 
 ##### label()?
 
@@ -9377,7 +9537,7 @@ Build one judge child's task from the shared artifact under review + the judge d
 
 ##### merge()
 
-> **merge**(`verdicts`, `artifact`): [`Outcome`](#outcome-3)\<`D`\>
+> **merge**(`verdicts`, `artifact`): [`Outcome`](#outcome-5)\<`D`\>
 
 Write-only merge: fold the M settled judge verdicts into the panel's terminal `Outcome<D>`.
 Pure over the drained settlements — it MUST NOT spawn, re-judge, or feed one verdict into
@@ -9395,7 +9555,7 @@ readonly [`PanelVerdict`](#panelverdict)[]
 
 ###### Returns
 
-[`Outcome`](#outcome-3)\<`D`\>
+[`Outcome`](#outcome-5)\<`D`\>
 
 ***
 
@@ -9517,7 +9677,7 @@ Build the verifier child's task from the implement child's settled candidate.
 
 ###### candidate
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`Candidate`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-5)\<`Candidate`\>\>
 
 ###### ctx
 
@@ -9529,7 +9689,7 @@ Build the verifier child's task from the implement child's settled candidate.
 
 ##### collect()
 
-> **collect**(`candidate`, `verdict`): [`Outcome`](#outcome-3)\<`D`\>
+> **collect**(`candidate`, `verdict`): [`Outcome`](#outcome-5)\<`D`\>
 
 Project the gated (verifier-`valid`) candidate into the terminal deliverable.
 
@@ -9537,7 +9697,7 @@ Project the gated (verifier-`valid`) candidate into the terminal deliverable.
 
 ###### candidate
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`Candidate`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-5)\<`Candidate`\>\>
 
 ###### verdict
 
@@ -9545,7 +9705,7 @@ Project the gated (verifier-`valid`) candidate into the terminal deliverable.
 
 ###### Returns
 
-[`Outcome`](#outcome-3)\<`D`\>
+[`Outcome`](#outcome-5)\<`D`\>
 
 ***
 
@@ -9636,7 +9796,7 @@ Build the widened child's task from the lineage the gate chose to extend.
 
 ##### synthesize()
 
-> **synthesize**(`gathered`, `ctx`): [`Outcome`](#outcome-3)\<`D`\>
+> **synthesize**(`gathered`, `ctx`): [`Outcome`](#outcome-5)\<`D`\>
 
 Synthesize the terminal deliverable from every settled lineage (selector≠judge: the
  single-sourced selector over the gathered children, never a re-judge).
@@ -9645,7 +9805,7 @@ Synthesize the terminal deliverable from every settled lineage (selector≠judge
 
 ###### gathered
 
-readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
+readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-5)\<`D`\>\>[]
 
 ###### ctx
 
@@ -9653,7 +9813,7 @@ readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
 
 ###### Returns
 
-[`Outcome`](#outcome-3)\<`D`\>
+[`Outcome`](#outcome-5)\<`D`\>
 
 ***
 
@@ -9689,7 +9849,7 @@ When true, `decide` may read `settled.verdict` directly — collides with the st
 
 ###### settled
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-5)\<`D`\>\>
 
 ###### findings
 
@@ -9697,7 +9857,7 @@ readonly `AnalystFinding`[]
 
 ###### budget
 
-`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `usdStop?`: `string`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 ###### Returns
 
@@ -9728,11 +9888,11 @@ A lineage the gate may widen toward — the settled child that looked promising 
 
 ###### handle
 
-> **handle**: [`Handle`](#handle-3)\<[`Outcome`](#outcome-3)\<`D`\>\>
+> **handle**: [`Handle`](#handle-3)\<[`Outcome`](#outcome-5)\<`D`\>\>
 
 ###### out
 
-> **out**: [`Outcome`](#outcome-3)
+> **out**: [`Outcome`](#outcome-5)
 
 ###### outRef
 
@@ -9779,6 +9939,14 @@ Whether the child's OWN harness transcript survived its environment, or why it d
 > `optional` **budgetViolation?**: [`BudgetViolation`](#budgetviolation-2)
 
 Present when the measured spend exceeded this child's reservation.
+
+###### unprovenStop?
+
+> `optional` **unprovenStop?**: `string`
+
+Why this child's environment was not confirmed closed when it settled: its close failed,
+ nothing proved that its agent had stopped, or it is kept as evidence. The result stands.
+ A later close may still succeed; the run's `teardownUnconfirmed` names what is left.
 
 ###### subtree?
 
@@ -9864,7 +10032,7 @@ Opaque root-task framing (whatever the combinator was invoked with).
 
 ##### settledSoFar
 
-> `readonly` **settledSoFar**: readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
+> `readonly` **settledSoFar**: readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-5)\<`D`\>\>[]
 
 The children this combinator has drained off `scope.next()`, in cursor order.
 
@@ -9899,7 +10067,7 @@ explicitly NOT for steering — reading it to steer is the coupling the architec
 
 ##### settledSoFar
 
-> `readonly` **settledSoFar**: readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
+> `readonly` **settledSoFar**: readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-5)\<`D`\>\>[]
 
 ##### lastValidScore?
 
@@ -10714,7 +10882,7 @@ Caller-declared execution placement. Matching never changes the authored profile
 
 ###### harness
 
-> **harness**: `NonNullable`\<`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `undefined`\>
+> **harness**: `NonNullable`\<`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"` \| `undefined`\>
 
 ###### provider?
 
@@ -11884,7 +12052,23 @@ Request a model on the same provider and seat. The caller pins its exact executi
 
 ##### result()
 
-> **result**(): `Promise`\<`AgentTurnResult`\>
+> **result**(`options?`): `Promise`\<`AgentTurnResult`\>
+
+With a `signal`, an abort cancels the run under `cancelOperationId`, waits until the provider
+confirms that it ended and rejects with the signal's reason. When that is not confirmed it
+rejects with an `AggregateError` of that reason and why: the run may still be working.
+
+###### Parameters
+
+###### options?
+
+###### signal
+
+`AbortSignal`
+
+###### cancelOperationId
+
+`string`
 
 ###### Returns
 
@@ -12896,6 +13080,31 @@ The progress curve (refine: score per shot; sample: best-so-far per rollout).
 
 > **tokensKnown**: `boolean`
 
+##### shots?
+
+> `optional` **shots?**: `number`
+
+Shots as the strategy counts them; fewer than the budget when it stopped early.
+
+##### scoring?
+
+> `optional` **scoring?**: [`StrategyScoring`](#strategyscoring)
+
+What `score` counts; absent when a hand-written driver does not say, or the cell failed.
+
+##### stopped?
+
+> `optional` **stopped?**: [`StrategyStop`](#strategystop)
+
+Why the strategy stopped, when it says.
+
+##### failedSteps?
+
+> `optional` **failedSteps?**: [`StrategyFailedStep`](#strategyfailedstep)[]
+
+The shots, reviews and notes that gave no result. Present when there are any: the strategy
+ was then measured without them.
+
 ***
 
 ### BenchmarkTaskRow
@@ -12910,7 +13119,7 @@ The progress curve (refine: score per shot; sample: best-so-far per rollout).
 
 > `optional` **cells?**: `Record`\<`string`, [`BenchmarkCell`](#benchmarkcell)\>
 
-Per-strategy cells; absent when the task errored before completing all strategies.
+Per-strategy cells. A strategy whose environment failed has none.
 
 ##### errors?
 
@@ -12920,11 +13129,19 @@ Per-strategy failures on this task: the strategy competed, threw, and scored an
  honest zero — it loses, it does not poison the row. The message is kept so a later
  generation's author can see WHY a candidate died.
 
+##### faults?
+
+> `optional` **faults?**: `Record`\<`string`, `string`\>
+
+Per-strategy environment faults on this task: its own `open`, `tools`, `score` or `close`
+ threw, or its check scored nothing. There is no cell and no zero.
+
 ##### error?
 
 > `optional` **error?**: `string`
 
-Why the task was excluded (infra/setup failure) — never silently dropped.
+Why the task was excluded (infra/setup failure) — never silently dropped. One strategy's
+ environment fault excludes the task for all, so the means stay over the same tasks.
 
 ***
 
@@ -12976,11 +13193,19 @@ Benchmark output: per-strategy means plus the full per-task × per-strategy loss
 
 > **excluded**: `number`
 
+##### faults?
+
+> `optional` **faults?**: `Record`\<`string`, `number`\>
+
+Tasks on which the environment failed, per strategy; absent when it never did. Every one is
+ excluded for all. Different counts can mean that one strategy's own work breaks the check,
+ and then the exclusion spares it zeros.
+
 ##### perStrategy
 
 > **perStrategy**: `Record`\<`string`, [`BenchmarkStrategySummary`](#benchmarkstrategysummary)\>
 
-Per-strategy means (keyed by strategy.name).
+Per-strategy means (keyed by strategy.name). Empty when every task was excluded.
 
 ##### perTask
 
@@ -13663,60 +13888,6 @@ End the turn. Returns the held harness-native receipt when no canonical usage ar
 ###### Returns
 
 RuntimeStreamEvent & \{ type: "llm\_call"; \} \| `undefined`
-
-***
-
-### SandboxEvidenceReceipt
-
-Historical receipt written by the retired client capture port.
-
-#### Properties
-
-##### boxId
-
-> `readonly` **boxId**: `string`
-
-##### executionId
-
-> `readonly` **executionId**: `string`
-
-##### profileDigest
-
-> `readonly` **profileDigest**: `string`
-
-Exact authored profile identity without copying credentials into the receipt.
-
-##### scope
-
-> `readonly` **scope**: `"box"`
-
-##### sandboxSessionIds
-
-> `readonly` **sandboxSessionIds**: readonly `string`[]
-
-##### nativeSessionIds?
-
-> `readonly` `optional` **nativeSessionIds?**: readonly `string`[]
-
-##### sessionExecutionIds
-
-> `readonly` **sessionExecutionIds**: `Readonly`\<`Record`\<`string`, `ReadonlyArray`\<`string`\>\>\>
-
-##### snapshot
-
-> `readonly` **snapshot**: `AgentCandidateWorkspaceSnapshotEvidence`
-
-##### provenance
-
-> `readonly` **provenance**: [`ProviderWorkspaceCaptureProvenance`](#providerworkspacecaptureprovenance)
-
-##### coverageComplete
-
-> `readonly` **coverageComplete**: `boolean`
-
-##### incompleteReason?
-
-> `readonly` `optional` **incompleteReason?**: `string`
 
 ***
 
@@ -14595,9 +14766,8 @@ Cap on a tool result's text fed back to the worker. Default 2000 chars.
 > `optional` **keys?**: [`KeyProvider`](#keyprovider)
 
 Resolves a server's DECLARED secrets at spawn time — env entries of kind
- `secret-ref` (interface ≥0.40) and the legacy `metadata.secretEnv` map
- (env var name → provider key name). The resolved values reach ONLY the
- child process env — never the profile, the logs, or an error message.
+ `secret-ref`. The resolved values reach ONLY the child process env —
+ never the profile, the logs, or an error message.
  Fail-closed: a server declaring secrets without a provider (or with a
  missing key) throws instead of booting keyless.
 
@@ -14773,7 +14943,7 @@ Where the authored module file is written (created if missing).
 
 ##### driver()
 
-> **driver**(`surface`, `task`, `opts`, `budget`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
+> **driver**(`surface`, `task`, `opts`, `budget`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-5)\<`unknown`\>\>
 
 ###### Parameters
 
@@ -14795,7 +14965,7 @@ Where the authored module file is written (created if missing).
 
 ###### Returns
 
-[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
+[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-5)\<`unknown`\>\>
 
 ***
 
@@ -14909,6 +15079,8 @@ Artifact lifecycle a strategy may manage itself — open/close ONLY. Raw `call`/
 ### StrategyCtx
 
 What a strategy body composes with: the artifact lifecycle, the budget, and the two steps.
+ Every object here is a frozen copy, and every result a copy of its own, so nothing a body
+ changes reaches what the harness runs, checks or counts.
 
 #### Properties
 
@@ -14922,17 +15094,20 @@ Open/close artifacts the body manages itself (e.g. one persistent handle for dep
 
 > `readonly` **task**: [`AgenticTask`](#agentictask)
 
+What the task says to a worker: `id`, `userPrompt` and the shown keys of `meta`
+ (`AgenticTask.shownMeta`). The rest of `meta` stays with the environment.
+
 ##### opts
 
-> `readonly` **opts**: [`AgenticOptions`](#agenticoptions)
+> `readonly` **opts**: `Readonly`\<`Pick`\<[`AgenticOptions`](#agenticoptions), `"workerProfile"` \| `"analystProfile"`\>\>
+
+The profiles a shot can build on.
 
 ##### budget
 
 > `readonly` **budget**: `number`
 
-##### scope
-
-> `readonly` **scope**: [`Scope`](#scope-2)\<[`Outcome`](#outcome-3)\<`unknown`\>\>
+The shots this run may start.
 
 #### Methods
 
@@ -14940,7 +15115,9 @@ Open/close artifacts the body manages itself (e.g. one persistent handle for dep
 
 > **shot**(`spec?`): `Promise`\<[`StrategyShotResult`](#strategyshotresult) \| `null`\>
 
-Run ONE worker shot; its harness-scored result, or null if it went down.
+Run ONE worker shot; its harness-scored result, or null if it went down or the budget is
+ used. Shots on separate artifacts may run at once: `Promise.all` gives each caller its own
+ result.
 
 ###### Parameters
 
@@ -14956,7 +15133,8 @@ Run ONE worker shot; its harness-scored result, or null if it went down.
 
 > **critique**(`messages`): `Promise`\<`string` \| `null`\>
 
-The firewalled critic reads the trajectory → a steer string, or null on COMPLETE/down.
+The firewalled critic reads the trajectory → a steer string, or null on COMPLETE/down. The
+ result names every step that went down in `failedSteps`.
 
 ###### Parameters
 
@@ -15008,6 +15186,26 @@ The tools THIS artifact's task actually offers (names + descriptions only — ne
 ###### Returns
 
 `Promise`\<`object`[]\>
+
+***
+
+### BoardOptions
+
+#### Properties
+
+##### members?
+
+> `optional` **members?**: `number`
+
+Members, each with an artifact and a conversation of its own: an integer from 2, default 3.
+ The budget must be larger, or nobody gets a second shot in which to read a note.
+
+##### notes?
+
+> `optional` **notes?**: `boolean`
+
+`false` is the control: the same members, rounds and conversations, and nobody writes or
+ reads a note. Default `true`.
 
 ***
 
@@ -15419,7 +15617,15 @@ authoring an interrupted process lost, for example) have an unknown cost.
 
 > `readonly` `optional` **meta?**: `Record`\<`string`, `unknown`\>
 
-Opaque domain payload the surface reads (EOPS: servers/verifiers/tools). Drivers never read it.
+Opaque domain payload the surface reads (EOPS: servers/verifiers/tools), answers included. A
+ `defineStrategy` strategy gets only the keys in `shownMeta`.
+
+##### shownMeta?
+
+> `readonly` `optional` **shownMeta?**: readonly `string`[]
+
+The keys of `meta` that a worker may know. Never list one that holds an answer or a hidden
+ check. Default: `visibleChecks` and `entryPoint`, which `structuralRollout` reads.
 
 ***
 
@@ -15485,7 +15691,8 @@ Opaque per-artifact context the surface stashes (EOPS: the seeded gym server + d
 
 > **errored**: `number`
 
-Checks excluded as malformed (data defect, not the agent). `total === 0` ⇒ unscoreable.
+Checks left out of `total` because they are malformed (data defect, not the agent). For
+ information: to say that nothing was scored, `AgenticSurface.score` throws.
 
 ***
 
@@ -15558,6 +15765,11 @@ A stateful, checkable environment an agent operates over with tools. Open behind
 ##### score()
 
 > **score**(`task`, `handle`): `Promise`\<[`SurfaceScore`](#surfacescore)\>
+
+Check the artifact. A score says the check ran: `passes: 0` is a zero the agent earned.
+When the check could not run (a grader that is down, a missing workspace), throw. That is the
+one way to say "not scored", and a comparison then counts no zero. A `total` of 0 is taken as
+the same, because no check was left.
 
 ###### Parameters
 
@@ -15635,7 +15847,8 @@ Optional completion transport (see `RouterConfig.complete`): when set, BOTH legs
 
 > `optional` **analystProfile?**: `AgentProfile`
 
-Exact critic identity. Omitted means the exact worker profile also runs the critic.
+Exact critic identity. It answers in one completion, so it may enable no tools and set no
+ `maxTurns`. Omitted means the worker's profile without its tools and its turn loop.
 
 ##### corpus?
 
@@ -15657,6 +15870,31 @@ Tags written onto learned facts (and used by the caller's priming query).
 
 In-context learning: when set, query `corpus` before each depth shot and inject
  the top trace-derived facts as guidance for the active run. No corpus means no read-back.
+
+##### scoring?
+
+> `optional` **scoring?**: `"final"`
+
+Count every `defineStrategy` strategy by the state it leaves, whatever rule it declares.
+ `runBenchmark` and `runStrategyEvolution` always do; set it to compare your own runs.
+
+***
+
+### StrategyFailedStep
+
+A shot, a review, a handoff or a note that gave no result, and why.
+
+#### Properties
+
+##### step
+
+> **step**: `string`
+
+`shot:<n>`, `rollout:<n>` or `analyst:<n>`.
+
+##### reason
+
+> **reason**: `string`
 
 ***
 
@@ -15753,6 +15991,25 @@ DEPTH: score after each shot — the progress-over-rounds curve. BREADTH: best-s
 ##### shots
 
 > **shots**: `number`
+
+##### scoring?
+
+> `optional` **scoring?**: [`StrategyScoring`](#strategyscoring)
+
+What `score` counts. Absent when a hand-written driver does not say.
+
+##### stopped?
+
+> `optional` **stopped?**: [`StrategyStop`](#strategystop)
+
+Why it stopped, when the strategy says.
+
+##### failedSteps?
+
+> `optional` **failedSteps?**: [`StrategyFailedStep`](#strategyfailedstep)[]
+
+The steps that gave no result, so the strategy went on or ended without them. Empty when every
+ step worked. Absent when a hand-written driver does not say.
 
 ##### usd
 
@@ -15854,7 +16111,8 @@ Optional completion transport (see `RouterConfig.complete`): when set, BOTH legs
 
 > `optional` **analystProfile?**: `AgentProfile`
 
-Exact critic identity. Omitted means the exact worker profile also runs the critic.
+Exact critic identity. It answers in one completion, so it may enable no tools and set no
+ `maxTurns`. Omitted means the worker's profile without its tools and its turn loop.
 
 ###### Inherited from
 
@@ -15892,6 +16150,17 @@ In-context learning: when set, query `corpus` before each depth shot and inject
 ###### Inherited from
 
 [`AgenticOptions`](#agenticoptions).[`corpusReadback`](#corpusreadback)
+
+##### scoring?
+
+> `optional` **scoring?**: `"final"`
+
+Count every `defineStrategy` strategy by the state it leaves, whatever rule it declares.
+ `runBenchmark` and `runStrategyEvolution` always do; set it to compare your own runs.
+
+###### Inherited from
+
+[`AgenticOptions`](#agenticoptions).[`scoring`](#scoring-1)
 
 ##### surface
 
@@ -16470,7 +16739,7 @@ The body's deliverable — a `StrategyResult` plus selection provenance. The ext
 
 ###### Inherited from
 
-[`StrategyResult`](#strategyresult).[`shots`](#shots-2)
+[`StrategyResult`](#strategyresult).[`shots`](#shots-3)
 
 ##### artifact
 
@@ -16739,7 +17008,8 @@ another run's files, and `workspaceRoot` is the structural guard against it.
 
 > `optional` **harnessTranscript?**: (`request`) => `Promise`\<[`HarnessTranscriptCapture`](#harnesstranscriptcapture)\>
 
-Local native capture, after the admitted jobs are proven terminal. Retained live, never serialized.
+Local native capture, after the admitted jobs are proven terminal or, on the retained provider
+ path, with `ending: 'unknown'`. Retained live, never serialized.
 
 ###### Parameters
 
@@ -16751,7 +17021,7 @@ Local native capture, after the admitted jobs are proven terminal. Retained live
 
 ###### harness
 
-`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 ###### profileDigest
 
@@ -16775,6 +17045,16 @@ readonly `object`[]
 
 Present on the retained provider path; verified against its terminal status.
 
+###### ending?
+
+`"unknown"`
+
+The provider does not know how the run ended, so its agent may still be running. The run may
+ not even have ended: a provider can also answer `unknown` when its read of a live run
+ failed. Answer `agentStopped: true` only with proof that the whole process tree of the run
+ is gone; a process's exit alone is not enough. Without it the record stays incomplete and
+ its source environment is kept.
+
 ###### signal
 
 `AbortSignal`
@@ -16795,12 +17075,15 @@ Caller-owned deadline for each bridge turn. Runtime enforces it locally and send
 > `optional` **modelSilenceMs?**: `number`
 
 Longest model silence a bridge turn may hold: no stream event while no tool call is open. A
-turn that stays silent this long fails, its bridge run is cancelled, and the driver re-enters
-the run. A tool call the bridge reported and has not answered holds the clock, so a long tool
-is never cut: magnetar-rust-20261018b ran one for 32 minutes. Off when absent. The bridge must
-declare `toolCallSpans: true` on the model's route (`GET /v1/capabilities?model=`): its stream
-reports each tool call at start and end. Every turn on a route that does not is refused before
+turn that stays silent this long ends, its bridge run is cancelled, and the same session goes
+on: a driver re-enters the run and a worker continues. A tool call the bridge reported and has
+not answered holds this clock: magnetar-rust-20261018b ran one for 32 minutes. The run's
+`open-tool-silence-seconds` bounds that turn instead. The bridge must declare
+`toolCallSpans: true` on the model's route (`GET /v1/capabilities?model=`): its stream reports
+each tool call at start and end. Every turn on a route that does not is refused before
 dispatch, since a long tool would read as silence.
+Absent, such a route takes the run's `model-silence-seconds` limit, and any other route the
+longer `open-tool-silence-seconds`, because its silence may be a tool.
 
 ##### sessionId?
 
@@ -16862,7 +17145,7 @@ session under `root`, which is correct only for a store no other run writes to.
 
 ##### harness
 
-> `readonly` **harness**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+> `readonly` **harness**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 The harness family that wrote the store.
 
@@ -17186,7 +17469,8 @@ Name (or rename) who holds an open reservation, merging into what `reserve` reco
 > **reconcile**(`ticket`, `spent`): [`BudgetViolation`](#budgetviolation-2) \| `undefined`
 
 Close the ticket, commit actual cost and refund unused capacity. Unknown/double
-tickets throw. Overspend is returned after commit; unverifiable capped usage throws.
+tickets throw. Overspend is returned after commit. A dollar limit, here or above, whose cost is
+used up or unknown refuses every later reservation; unverifiable capped resource usage throws.
 Scope-owned custody backing survives execution until its acknowledged release.
 
 ###### Parameters
@@ -17643,15 +17927,22 @@ The check's prose review of the result, when it writes one.
 
 ### ContextOverflow
 
-A confirmed refusal of a request longer than the model accepts.
+Why a conversation cannot continue, as its provider or harness confirmed it.
 
 #### Properties
+
+##### kind?
+
+> `readonly` `optional` **kind?**: `"too-long"` \| `"not-reopened"`
+
+`too-long`: the provider refused a request longer than the model accepts. `not-reopened`: the
+ harness could not reopen the saved conversation. Absent on earlier records, all `too-long`.
 
 ##### code
 
 > `readonly` **code**: `string`
 
-The provider's code: `1261` or `context_length_exceeded`.
+`1261` or `context_length_exceeded`; `session_rehydration_failed` for `not-reopened`.
 
 ##### status?
 
@@ -17663,7 +17954,7 @@ The HTTP status the refusal carried, when it carried one.
 
 > `readonly` `optional` **reason?**: `string`
 
-The provider's own reason, bounded.
+The provider's or harness's own words, bounded.
 
 ##### source
 
@@ -17675,7 +17966,7 @@ The provider's own reason, bounded.
 
 ### ContextHandoff
 
-What a new conversation starts from after its predecessor overflowed. Every part is retained by
+What a new conversation starts from after its predecessor ended. Every part is retained by
 the run and was verified before the new conversation started: the provider confirmed it still
 holds the environment, and each ref was read back and matched its content address.
 
@@ -17691,8 +17982,8 @@ The environment both conversations run in.
 
 > `readonly` **from**: `object`
 
-The overflowed conversation: its native session, the execution the provider refused, that
- refusal's committed result, and the profile digest the turn was admitted under. The new
+The conversation that ended: its native session, its last execution, which failed, that
+ failure's committed result, and the profile digest the turn was admitted under. The new
  conversation's own admission names the same profile: the same instructions, tools and seat.
 
 ###### sessionId
@@ -18329,6 +18620,20 @@ The turn failed or was cut off, and its harness reported no use for this receipt
  the price are unknown, not zero. A dollar limit has nothing to count for it and stays open, so
  only a spend whose every receipt has a `usd` shows that a limit was kept.
 
+##### unreported?
+
+> `readonly` `optional` **unreported?**: `"turn"` \| `"rest"`
+
+A receipt without tokens of a turn that did not fail. `turn`: the harness reported no use at
+ all, which closes a dollar limit. `rest`: other receipts of the turn hold what it reported,
+ and only the rest is missing.
+
+##### otherModels?
+
+> `readonly` `optional` **otherModels?**: readonly `string`[]
+
+Further models that may have served part of `tokens`, because the turn changed its model.
+
 ***
 
 ### Budget
@@ -18463,7 +18768,8 @@ False when `iterations` is only the provider-invocation floor: the exact result 
 ### SpendGap
 
 A node with missing usage. Recorded subtotals are lower bounds; never-settled
-work has no terminal receipt and unreported work has an incomplete one.
+work has no terminal receipt and unreported work has an incomplete one, or a sealed result
+names it and the journal no longer holds it.
 
 #### Properties
 
@@ -18510,11 +18816,18 @@ One channel on which a settled reservation's measured spend exceeded what it res
 
 > `readonly` **spent**: `number`
 
+##### highestPrice?
+
+> `readonly` `optional` **highestPrice?**: `true`
+
+On `usd`: `spent` counts a turn without an exact price at its highest one, so it is what the
+ limit was charged and not the cost.
+
 ***
 
 ### BudgetViolation
 
-Measured spend past the reservation. The child stays done or down; unverifiable spend fails closed.
+Measured spend past the reservation. The child stays done or down.
 
 #### Properties
 
@@ -18567,7 +18880,7 @@ unordered collection. `scope.next()` delivers strictly in recorded `seq` order.
 
 ###### scope
 
-[`Scope`](#scope-2)\<`Out`\>
+[`Scope`](#scope)\<`Out`\>
 
 ###### Returns
 
@@ -18660,7 +18973,7 @@ readonly [`FinalizerSettled`](#finalizersettled)[]
 
 ###### scope
 
-[`Scope`](#scope-2)\<`Out`\>
+[`Scope`](#scope)\<`Out`\>
 
 ###### Returns
 
@@ -18718,7 +19031,7 @@ Local ownership does not provide distributed fencing.
 
 ##### budget
 
-> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `usdStop?`: `string`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 Conserved-pool readouts (post-reservation).
 
@@ -18730,7 +19043,7 @@ The run's absolute deadline, inherited unchanged across child time boxes.
 
 ##### workerCapacity
 
-> `readonly` **workerCapacity**: `Readonly`\<\{ `working`: `number`; `queued`: `number`; `freeSlots`: `number` \| `null`; `unconfirmed`: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>; \}\>
+> `readonly` **workerCapacity**: `Readonly`\<\{ `working`: `number`; `queued`: `number`; `freeSlots`: `number` \| `null`; `unconfirmed`: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>; `environments?`: [`EnvironmentPlaces`](#environmentplaces-2); \}\>
 
 The worker-slot allocator as this scope sees it. Every scope of a tree, and every tree that
  shares the allocator, reads the same counts; the root agent itself holds no slot. `working`
@@ -18742,7 +19055,7 @@ The worker-slot allocator as this scope sees it. Every scope of a tree, and ever
 
 ##### spawn()
 
-> **spawn**\<`C`\>(`agent`, `task`, `opts`): \{ `ok`: `true`; `handle`: [`Handle`](#handle-3)\<`C`\>; `prior?`: [`SpawnPrior`](#spawnprior)\<`C`\>; \} \| \{ `ok`: `false`; `reason`: [`SpawnRejection`](#spawnrejection); `shortfalls?`: readonly [`ReservationShortfall`](#reservationshortfall)[]; \}
+> **spawn**\<`C`\>(`agent`, `task`, `opts`): \{ `ok`: `true`; `handle`: [`Handle`](#handle-3)\<`C`\>; `prior?`: [`SpawnPrior`](#spawnprior)\<`C`\>; \} \| \{ `ok`: `false`; `reason`: [`SpawnRejection`](#spawnrejection); `shortfalls?`: readonly [`ReservationShortfall`](#reservationshortfall)[]; `priorId?`: `string`; \}
 
 Spawn a child. Worker admission precedes a lazy factory, so full allocation creates nothing.
 Reserves `opts.budget` from the conserved pool atomically; refunds the unspent remainder on
@@ -18775,7 +19088,33 @@ work: it returns the committed result on `prior` (see `SpawnOpts.key`).
 
 ###### Returns
 
-\{ `ok`: `true`; `handle`: [`Handle`](#handle-3)\<`C`\>; `prior?`: [`SpawnPrior`](#spawnprior)\<`C`\>; \} \| \{ `ok`: `false`; `reason`: [`SpawnRejection`](#spawnrejection); `shortfalls?`: readonly [`ReservationShortfall`](#reservationshortfall)[]; \}
+###### Type Literal
+
+\{ `ok`: `true`; `handle`: [`Handle`](#handle-3)\<`C`\>; `prior?`: [`SpawnPrior`](#spawnprior)\<`C`\>; \}
+
+***
+
+###### Type Literal
+
+\{ `ok`: `false`; `reason`: [`SpawnRejection`](#spawnrejection); `shortfalls?`: readonly [`ReservationShortfall`](#reservationshortfall)[]; `priorId?`: `string`; \}
+
+###### ok
+
+> **ok**: `false`
+
+###### reason
+
+> **reason**: [`SpawnRejection`](#spawnrejection)
+
+###### shortfalls?
+
+> `optional` **shortfalls?**: readonly [`ReservationShortfall`](#reservationshortfall)[]
+
+###### priorId?
+
+> `optional` **priorId?**: `string`
+
+The child whose unresolved execution holds the key, on an `in-doubt` refusal.
 
 ##### next()
 
@@ -19055,6 +19394,49 @@ How many teardown requests Runtime sent the executor.
 
 Why the last attempt did not confirm destruction.
 
+##### stopUnproven?
+
+> `readonly` `optional` **stopUnproven?**: `boolean`
+
+The stop of the node's agent is without proof. Any `environments` or `kept` named beside it
+ come first: a later close of one may still prove the stop. Without them nothing can be asked
+ again. Its absence is no proof of a stop.
+ A resumed run names it again from the journal, which has it once the earlier run ended. If
+ that process died before, only an agent whose environment was closed is on record.
+
+***
+
+### LeftoverSecret
+
+A coordination secret that may still be stored after its manager ended. Its value is nowhere in
+ the run's records. Only the manager's own coordinator accepted it, and that one is closed; a
+ signed one also expires. Where the store never confirmed that Runtime wrote it, `detail` says
+ that there is no owned revision: look at it before you delete it.
+
+#### Properties
+
+##### id
+
+> `readonly` **id**: `string`
+
+The manager it was stored for.
+
+##### provider
+
+> `readonly` **provider**: `string`
+
+##### name
+
+> `readonly` **name**: `string`
+
+Its name in the provider's secret store: what an operator deletes.
+
+##### detail
+
+> `readonly` **detail**: `string`
+
+Why the last delete did not confirm.
+
 ***
 
 ### ResumedWork
@@ -19079,6 +19461,32 @@ resume-aware `act` reads `scope.resume?.settled` to pick up where the crashed ru
 ##### view
 
 > `readonly` **view**: [`TreeView`](#treeview)
+
+##### order?
+
+> `readonly` `optional` **order?**: `object`
+
+The order in which the prior processes acted on this work: a replay repeats it.
+
+###### workers
+
+> `readonly` **workers**: readonly `string`[]
+
+Every settled worker, in the order its result was acted on.
+
+###### decisions
+
+> `readonly` **decisions**: readonly `object`[]
+
+Every gate decision, by its number `nth` in the order the flow followed them. `after` names
+ the worker whose result was the last one routed before it. Runtime 17 followed a decision at
+ the gate itself, before any other result, and wrote neither.
+
+###### questions
+
+> `readonly` **questions**: readonly `object`[]
+
+Every question a gate was asked. Runtime 17 left only its decisions, without a digest.
 
 ##### keys
 
@@ -19220,7 +19628,7 @@ Default impl returns false for every settlement (flat — never widens).
 
 ###### budget
 
-`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `usdStop?`: `string`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 ###### Returns
 
@@ -19421,6 +19829,13 @@ Kernel-owned context for the concrete supervised node a factory is constructing.
 > `readonly` `optional` **maxUsd?**: `number`
 
 Node dollar ceiling applied at subscription turn boundaries.
+
+##### underDollarLimit?
+
+> `readonly` `optional` **underDollarLimit?**: `true`
+
+Set without a `maxUsd` of its own when a dollar limit above the node covers its work: a
+ subscription model that no catalog prices is then refused before its first turn.
 
 ##### rootId
 
@@ -19740,6 +20155,25 @@ Reattach the exact journaled execution. This must never start replacement work.
 
 `Promise`\<[`ExecutorResult`](#executorresult)\<`Out`\>\> \| `AsyncIterable`\<[`UsageEvent`](#usageevent), `any`, `any`\>
 
+##### executionEnded()?
+
+> `optional` **executionEnded**(`signal`): `Promise`\<`boolean`\>
+
+Whether the execution [recover](#recover) would reattach already ended by itself, so its result can
+be read without letting it run on. False while it runs and once it was stopped. Rejects when the
+provider cannot say. It reads only, and never starts, steers or stops anything. A deadline asks
+it before it stops a recovered child; an executor that omits it is stopped at the deadline.
+
+###### Parameters
+
+###### signal
+
+`AbortSignal`
+
+###### Returns
+
+`Promise`\<`boolean`\>
+
 ##### deliver()?
 
 > `optional` **deliver**(`msg`): `boolean` \| `void`
@@ -19768,6 +20202,17 @@ True while a message handed to `deliver` joins the turn that runs now: the agent
 its next model call and nothing it is doing is cut short. A manager's own executor answers
 this so Runtime can tell the manager about its workers mid-turn. Omit it, or return false, when
 messages wait for a turn boundary or interrupt the turn.
+
+###### Returns
+
+`boolean`
+
+##### steersLive()?
+
+> `optional` **steersLive**(): `boolean`
+
+True while a steer handed to `deliver` reaches the native execution that runs now, instead of
+waiting for its next turn. Runtime then hands a manager's waiting steers to that execution.
 
 ###### Returns
 
@@ -19854,10 +20299,12 @@ cancel operation implements it and answers `unknown` with the reason in `detail`
 
 ##### teardown()
 
-> **teardown**(`grace`): `Promise`\<\{ `destroyed`: `boolean`; `detail?`: `string`; `permanent?`: `boolean`; \}\>
+> **teardown**(`grace`): `Promise`\<\{ `destroyed`: `boolean`; `detail?`: `string`; `permanent?`: `boolean`; `stopUnproven?`: `boolean`; \}\>
 
 Tear the executor's resources down. `grace` mirrors the OTP shutdown spec
 (`'brutalKill'` = immediate, a number = ms grace, `'infinity'` = await clean exit).
+A turn that had completed keeps its result, whatever this answers or throws; the node is then
+named as unconfirmed.
 
 ###### Parameters
 
@@ -19867,7 +20314,7 @@ Tear the executor's resources down. `grace` mirrors the OTP shutdown spec
 
 ###### Returns
 
-`Promise`\<\{ `destroyed`: `boolean`; `detail?`: `string`; `permanent?`: `boolean`; \}\>
+`Promise`\<\{ `destroyed`: `boolean`; `detail?`: `string`; `permanent?`: `boolean`; `stopUnproven?`: `boolean`; \}\>
 
 ##### releaseRetained()?
 
@@ -19907,14 +20354,27 @@ holds no provider environment omits the method.
 
 readonly [`HeldEnvironment`](#heldenvironment)[]
 
+##### executionStopped()?
+
+> `optional` **executionStopped**(): `boolean`
+
+True once the provider confirmed that the execution has ended, though its environment may
+still be held. An executor that can stop its work without releasing its environment
+implements it; for any other, only a confirmed teardown says that the work stopped.
+
+###### Returns
+
+`boolean`
+
 ##### heldForContinuation()?
 
 > `optional` **heldForContinuation**(): [`HeldForContinuation`](#heldforcontinuation-1) \| `undefined`
 
-The environment a settled turn kept because it ended over its budget, so a keyed re-spawn can
-run the next turn in the same environment and harness session. `undefined` once nothing is
-held. `release` destroys it; `handOver` gives it to the successor node, after which this
-executor never destroys it. The scope asks for it through `RetainedExecutorContext.holdOnSettle`.
+The environment a settled turn kept, so a later node can run the next turn in the same
+environment and harness session: a keyed re-spawn after a budget stop, or a finished worker's
+return (`SpawnOpts.returnTo`). `undefined` once nothing is held. `release` destroys it;
+`handOver` gives it to the successor node, after which this executor never destroys it. The
+scope asks for it through `RetainedExecutorContext.holdOnSettle` and `holdForReturn`.
 
 ###### Returns
 
@@ -20212,7 +20672,8 @@ not confirmed. A sweeper never deletes a kept environment.
 
 ### HeldForContinuation
 
-A budget-stopped turn's environment, held for a keyed continuation ([Executor.heldForContinuation](#heldforcontinuation)).
+A settled turn's environment, held for the node that continues it
+ ([Executor.heldForContinuation](#heldforcontinuation)).
 
 #### Properties
 
@@ -20223,6 +20684,18 @@ A budget-stopped turn's environment, held for a keyed continuation ([Executor.he
 ##### environmentId
 
 > `readonly` **environmentId**: `string`
+
+##### input?
+
+> `readonly` `optional` **input?**: `Pick`\<\{ `kind`: `"execution-input"`; `id`: `string`; `taskRef`: `string`; `leadMessageIds?`: readonly `string`[]; `modelSelection?`: \{ \}; `previousRun?`: `AgentExactRunControlRef`; `seq`: `number`; `at`: `string`; \}, `"previousRun"` \| `"modelSelection"`\>
+
+What a returned worker's first turn carries on: the turn before it and its chosen model.
+
+##### continued?
+
+> `readonly` `optional` **continued?**: `unknown`
+
+What the successor's executor takes over. Only the executor that wrote it reads it.
 
 #### Methods
 
@@ -20247,6 +20720,18 @@ A budget-stopped turn's environment, held for a keyed continuation ([Executor.he
 ###### Returns
 
 `void`
+
+##### sleep()?
+
+> `optional` **sleep**(): `Promise`\<`boolean`\>
+
+Stop its computer with its files until the worker is called back. False: the provider did not
+ confirm the stop. `release` ends a stop that is under way. Absent on a budget stop, and where
+ the provider cannot stop a computer and start it again.
+
+###### Returns
+
+`Promise`\<`boolean`\>
 
 ***
 
@@ -20356,6 +20841,24 @@ What the manager said would show this child's work is good. Journaled on `spawne
 With `key`: when the key's committed result ended over its budget and its environment is still
 held, continue that session in a NEW node (`prior.state: 'continued'`) instead of returning the
 result. The coordination tool sets it when the manager re-spawns the key with a `budget`.
+
+##### returnable?
+
+> `readonly` `optional` **returnable?**: `boolean`
+
+Keep this child's computer once it finished with a result, stopped and with its files, so that
+a later spawn can call the child back (`returnTo`). It stays until this scope ends, for at most
+`returned-worker-seconds`. A child that failed, was cancelled, or has no budget left in its
+scope keeps none, and neither does one whose provider cannot stop a computer and start it again.
+
+##### returnTo?
+
+> `readonly` `optional` **returnTo?**: `string`
+
+Go on in the environment and session of this finished child, with this spawn's task as its next
+instruction. A NEW node with its own budget and result (`prior.state: 'continued'`). It needs
+the same profile. Throws when that child keeps no computer (any more), and with a `key`, whose
+work is done once.
 
 ***
 
@@ -20489,6 +20992,13 @@ This node's own direct children, done before down and then by score, at most
 
 Direct children not listed in `results`.
 
+##### dollarLimit?
+
+> `readonly` `optional` **dollarLimit?**: `string`
+
+The dollar limit over this node that was closed when it ended, and why. It could start no
+ further turn or worker, so its result can be a part of the work, or missing.
+
 ***
 
 ### SubtreeResult
@@ -20571,7 +21081,7 @@ Typed terminal diagnosis, beside status and never a replacement for lifecycle re
 
 Why a waiting node has not started: the admission gate it holds on (`slot`, `budget` or
  `seat`). Absent once admitted. A `seat` gate means it waits for a model seat, not a worker
- slot.
+ slot. `slot` also covers a wait for one of the run's `environmentPlaces`.
 
 ##### resumeAt?
 
@@ -20591,8 +21101,16 @@ Present while an admitted node has no machine to run on: its provider is still p
 
 > `readonly` `optional` **deadlineAt?**: `number`
 
-Epoch ms of this node's own execution deadline, from its admission grant when known. A
- `resumeAt` at or after it means the node cannot run in this run.
+Epoch ms of this node's own execution deadline, from its admission grant when known. A node
+ that is told at its time box goes on after it while it progresses.
+
+##### stopAt?
+
+> `readonly` `optional` **stopAt?**: `number`
+
+Epoch ms at which Runtime stops this waiting node for time, whatever it does: the run's
+ deadline, or its own time box when `deadlineCheckIn` is `false`. A `resumeAt` at or after it
+ means the node cannot run in this run. Known only in the live tree.
 
 ##### ownedTreeRoot?
 
@@ -21153,6 +21671,13 @@ The bound on concurrently working agents across the whole tree, as a number or a
  instead of being refused. The root holds no slot. Omit/`<= 0` bounds concurrency by the budget
  alone.
 
+##### environmentPlaces?
+
+> `readonly` `optional` **environmentPlaces?**: `number` \| [`EnvironmentPlaces`](#environmentplaces-2)
+
+The bound on provider environments open at once below the root, as a number or as an allocator
+ from `createEnvironmentPlaces`. See `SuperviseOptions.environmentPlaces`. Omit for no bound.
+
 ##### reservationPolicy?
 
 > `readonly` `optional` **reservationPolicy?**: [`RecursiveReservationPolicy`](#recursivereservationpolicy)
@@ -21245,7 +21770,8 @@ Held execution fate at root settlement. Release journals environment teardown an
 each cursor, marking unconfirmed teardown release-unconfirmed. A later resume heals a
 crash between confirmed teardown and terminal publication from its durable floor.
 Keep preserves environments for resume and is the default when resume is enabled;
-otherwise release is the default. Process death does not itself release environments.
+otherwise release is the default. A manager cancelled in the process that started it lets its
+machines go even under keep. Process death does not itself release environments.
 Missing receipts always leave measured terminal usage incomplete.
 
 ##### retainRestorePoint?
@@ -21283,8 +21809,7 @@ Trace context to hand DOWN to each spawned worker, so a worker in another proces
 machine emits spans that join THIS run's trace instead of opening its own root. Supply
 `SupervisorSpanRecorder.workerTrace`; the `Scope` seeds the resolved context onto every child's
 `ExecutorContext` and the backends with an environment channel stamp it as
-`TRACEPARENT` plus the legacy `TRACE_ID` / `PARENT_SPAN_ID` pair (see `worker-trace.ts` for
-the precedence rule and for which backends propagate). Omit and no worker environment is
+`TRACEPARENT` (see `worker-trace.ts` for the precedence rule and for which backends propagate). Omit and no worker environment is
 touched at all.
 
 ##### workerTraceUnpropagated?
@@ -22394,7 +22919,7 @@ Validated producer attribution, including its reset hint when supplied.
 
 ##### failureKind?
 
-> `readonly` `optional` **failureKind?**: `"deterministic"` \| `"infra"`
+> `readonly` `optional` **failureKind?**: `"infra"` \| `"deterministic"`
 
 For a `transient` failure: `infra` (bounded as an outage) or `deterministic` (stops at the
  second invocation that fails alike with no progress).
@@ -22528,6 +23053,12 @@ How far its retained execution's events were read; a later reconcile subscribes 
 
 > `readonly` **replayPosition**: `string`
 
+###### modelChanges?
+
+> `readonly` `optional` **modelChanges?**: readonly `object`[]
+
+The model changes read before that position, which a later subscription does not repeat.
+
 ##### reprompted?
 
 > `readonly` `optional` **reprompted?**: `boolean`
@@ -22555,13 +23086,20 @@ For a completed attempt that left work open: how long the manager then waited, w
 Why an unmet contract did NOT re-enter the session. Absent when the contract was met, when
  the manager has no continuation policy, or when the continuation was sent.
 
+##### dollarLimit?
+
+> `readonly` `optional` **dollarLimit?**: `string`
+
+On the last attempt: the dollar limit, its own or one above it, that was closed when the loop
+ ended, so that no further turn could start.
+
 ##### contextTransition?
 
 > `readonly` `optional` **contextTransition?**: [`ContextTransitionRecord`](#contexttransitionrecord)
 
-For an attempt the provider refused as longer than the model accepts: whether a new
- conversation started from a verified handoff, and from what, or why the loop stopped. The
- attempt keeps its error and classification as the provider answered them.
+For an attempt whose conversation cannot continue, being longer than the model accepts or not
+ reopened by its harness: whether a new conversation started from a verified handoff, and from
+ what, or why the loop stopped. The attempt keeps its error and classification as reported.
 
 ***
 
@@ -22610,7 +23148,7 @@ Re-entries after a failed drive. A pause on an unavailable upstream is not one, 
 
 > `readonly` `optional` **contextTransitions?**: `number`
 
-Re-entries in a new conversation after the provider refused the previous one as too long
+Re-entries in a new conversation after the previous one could not continue
  (`DriverAttemptRecord.contextTransition` with outcome `started`). Absent on records written
  before context transitions.
 
@@ -22844,6 +23382,39 @@ Ceiling on the doubling. Default 300000ms, so a long outage costs at most twelve
 ###### Inherited from
 
 [`UnavailablePausePolicy`](#unavailablepausepolicy).[`maxUnavailablePauseMs`](#maxunavailablepausems-1)
+
+***
+
+### EnvironmentPlaces
+
+A bound on open worker environments, with a queue for the workers past it.
+
+#### Properties
+
+##### max
+
+> `readonly` **max**: `number` \| `undefined`
+
+The bound, or `undefined` when none is set.
+
+##### open
+
+> `readonly` **open**: `number`
+
+Places held now: environments that are open, being created, or not confirmed gone.
+
+##### waiting
+
+> `readonly` **waiting**: `number`
+
+Workers and managers that wait for a place.
+
+##### waitsFor
+
+> `readonly` **waitsFor**: readonly `string`[]
+
+Why held places do not come free for those who wait: what a later try waits for and until
+ when, or why no try can succeed. Each names its node. Empty while nobody waits.
 
 ***
 
@@ -23256,7 +23827,125 @@ What a finalizer gets to decide with. `delivered` is the ONLY output material; `
 
 ##### budget
 
-> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `usdStop?`: `string`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+
+***
+
+### GateAnswer
+
+The one decision a gate visit has, and when it was recorded.
+
+#### Properties
+
+##### decision
+
+> `readonly` **decision**: [`GateDecision`](#gatedecision)
+
+##### at
+
+> `readonly` **at**: `string`
+
+***
+
+### GateVisit
+
+One visit of one run to a gate: what `answerGate` addresses. Runs may share a directory.
+
+#### Properties
+
+##### runId
+
+> `readonly` **runId**: `string`
+
+##### gate
+
+> `readonly` **gate**: `string`
+
+##### visit
+
+> `readonly` **visit**: `number`
+
+***
+
+### GateOutcome
+
+How a gate visit ended: answered, or closed because its run ended first. Neither while open.
+
+#### Extended by
+
+- [`AskedGate`](#askedgate)
+
+#### Properties
+
+##### answer?
+
+> `readonly` `optional` **answer?**: [`GateAnswer`](#gateanswer)
+
+##### closedAt?
+
+> `readonly` `optional` **closedAt?**: `string`
+
+When the run ended with nobody having answered. Resuming that run opens the question again.
+
+##### unusedSince?
+
+> `readonly` `optional` **unusedSince?**: `string`
+
+When a resumed run did not come back to this question as it was asked, because the graph or an
+ input changed. Nothing follows an answer to it; one given before stays in `answer`.
+
+***
+
+### AskedGate
+
+One gate visit a run has asked, open while it has neither an `answer` nor `closedAt`.
+
+#### Extends
+
+- [`GateOutcome`](#gateoutcome)
+
+#### Properties
+
+##### answer?
+
+> `readonly` `optional` **answer?**: [`GateAnswer`](#gateanswer)
+
+###### Inherited from
+
+[`GateOutcome`](#gateoutcome).[`answer`](#answer)
+
+##### closedAt?
+
+> `readonly` `optional` **closedAt?**: `string`
+
+When the run ended with nobody having answered. Resuming that run opens the question again.
+
+###### Inherited from
+
+[`GateOutcome`](#gateoutcome).[`closedAt`](#closedat)
+
+##### unusedSince?
+
+> `readonly` `optional` **unusedSince?**: `string`
+
+When a resumed run did not come back to this question as it was asked, because the graph or an
+ input changed. Nothing follows an answer to it; one given before stays in `answer`.
+
+###### Inherited from
+
+[`GateOutcome`](#gateoutcome).[`unusedSince`](#unusedsince)
+
+##### runId
+
+> `readonly` **runId**: `string`
+
+##### request
+
+> `readonly` **request**: [`GateRequest`](#gaterequest)
+
+##### askedAt
+
+> `readonly` **askedAt**: `string`
 
 ***
 
@@ -24139,10 +24828,11 @@ Setting it makes this a FLOW graph: Runtime spawns every entry at once, each wit
 
 > `readonly` `optional` **gates?**: readonly [`RouteGate`](#routegate)[]
 
-Flow-graph vertices that are not agents: a routes edge into one awaits
- `RunGraphOptions.decideGate`, and one edge per choice leaves it, matching
- `{ pointer: '/choice', equals: <choice> }`. A `finish` leaving a gate outputs
- `{ [gate]: { choice, by } }`.
+Flow-graph vertices that are not agents: a routes edge into one asks a person, and one edge
+ per choice leaves it, matching `{ pointer: '/choice', equals: <choice> }`. The answer comes
+ from the run directory (`answerGate`), `RunGraphOptions.decideGate` or the gate's `default`,
+ whichever is first; the flow's other branches keep running meanwhile. A `finish` leaving a gate
+ outputs `{ [gate]: { choice, by, note?, defaulted? } }`.
 
 ##### workspace?
 
@@ -24264,6 +24954,27 @@ Present on maps rows: the expansion of the source's list, one item by its index,
 
 Present on a gate's decision row (`gate:<id>`, `traversal` = visit): who decided, and what.
 
+##### question?
+
+> `readonly` `optional` **question?**: `Pick`\<[`GateRequest`](#gaterequest), `"digest"` \| `"visit"`\>
+
+On a row into a gate, what it asks; on a `gate:<id>` row, what was decided or is not used.
+ Without a digest for a decision that Runtime 17 journaled.
+
+##### followed?
+
+> `readonly` `optional` **followed?**: `object`
+
+Beside `gate`: the decision's number, and the worker whose result was routed last before.
+
+###### nth
+
+> `readonly` **nth**: `number`
+
+###### after
+
+> `readonly` **after**: `string`
+
 ##### draw?
 
 > `readonly` `optional` **draw?**: [`RouteDrawRecord`](#routedrawrecord)
@@ -24289,7 +25000,6 @@ documentation from `SuperviseOptions`, which is the one owner of both.
 #### Extended by
 
 - [`SuperviseGraphPursuitOptions`](durable.md#supervisegraphpursuitoptions)
-- [`RunGraphTestOptions`](testing.md#rungraphtestoptions)
 
 #### Properties
 
@@ -24381,10 +25091,14 @@ The analyst lens registry `analyzes` edges resolve against. ENVIRONMENT — need
 
 ##### decideGate?
 
-> `readonly` `optional` **decideGate?**: (`request`) => `Promise`\<[`GateDecision`](#gatedecision)\>
+> `readonly` `optional` **decideGate?**: (`request`, `signal`) => `Promise`\<[`GateDecision`](#gatedecision) \| `undefined`\>
 
 Answers a flow gate while the process holds the run; the wait counts against its deadline.
- ENVIRONMENT, like `analysts`; required when the graph declares gates.
+ ENVIRONMENT, like `analysts`. With `runDir`, any process may answer first through
+ `answerGate`; a gate with a `default` answers itself when that is due. Called for one gate at a
+ time, so two open gates never prompt together; `signal` aborts once this answer is no longer
+ wanted. A callback that only tells a person returns undefined, which leaves the answer to the
+ other channels.
 
 ###### Parameters
 
@@ -24392,9 +25106,13 @@ Answers a flow gate while the process holds the run; the wait counts against its
 
 [`GateRequest`](#gaterequest)
 
+###### signal
+
+`AbortSignal`
+
 ###### Returns
 
-`Promise`\<[`GateDecision`](#gatedecision)\>
+`Promise`\<[`GateDecision`](#gatedecision) \| `undefined`\>
 
 ##### registry?
 
@@ -24891,8 +25609,9 @@ How long settlement keeps retrying a child teardown the executor has not confirm
 exponential backoff, before naming the child in `teardownUnconfirmed` with the provider
 environment ids a sweeper deletes. The window opens with the first release, which counts
 against it, and no destroy wait outlasts the later of the window and one release wait
-(90 s). `0` makes one attempt only. Default: 90000 (90 seconds).
-See `SupervisorOpts.teardownConfirmMs`.
+(90 s). In a run that keeps its retained environments, each destroy had its release wait
+before the window opens, so none outlasts the window. `0` makes one attempt only. Default:
+90000 (90 seconds). See `SupervisorOpts.teardownConfirmMs`.
 
 ###### Inherited from
 
@@ -24919,7 +25638,8 @@ retained execution: `'release'` them with one `environment-teardown` receipt eac
 each released child's cursor slot with a terminal record marked `retainedExecution:
 'released'`, or `'keep'` them for a later call that resumes this run. Default: `'keep'` with
 `runDir` (re-running the same `runDir` and `runId` resumes), `'release'` without it (nothing
-can resume an in-memory run). See `SupervisorOpts.retainedAtSettlement`.
+can resume an in-memory run). A manager that is cancelled in the process that started it lets
+its machines go even under `'keep'`. See `SupervisorOpts.retainedAtSettlement`.
 
 ###### Inherited from
 
@@ -25131,6 +25851,41 @@ Bound on concurrently WORKING agents across the whole recursive tree: a number, 
 
 [`SuperviseOptions`](#superviseoptions).[`workerSlots`](#workerslots-5)
 
+##### environmentPlaces?
+
+> `readonly` `optional` **environmentPlaces?**: `number` \| [`EnvironmentPlaces`](#environmentplaces-2)
+
+Opt-in bound on worker environments OPEN at once across the whole recursive tree, the root's
+ own not counted: a number, or a `createEnvironmentPlaces` allocator, whose `open`, `waiting`
+ and `waitsFor` a host can read. `workerSlots` bounds working agents, and a manager that waits
+ keeps its environment past it. Here a waiting manager checkpoints its workspace, gives its
+ environment back and continues in a new one, so a team of any depth finishes with one. A
+ manager's environment that failed or expired is deleted while the run goes on, not at its end,
+ and files newer than its last checkpoint go with it (all of them when it has none). One whose
+ checkpoint request has no answer first waits until the request counts as never made, ten times
+ `workspace-checkpoint-seconds`; `waitsFor` of the allocator says so meanwhile. A place is free
+ only once the provider confirms the environment gone, across a restart too: pass the same
+ bound on `resume`, and keep the provider's `name` until then: after a rename the place stays
+ held although the machine is deleted. Requires `backend: 'provider'` without shared boxes; a
+ manager needs a provider that creates from a checkpoint (`create.workspaceCheckpoint`).
+ On an allocator that runs share, a place follows the `runtimeLimits` of the run that holds it,
+ and an agent learns of the other runs' places only how many do not come free. Places are asked
+ for one at a time, so a slow checkpoint delays every other release.
+ When every place is held by an environment that cannot be given back, each worker that waits
+ ends `down` with an `EnvironmentPlaceError` that names them. One such environment is that of an
+ execution still in doubt under `retainedAtSettlement: 'keep'`, which only a resume may end.
+ Another is one that the provider closed without proof that its agent stopped: deleting it
+ frees nothing, and only a larger bound makes room.
+ A create that was cut off and then refused for room counts as never made after ten minutes in
+ which the provider lists nothing for it. A provider without `list` cannot show a machine that
+ it made after all, so there is a small risk that one runs on, uncounted.
+ An in-process `awaitSettlement` is refused in a turn that holds an environment.
+ Omit = no bound.
+
+###### Inherited from
+
+[`SuperviseOptions`](#superviseoptions).[`environmentPlaces`](#environmentplaces-4)
+
 ##### watchWorkers?
 
 > `readonly` `optional` **watchWorkers?**: [`WorkerWatchOptions`](durable.md#workerwatchoptions)
@@ -25264,7 +26019,7 @@ from its latest checkpoint when the provider holds one.
 
 ###### harness?
 
-> `readonly` `optional` **harness?**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+> `readonly` `optional` **harness?**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 ###### stack?
 
@@ -26817,7 +27572,7 @@ readonly [`PeerMailEvent`](#peermailevent)[]
 
 ##### scope
 
-> `readonly` **scope**: [`Scope`](#scope-2)\<`unknown`\>
+> `readonly` **scope**: [`Scope`](#scope)\<`unknown`\>
 
 ##### publish
 
@@ -27276,6 +28031,18 @@ The scope-side facts about a child, independent of whether its executor cooperat
 
 > `readonly` `optional` **machineWait?**: [`MachineWait`](#machinewait-2)
 
+##### waitsForMoney?
+
+> `readonly` `optional` **waitsForMoney?**: `boolean`
+
+It waits for its payer's money, which no steer or cancel brings sooner.
+
+##### turnEnded?
+
+> `readonly` `optional` **turnEnded?**: `boolean`
+
+Its agent is done, and Runtime saves and checks the work.
+
 ##### startedAt
 
 > `readonly` **startedAt**: `number`
@@ -27664,6 +28431,15 @@ Minimal agent identity and topology returned by the protected reader.
 
 > `readonly` `optional` **failure?**: `Readonly`\<\{ `code`: `"unknown"` \| `"aborted"` \| `"budget-exhausted"` \| `"provider-contract"` \| `"request-rejected"` \| `"transport"` \| `"nested-recovery"` \| `"deadline-exceeded"` \| `"credential-refused"` \| `"upstream-unavailable"` \| `"retained-unobservable"` \| `"platform"` \| `"work-failed"`; `owner`: `"provider"` \| `"runtime"` \| `"unknown"` \| `"caller"` \| `"work"` \| `"platform"`; `cause`: `string`; `providerCode?`: `string`; `providerTraceId?`: `string`; `providerStatus?`: `number`; `retryAfterMs?`: `number`; `remediation?`: `Readonly`\<\{ `cause`: `"api_key_selected"` \| `"provider_unresolved"` \| `"subscription_unverified"` \| `"not_authenticated"`; `fix`: `string`; `harness`: `string`; `provider`: `string` \| `null`; \}\>; \}\>
 
+##### revision?
+
+> `readonly` `optional` **revision?**: `string`
+
+Changes when an operator would decide differently: the worker's status, wait, failure or
+questions, or any steer, answer or cancel for it, by an operator or its manager, with or without
+an operation id. Absent from a Runtime without operations, and for a worker `operations` cannot
+reach: one that a nested manager leads, or that ended before Runtime restarted.
+
 ***
 
 ### RemoteSupervisorTree
@@ -27732,6 +28508,49 @@ The existing coordination transport, restricted to reading the owned tree and wo
 
 ***
 
+### RemoteSupervisorOperations
+
+Operations that survive a lost answer and the loss of the client that sent them.
+
+#### Methods
+
+##### apply()
+
+> **apply**(`operation`): `Promise`\<[`OperatorReceipt`](#operatorreceipt)\>
+
+Applied at most once per `operationId`; a repeat returns its receipt. A cancel is answered
+`requested` until the worker's stop is confirmed: read `receipt` until its state changes, or
+the run ends.
+
+###### Parameters
+
+###### operation
+
+[`RemoteSupervisorOperation`](#remotesupervisoroperation)
+
+###### Returns
+
+`Promise`\<[`OperatorReceipt`](#operatorreceipt)\>
+
+##### receipt()
+
+> **receipt**(`operationId`): `Promise`\<[`OperatorReceipt`](#operatorreceipt) \| `undefined`\>
+
+The receipt of an earlier operation as it is now, or undefined when this Runtime never
+admitted it.
+
+###### Parameters
+
+###### operationId
+
+`string`
+
+###### Returns
+
+`Promise`\<[`OperatorReceipt`](#operatorreceipt) \| `undefined`\>
+
+***
+
 ### RemoteSupervisorControl
 
 A separate capability for the same manager's owned workers, without manager tool grants.
@@ -27739,6 +28558,15 @@ A separate capability for the same manager's owned workers, without manager tool
 #### Extends
 
 - [`RemoteSupervisorReader`](#remotesupervisorreader)
+
+#### Properties
+
+##### operations?
+
+> `readonly` `optional` **operations?**: [`RemoteSupervisorOperations`](#remotesupervisoroperations)
+
+Absent when the connected Runtime predates it: `steer` and `cancel` are then never safe to
+repeat.
 
 #### Methods
 
@@ -27790,7 +28618,7 @@ A separate capability for the same manager's owned workers, without manager tool
 
 ##### steer()
 
-> **steer**(`workerId`, `instruction`, `options?`): `Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
+> **steer**(`workerId`, `instruction`, `options?`): `Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"` \| `"revision-changed"`; `held?`: `true`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
 
 ###### Parameters
 
@@ -27810,7 +28638,7 @@ A separate capability for the same manager's owned workers, without manager tool
 
 ###### Returns
 
-`Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
+`Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"` \| `"revision-changed"`; `held?`: `true`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
 
 ##### cancel()
 
@@ -28238,7 +29066,9 @@ Runtime acknowledgement for one exact steer operation.
 
 > `readonly` `optional` **messageId?**: `string`
 
-The child coordination instruction id or the root operation id, for correlation with the recipient.
+The id the recipient saw, which its own `supervisor_input_observed` event names: the child
+ coordination instruction id, or the root operation id. A root steer that a running turn refused
+ is offered again as `<operationId>#2`, so join the recipient's events on this id.
 
 ##### deliveryStage?
 
@@ -28912,8 +29742,9 @@ submission JSON remains metadata and cannot select a different source or path.
 
 > `optional` **harnessTranscript?**: (`request`) => `Promise`\<[`HarnessTranscriptCapture`](#harnesstranscriptcapture)\>
 
-Trusted host capture after exact retained terminal proof. Reuses the Bridge capture
-contract and Scope/CAS retention; absent keeps the environment-reader behavior.
+Trusted host capture after exact retained terminal proof, or with `ending: 'unknown'` when the
+provider cannot say how the run ended. Reuses the Bridge capture contract and Scope/CAS
+retention; absent keeps the environment-reader behavior.
 
 ###### Parameters
 
@@ -28925,7 +29756,7 @@ contract and Scope/CAS retention; absent keeps the environment-reader behavior.
 
 ###### harness
 
-`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 ###### profileDigest
 
@@ -28948,6 +29779,16 @@ readonly `object`[]
 `AgentExactRunControlRef`
 
 Present on the retained provider path; verified against its terminal status.
+
+###### ending?
+
+`"unknown"`
+
+The provider does not know how the run ended, so its agent may still be running. The run may
+ not even have ended: a provider can also answer `unknown` when its read of a live run
+ failed. Answer `agentStopped: true` only with proof that the whole process tree of the run
+ is gone; a process's exit alone is not enough. Without it the record stays incomplete and
+ its source environment is kept.
 
 ###### signal
 
@@ -29476,7 +30317,7 @@ Require capture failures at box cleanup to fail the supervised worker.
 
 > `readonly` `optional` **traceEnv?**: `Record`\<`string`, `string`\>
 
-Inherited `TRACE_ID` / `PARENT_SPAN_ID`, merged into `CreateSandboxOptions.env` so the
+Inherited `TRACEPARENT`, merged into `CreateSandboxOptions.env` so the
  worker's spans join the supervisor's trace. Absent when the run records no spans.
 
 ##### contentRef
@@ -29528,6 +30369,24 @@ Journal/blob root key the supervisor `beginTree`'d.
 ##### rootDeadlineAtMs?
 
 > `readonly` `optional` **rootDeadlineAtMs?**: `number`
+
+##### readWindow?
+
+> `readonly` `optional` **readWindow?**: `object`
+
+Open while a run that was resumed after its deadline reads finished turns back.
+
+###### passedAtMs
+
+> `readonly` **passedAtMs**: `number`
+
+The recorded deadline. It has passed, so nothing new starts.
+
+###### untilMs
+
+> `readonly` **untilMs**: `number`
+
+When the root, its managers and their open turns are stopped: one instant for the tree.
 
 ##### pool
 
@@ -29616,6 +30475,13 @@ How long a keyed leaf whose turn ended over its budget keeps its environment for
 > `readonly` **signal**: `AbortSignal`
 
 Abort signal for this scope; an abort cascades into every live child's executor.
+
+##### runCancelled?
+
+> `readonly` `optional` **runCancelled?**: `AbortSignal`
+
+Aborts when someone cancels the run, also after a deadline has aborted `signal`. Nested scopes
+ inherit it.
 
 ##### now?
 
@@ -29997,7 +30863,7 @@ Every other option of the call, unchanged: `backend`, `driverBackend`, `coordina
 
 ##### reason?
 
-> `readonly` `optional` **reason?**: `"completed"` \| `"failed"` \| `"cancelled"` \| `"usage-limit"` \| `"paused"`
+> `readonly` `optional` **reason?**: `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"` \| `"usage-limit"`
 
 ***
 
@@ -31091,8 +31957,9 @@ How long settlement keeps retrying a child teardown the executor has not confirm
 exponential backoff, before naming the child in `teardownUnconfirmed` with the provider
 environment ids a sweeper deletes. The window opens with the first release, which counts
 against it, and no destroy wait outlasts the later of the window and one release wait
-(90 s). `0` makes one attempt only. Default: 90000 (90 seconds).
-See `SupervisorOpts.teardownConfirmMs`.
+(90 s). In a run that keeps its retained environments, each destroy had its release wait
+before the window opens, so none outlasts the window. `0` makes one attempt only. Default:
+90000 (90 seconds). See `SupervisorOpts.teardownConfirmMs`.
 
 ##### retainedResume?
 
@@ -31111,7 +31978,8 @@ retained execution: `'release'` them with one `environment-teardown` receipt eac
 each released child's cursor slot with a terminal record marked `retainedExecution:
 'released'`, or `'keep'` them for a later call that resumes this run. Default: `'keep'` with
 `runDir` (re-running the same `runDir` and `runId` resumes), `'release'` without it (nothing
-can resume an in-memory run). See `SupervisorOpts.retainedAtSettlement`.
+can resume an in-memory run). A manager that is cancelled in the process that started it lets
+its machines go even under `'keep'`. See `SupervisorOpts.retainedAtSettlement`.
 
 ##### retainRestorePoint?
 
@@ -31175,6 +32043,12 @@ listening: the runtime routes no question to a parent by itself.
 
 Awaited product transaction hook for every coordination record. `eventId` is stable across a
 lost acknowledgement and durable restart; the record is not pull-visible until this commits.
+With a `runDir`, a question is in the coordination log before this is called with it. A resumed
+run calls it again, with the same `eventId`, for each question the log does not show decided,
+and does not wait: it may run beside other calls, and if it throws, the log gets an undelivered
+`escalation` and the next resume calls again. If you already have an answer, send it again,
+after `onControlReady`: the repeated call may come before the control address exists. An answer
+sent as a steer or by a parent manager is not in that log, so its question comes again.
 
 ###### Parameters
 
@@ -31283,6 +32157,37 @@ Bound on concurrently WORKING agents across the whole recursive tree: a number, 
  its budget slice and waits in a queue (deepest first) instead of being refused, and a manager
  lends its slot to its first running child, so nested waits cannot deadlock. The root holds no
  slot. Omit/`<= 0` = no bound (the conserved pool stays the only bound).
+
+##### environmentPlaces?
+
+> `readonly` `optional` **environmentPlaces?**: `number` \| [`EnvironmentPlaces`](#environmentplaces-2)
+
+Opt-in bound on worker environments OPEN at once across the whole recursive tree, the root's
+ own not counted: a number, or a `createEnvironmentPlaces` allocator, whose `open`, `waiting`
+ and `waitsFor` a host can read. `workerSlots` bounds working agents, and a manager that waits
+ keeps its environment past it. Here a waiting manager checkpoints its workspace, gives its
+ environment back and continues in a new one, so a team of any depth finishes with one. A
+ manager's environment that failed or expired is deleted while the run goes on, not at its end,
+ and files newer than its last checkpoint go with it (all of them when it has none). One whose
+ checkpoint request has no answer first waits until the request counts as never made, ten times
+ `workspace-checkpoint-seconds`; `waitsFor` of the allocator says so meanwhile. A place is free
+ only once the provider confirms the environment gone, across a restart too: pass the same
+ bound on `resume`, and keep the provider's `name` until then: after a rename the place stays
+ held although the machine is deleted. Requires `backend: 'provider'` without shared boxes; a
+ manager needs a provider that creates from a checkpoint (`create.workspaceCheckpoint`).
+ On an allocator that runs share, a place follows the `runtimeLimits` of the run that holds it,
+ and an agent learns of the other runs' places only how many do not come free. Places are asked
+ for one at a time, so a slow checkpoint delays every other release.
+ When every place is held by an environment that cannot be given back, each worker that waits
+ ends `down` with an `EnvironmentPlaceError` that names them. One such environment is that of an
+ execution still in doubt under `retainedAtSettlement: 'keep'`, which only a resume may end.
+ Another is one that the provider closed without proof that its agent stopped: deleting it
+ frees nothing, and only a larger bound makes room.
+ A create that was cut off and then refused for room counts as never made after ten minutes in
+ which the provider lists nothing for it. A provider without `list` cannot show a machine that
+ it made after all, so there is a small risk that one runs on, uncounted.
+ An in-process `awaitSettlement` is refused in a turn that holds an environment.
+ Omit = no bound.
 
 ##### analysts?
 
@@ -31464,7 +32369,7 @@ from its latest checkpoint when the provider holds one.
 
 ###### harness?
 
-> `readonly` `optional` **harness?**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+> `readonly` `optional` **harness?**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 ###### stack?
 
@@ -31944,7 +32849,7 @@ in code (see [CoordinationVerbs](#coordinationverbs)).
 
 ###### Inherited from
 
-[`SupervisorNodeContext`](#supervisornodecontext).[`runId`](#runid-21)
+[`SupervisorNodeContext`](#supervisornodecontext).[`runId`](#runid-23)
 
 ##### runNamespace
 
@@ -32026,7 +32931,7 @@ Assignment identity within the parent manager; absent only for the root.
 
 ###### Inherited from
 
-[`SupervisorNodeContext`](#supervisornodecontext).[`task`](#task-41)
+[`SupervisorNodeContext`](#supervisornodecontext).[`task`](#task-38)
 
 ##### signal
 
@@ -32089,7 +32994,7 @@ One product-owned tool. It reuses the canonical MCP descriptor fields while Runt
 
 ###### Inherited from
 
-[`McpToolDescriptor`](mcp.md#mcptooldescriptor).[`name`](mcp.md#name-2)
+[`McpToolDescriptor`](mcp.md#mcptooldescriptor).[`name`](mcp.md#name-1)
 
 ##### description
 
@@ -32206,7 +33111,7 @@ The standing instruction assembled from the profile: its system prompt in either
 
 ###### scope
 
-[`Scope`](#scope-2)\<`unknown`\>
+[`Scope`](#scope)\<`unknown`\>
 
 ###### coordinationMcpUrl
 
@@ -32228,7 +33133,7 @@ Runtime-only transport credentials; never append them to the authored profile or
 
 ###### coordinationBindCredential?
 
-(`install`) => `Promise`\<() => `Promise`\<`void`\>\>
+(`install`, `onLost?`) => `Promise`\<() => `Promise`\<`void`\>\>
 
 ###### peerMailUrl?
 
@@ -32386,6 +33291,17 @@ until this returns `true`; it is checked only while the harness invocation is ac
 Optional: whether a message handed to `deliver` now joins the running turn at its next model
 call (`Executor.takesNotes`). Runtime then sends short notes about finished, failed and stuck
 workers into the turn. Without it the manager hears of them at its next wake.
+
+###### Returns
+
+`boolean`
+
+##### steersLive()?
+
+> `optional` **steersLive**(): `boolean`
+
+Optional: whether a steer handed to `deliver` now reaches the running execution
+(`Executor.steersLive`). Runtime then hands it the steers that arrived before it was live.
 
 ###### Returns
 
@@ -33228,74 +34144,6 @@ A harness session message carrying parts (the shape `box.messages()` returns). S
 
 ***
 
-### TrajectoryAnalysis
-
-#### Properties
-
-##### trajectory
-
-> `readonly` **trajectory**: `Trajectory`
-
-Structured run summary (tool-call count, step order). Steps carry a single timestamp, so per-span
- duration is 0; loop/waste detection keys on call PATTERNS + cross-span windows, not durations.
-
-##### stuckLoop
-
-> `readonly` **stuckLoop**: `StuckLoopReport`
-
-Full-run repeated-call view (total occurrences + window) — allows one intervening call so it
-catches a loop the online consecutive detector interleaves past.
-
-##### toolWaste
-
-> `readonly` **toolWaste**: `ToolWasteReport`
-
-Wasted-vs-total tool-call ratio for the run.
-
-***
-
-### UntrackedCopyStats
-
-#### Properties
-
-##### copied
-
-> **copied**: `number`
-
-Files + symlinks that landed in the clone.
-
-##### bytes
-
-> **bytes**: `number`
-
-Total regular-file bytes enumerated (pre-copy, so the size warning fires first).
-
-***
-
-### CopyOptions
-
-#### Properties
-
-##### warnBytes?
-
-> `optional` **warnBytes?**: `number`
-
-##### log?
-
-> `optional` **log?**: (`message`) => `void`
-
-###### Parameters
-
-###### message
-
-`string`
-
-###### Returns
-
-`void`
-
-***
-
 ### UnavailablePausePolicy
 
 How long an agent waits after its upstream refused a turn for capacity: the codes and
@@ -33358,44 +34206,6 @@ Live observation is bounded and process-local. A reconnect explicitly reports ex
 ##### omitted?
 
 > `readonly` `optional` **omitted?**: `"event-too-large"` \| `"event-not-serializable"`
-
-***
-
-### WorkerEvidenceInput
-
-#### Properties
-
-##### passed
-
-> `readonly` **passed**: `boolean`
-
-##### testPassed
-
-> `readonly` **testPassed**: `boolean`
-
-##### typecheckPassed
-
-> `readonly` **typecheckPassed**: `boolean`
-
-##### testOutput
-
-> `readonly` **testOutput**: `string`
-
-Combined stdout+stderr of the verify/test command (already backend-capped).
-
-##### typecheckOutput
-
-> `readonly` **typecheckOutput**: `string`
-
-##### patch
-
-> `readonly` **patch**: `string`
-
-##### reviewerNotes?
-
-> `readonly` `optional` **reviewerNotes?**: `string`
-
-The worker's own closing commentary, when the backend surfaces one.
 
 ***
 
@@ -33812,173 +34622,6 @@ returning an incomplete reproducibility receipt.
 > `optional` **runCommand?**: [`WorktreeCheckRunner`](#worktreecheckrunner)
 
 **`Experimental`**
-
-***
-
-### SurfaceDiff
-
-One watched surface whose settled state differs from what was mounted (or from absence).
-
-- `modified` — the surface exists with different bytes (`settledSha256`/`settledBytes` present).
-- `removed` — the surface no longer exists at its mounted path.
-- `created` — a watched path that was never mounted now exists (`settledSha256`/`settledBytes`
-  present, no `mountedSha256`) — the shape a harness's new memory/skill file takes.
-- `unreadable` — the read seam failed for a reason other than absence; `error` carries the
-  diagnostic. Reported rather than dropped so a permissions or transport failure cannot
-  masquerade as "nothing changed".
-
-#### Properties
-
-##### path
-
-> **path**: `string`
-
-The mounted/watched path, exactly as recorded.
-
-##### status
-
-> **status**: `"modified"` \| `"removed"` \| `"created"` \| `"unreadable"`
-
-##### mountedSha256?
-
-> `optional` **mountedSha256?**: `string`
-
-Hex SHA-256 of the bytes that were mounted (from the manifest). Absent for `created`.
-
-##### source
-
-> **source**: `string`
-
-Free-form origin: the manifest entry's `source`, or the watch entry's `source`.
-
-##### settledSha256?
-
-> `optional` **settledSha256?**: `string`
-
-Hex SHA-256 of the settled bytes. Present for `modified` and `created`.
-
-##### settledBytes?
-
-> `optional` **settledBytes?**: `number`
-
-Size of the settled bytes. Present for `modified` and `created`.
-
-##### error?
-
-> `optional` **error?**: `string`
-
-The read seam's diagnostic. Present only for `unreadable`.
-
-***
-
-### WatchedSurface
-
-A path to check at settle that was NOT necessarily mounted — where a harness is known to write
- self-authored surfaces (a memory dir's files, a refinement log). A watched path that was also
- mounted compares against its mount; one that wasn't reports `created` if it now exists.
- `created` is an inference from the mount manifest, not a proof of authorship: a file the box
- IMAGE shipped at a never-mounted path also reports `created`. Watch paths known absent at run
- start (or enumerate the tree at start AND settle and watch the difference) to make the label
- mean what it says.
-
-#### Properties
-
-##### path
-
-> **path**: `string`
-
-##### source?
-
-> `optional` **source?**: `string`
-
-Origin label carried onto the diff (default `'watched'`).
-
-***
-
-### HarvestSurfaceDiffsOptions
-
-Inputs to [harvestSurfaceDiffs](#harvestsurfacediffs): the run's mount manifest, the read seam, and optional
- watch paths for surfaces the agent may have created.
-
-#### Properties
-
-##### mounts
-
-> **mounts**: readonly [`MountManifestEntry`](#mountmanifestentry)[]
-
-The run's mount manifest (`RunProvenance.mounts`). Entries sharing a path are collapsed to the
- LAST entry — the bytes the agent actually saw at start.
-
-##### read
-
-> **read**: [`SurfaceReader`](#surfacereader)
-
-How to read a mounted path's current bytes.
-
-##### watch?
-
-> `optional` **watch?**: readonly [`WatchedSurface`](#watchedsurface)[]
-
-Additional paths to check that may not have been mounted (see [WatchedSurface](#watchedsurface)). The
- caller enumerates them (it knows the harness's state layout — e.g. via the box's file tree);
- the harvest stays layout-agnostic.
-
-***
-
-### SurfaceReadBox
-
-The minimal box surface the box-backed reader needs — structurally typed so the real
- `@tangle-network/sandbox` box and a test double both satisfy it, no SDK import.
-
-#### Properties
-
-##### fs
-
-> **fs**: `object`
-
-###### read()
-
-> **read**(`path`): `Promise`\<`string`\>
-
-###### Parameters
-
-###### path
-
-`string`
-
-###### Returns
-
-`Promise`\<`string`\>
-
-***
-
-### BoxSurfaceReaderOptions
-
-Retry and cancellation controls for [boxSurfaceReader](#boxsurfacereader).
-
-#### Properties
-
-##### attempts?
-
-> `optional` **attempts?**: `number`
-
-Read attempts per path before settling on a failed outcome. The data plane can transiently
- 404 a just-written file (the same blip `openSandboxRun`'s deliverable read retries for), and a
- first-attempt 404 taken at face value turns a fresh self-edit into a false `removed`/dropped
- `created`. Default 3.
-
-##### retryDelayMs?
-
-> `optional` **retryDelayMs?**: `number`
-
-Linear backoff base between attempts (delay = base × attempt). Default 250.
-
-##### signal?
-
-> `optional` **signal?**: `AbortSignal`
-
-Cuts the retry waits short when the run is abandoned. The reader still returns a typed
- outcome — the harvest reports what it managed to read rather than rejecting.
 
 ***
 
@@ -35495,14 +36138,14 @@ Cooperative cancellation signal.
 
 Trace id for OTEL correlation. When set alongside `traceEmitter`, the
 exporter uses this as the parent trace for all emitted spans. Typically
-inherited from TRACE_ID env var in MCP subprocess mode.
+the caller's own trace.
 
 ##### parentSpanId?
 
 > `optional` **parentSpanId?**: `string`
 
 Parent span id for OTEL correlation. Loop events become children of
-this span. Typically inherited from PARENT_SPAN_ID env var.
+this span.
 
 ***
 
@@ -35513,6 +36156,13 @@ this span. Typically inherited from PARENT_SPAN_ID env var.
 ##### name
 
 > **name**: `string`
+
+##### counts?
+
+> `optional` **counts?**: `"best"` \| `"last"`
+
+Which submission counts. Default `best`, which rewards submitting often. With `last`, an
+ artifact is worth the answer it was left with, as `scoring: 'final'` means elsewhere.
 
 ##### extraTools?
 
@@ -35526,7 +36176,8 @@ Extra domain tools (read-only helpers: calculator, retrieval, style lookup).
 
 > **check**(`task`, `answer`): [`SurfaceScore`](#surfacescore) \| `Promise`\<[`SurfaceScore`](#surfacescore)\>
 
-The deployable check over a submitted answer. Graded via passes/total.
+The deployable check over a submitted answer. Graded via passes/total. Throw when it could
+ not run; a wrong answer is `passes: 0`.
 
 ###### Parameters
 
@@ -35930,7 +36581,7 @@ unvalidated shape (#630) while the authored lens keeps working.
 
 ### CoordinationEvent
 
-> **CoordinationEvent** = \{ `type`: `"question"`; `question`: [`QuestionRecord`](#questionrecord); \} \| \{ `type`: `"settled"`; `worker`: [`SettledWorker`](#settledworker); \} \| \{ `type`: `"finding"`; `finding`: [`AnalystFindingEvent`](#analystfindingevent); \} \| \{ `type`: `"submission"`; `result`: `unknown`; \} \| \{ `type`: `"steer"`; `down`: [`DownMessageEvent`](#downmessageevent); `analyst?`: `string`; \} \| \{ `type`: `"answer"`; `down`: [`DownMessageEvent`](#downmessageevent); `questionId`: `string`; \} \| \{ `type`: `"instruction"`; `instruction`: [`ContinuationInstruction`](#continuationinstruction); \} \| \{ `type`: `"delivery-attempt"`; `attempt`: [`DownMessageDeliveryAttempt`](#downmessagedeliveryattempt); \} \| \{ `type`: `"mail"`; `mail`: [`PeerMailEvent`](#peermailevent); \} \| \{ `type`: `"escalation"`; `escalation`: [`QuestionEscalationRecord`](#questionescalationrecord); \} \| \{ `type`: `"analyst-defined"`; `analyst`: [`DefinedAnalystRecord`](#definedanalystrecord); \} \| \{ `type`: `"analyst-assignment"`; `assignment`: [`AnalystAssignmentRecord`](#analystassignmentrecord); \} \| \{ `type`: `"acknowledgement"`; `acknowledgement`: [`EventAcknowledgement`](#eventacknowledgement); \} \| \{ `type`: `"tool-outcome"`; `outcome`: [`ToolOutcomeEvent`](#tooloutcomeevent); \} \| \{ `type`: `"tool-timing"`; `call`: \{ `tool`: `string`; `receivedAt`: `number`; `elapsedMs`: `number`; `responseBytes`: `number`; `ok`: `boolean`; `refused?`: `string`; \}; \} \| \{ `type`: `"lead-message"`; `message`: [`LeadMessage`](#leadmessage); \} \| \{ `type`: `"map"`; `map`: [`MapTraversalEvent`](#maptraversalevent); \} \| \{ `type`: `"route"`; `route`: [`RouteFlowEvent`](#routeflowevent); \}
+> **CoordinationEvent** = \{ `type`: `"question"`; `question`: [`QuestionRecord`](#questionrecord); \} \| \{ `type`: `"question-decision"`; `questionId`: `string`; `decision`: `Exclude`\<[`QuestionDecision`](#questiondecision), \{ `kind`: `"answer"`; \}\>; \} \| \{ `type`: `"settled"`; `worker`: [`SettledWorker`](#settledworker); \} \| \{ `type`: `"finding"`; `finding`: [`AnalystFindingEvent`](#analystfindingevent); \} \| \{ `type`: `"submission"`; `result`: `unknown`; \} \| \{ `type`: `"steer"`; `down`: [`DownMessageEvent`](#downmessageevent); `analyst?`: `string`; \} \| \{ `type`: `"answer"`; `down`: [`DownMessageEvent`](#downmessageevent); `questionId`: `string`; \} \| \{ `type`: `"instruction"`; `instruction`: [`ContinuationInstruction`](#continuationinstruction); \} \| \{ `type`: `"delivery-attempt"`; `attempt`: [`DownMessageDeliveryAttempt`](#downmessagedeliveryattempt); \} \| \{ `type`: `"operation"`; `operation`: [`OperatorOperationRecord`](#operatoroperationrecord); \} \| \{ `type`: `"mail"`; `mail`: [`PeerMailEvent`](#peermailevent); \} \| \{ `type`: `"escalation"`; `escalation`: [`QuestionEscalationRecord`](#questionescalationrecord); \} \| \{ `type`: `"analyst-defined"`; `analyst`: [`DefinedAnalystRecord`](#definedanalystrecord); \} \| \{ `type`: `"analyst-assignment"`; `assignment`: [`AnalystAssignmentRecord`](#analystassignmentrecord); \} \| \{ `type`: `"acknowledgement"`; `acknowledgement`: [`EventAcknowledgement`](#eventacknowledgement); \} \| \{ `type`: `"tool-outcome"`; `outcome`: [`ToolOutcomeEvent`](#tooloutcomeevent); \} \| \{ `type`: `"tool-timing"`; `call`: \{ `tool`: `string`; `receivedAt`: `number`; `elapsedMs`: `number`; `responseBytes`: `number`; `ok`: `boolean`; `refused?`: `string`; \}; \} \| \{ `type`: `"lead-message"`; `message`: [`LeadMessage`](#leadmessage); \} \| \{ `type`: `"map"`; `map`: [`MapTraversalEvent`](#maptraversalevent); \} \| \{ `type`: `"route"`; `route`: [`RouteFlowEvent`](#routeflowevent); \}
 
 Every message on the one typed pipe. UP (child→parent): question / settled / finding — queued for
  the driver to `pull`. An `instruction` is the pre-delivery authorization receipt and is retained
@@ -35944,6 +36595,15 @@ Every message on the one typed pipe. UP (child→parent): question / settled / f
 ##### Type Literal
 
 \{ `type`: `"question"`; `question`: [`QuestionRecord`](#questionrecord); \}
+
+***
+
+##### Type Literal
+
+\{ `type`: `"question-decision"`; `questionId`: `string`; `decision`: `Exclude`\<[`QuestionDecision`](#questiondecision), \{ `kind`: `"answer"`; \}\>; \}
+
+A question was deferred or escalated. Record-only. Its own kind, so that whoever prompts a
+ person on `question` never asks twice; an answered question has an `answer` instead.
 
 ***
 
@@ -36005,6 +36665,15 @@ Present when this steer DELIVERED an analyst's routed findings (an analyzes-edge
 ##### Type Literal
 
 \{ `type`: `"delivery-attempt"`; `attempt`: [`DownMessageDeliveryAttempt`](#downmessagedeliveryattempt); \}
+
+***
+
+##### Type Literal
+
+\{ `type`: `"operation"`; `operation`: [`OperatorOperationRecord`](#operatoroperationrecord); \}
+
+One operator steer or cancel, by its caller's id. Record-only; it never holds the instruction
+ or the reason. The last row of an id is its receipt.
 
 ***
 
@@ -36112,9 +36781,15 @@ What a map does when one of its items fails. See [MapOnSettleRoute.onItemFailure
 
 ### DownMessageDeliveryOutcome
 
-> **DownMessageDeliveryOutcome** = `"delivered"` \| `"unknown-worker"` \| `"already-settled"` \| `"not-started"` \| `"runtime-has-no-inbox"` \| `"scope-stopped"` \| `"runtime-error"`
+> **DownMessageDeliveryOutcome** = `"delivered"` \| `"unknown-worker"` \| `"already-settled"` \| `"not-started"` \| `"runtime-has-no-inbox"` \| `"scope-stopped"` \| `"revision-changed"` \| `"runtime-error"`
 
 The exact result of one parent→child delivery attempt.
+
+***
+
+### OperatorOutcome
+
+> **OperatorOutcome** = [`DownMessageDeliveryOutcome`](#downmessagedeliveryoutcome) \| `"held"` \| `"cancel-requested"` \| `"cancelled"` \| `"released"` \| `"not-live"` \| `"not-recorded"`
 
 ***
 
@@ -36194,16 +36869,51 @@ A route condition: one match, or every match of `all`.
 
 ### GateDecision
 
-> **GateDecision** = \{ `kind`: `"choose"`; `choice`: `string`; `by`: `string`; \} \| \{ `kind`: `"stop"`; `reason`: `string`; `by`: `string`; \}
+> **GateDecision** = \{ `kind`: `"choose"`; `choice`: `string`; `by`: `string`; `note?`: `string`; `defaulted?`: `true`; \} \| \{ `kind`: `"stop"`; `reason`: `string`; `by`: `string`; `note?`: `string`; \}
 
-The caller's answer to one gate visit: route on a choice, or end the run. `by` names who
- decided and rides the decision's ledger row.
+The answer to one gate visit: route on a choice, or end the run. `by` names who decided and
+ rides the decision's ledger row. `note` is that person's feedback: it is journaled with the
+ decision, and a choice hands it to the next node as `/note`.
+
+#### Union Members
+
+##### Type Literal
+
+\{ `kind`: `"choose"`; `choice`: `string`; `by`: `string`; `note?`: `string`; `defaulted?`: `true`; \}
+
+###### kind
+
+> `readonly` **kind**: `"choose"`
+
+###### choice
+
+> `readonly` **choice**: `string`
+
+###### by
+
+> `readonly` **by**: `string`
+
+###### note?
+
+> `readonly` `optional` **note?**: `string`
+
+###### defaulted?
+
+> `readonly` `optional` **defaulted?**: `true`
+
+Nobody answered in time: Runtime took the gate's default.
+
+***
+
+##### Type Literal
+
+\{ `kind`: `"stop"`; `reason`: `string`; `by`: `string`; `note?`: `string`; \}
 
 ***
 
 ### RouteFlowEvent
 
-> **RouteFlowEvent** = \{ `kind`: `"analysis-attempt"`; `edge`: `string`; `assignmentId`: `string`; `traceRef`: `string`; \} \| \{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `sourceWorkers?`: readonly `string`[]; `gate?`: [`GateDecisionRecord`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts) & `object`; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \} \| \{ `kind`: `"output"`; `node`: `string`; `workerId`: `string`; `result`: `unknown`; `edge?`: `string`; \} \| \{ `kind`: `"stopped"`; `code?`: `string`; `at`: `string`; `workerId`: `string`; `reason`: `string`; `edge?`: `string`; \} \| \{ `kind`: `"unrouted"`; `reason`: `"unrouted"` \| `"target-live"`; `node`: `string`; `workerId`: `string`; `detail`: `string`; `result?`: `unknown`; \}
+> **RouteFlowEvent** = \{ `kind`: `"analysis-attempt"`; `edge`: `string`; `assignmentId`: `string`; `traceRef`: `string`; \} \| \{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `sourceWorkers?`: readonly `string`[]; `gate?`: [`GateDecisionRecord`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts) & `object`; `question?`: `Pick`\<[`GateRequest`](#gaterequest), `"visit"` \| `"digest"`\>; `followed?`: \{ `nth`: `number`; `after`: `string`; \}; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \} \| \{ `kind`: `"output"`; `node`: `string`; `workerId`: `string`; `result`: `unknown`; `edge?`: `string`; \} \| \{ `kind`: `"stopped"`; `code?`: `string`; `at`: `string`; `workerId`: `string`; `reason`: `string`; `edge?`: `string`; \} \| \{ `kind`: `"unrouted"`; `reason`: `"unrouted"` \| `"target-live"`; `node`: `string`; `workerId`: `string`; `detail`: `string`; `result?`: `unknown`; \}
 
 One flow step, published as a record-only `route` event (the settle that caused it already woke
 the manager):
@@ -36228,7 +36938,7 @@ the manager):
 
 ##### Type Literal
 
-\{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `sourceWorkers?`: readonly `string`[]; `gate?`: [`GateDecisionRecord`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts) & `object`; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \}
+\{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `sourceWorkers?`: readonly `string`[]; `gate?`: [`GateDecisionRecord`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts) & `object`; `question?`: `Pick`\<[`GateRequest`](#gaterequest), `"visit"` \| `"digest"`\>; `followed?`: \{ `nth`: `number`; `after`: `string`; \}; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \}
 
 ###### kind
 
@@ -36293,6 +37003,27 @@ A gate decision: who decided and what. `replayed` decisions are already journale
 ###### replayed?
 
 > `readonly` `optional` **replayed?**: `boolean`
+
+###### question?
+
+> `readonly` `optional` **question?**: `Pick`\<[`GateRequest`](#gaterequest), `"visit"` \| `"digest"`\>
+
+On a row into a gate, what it asks; on a decision's row, what was decided. Without a
+ digest for a decision that Runtime 17 journaled.
+
+###### followed?
+
+> `readonly` `optional` **followed?**: `object`
+
+Beside `gate`: the decision's number, and the worker whose result was routed last before.
+
+###### followed.nth
+
+> `readonly` **nth**: `number`
+
+###### followed.after
+
+> `readonly` **after**: `string`
 
 ###### draw?
 
@@ -36625,7 +37356,7 @@ Why no transcript reached a record, from either the capture or the settle path.
 
 ### HarnessTranscriptCapture
 
-> **HarnessTranscriptCapture** = [`RetainedHarnessTranscriptCapture`](#retainedharnesstranscriptcapture) \| \{ `status`: `"captured"`; `artifact`: [`HarnessTranscriptArtifact`](#harnesstranscriptartifact); `fileCount`: `number`; `totalBytes`: `number`; `skippedCount`: `number`; `coverageComplete?`: `boolean`; `missing?`: readonly `string`[]; \} \| [`HarnessTranscriptUnavailable`](#harnesstranscriptunavailable)
+> **HarnessTranscriptCapture** = [`RetainedHarnessTranscriptCapture`](#retainedharnesstranscriptcapture) \| \{ `status`: `"captured"`; `artifact`: [`HarnessTranscriptArtifact`](#harnesstranscriptartifact); `fileCount`: `number`; `totalBytes`: `number`; `skippedCount`: `number`; `coverageComplete?`: `boolean`; `missing?`: readonly `string`[]; `agentStopped?`: `boolean`; \} \| [`HarnessTranscriptUnavailable`](#harnesstranscriptunavailable)
 
 What the executor holds before settlement: a retained descriptor, inline files, or absence.
 
@@ -36641,7 +37372,7 @@ small and a replay pays nothing for a transcript nobody opens.
 
 ##### Type Literal
 
-\{ `status`: `"captured"`; `artifact`: [`HarnessTranscriptArtifact`](#harnesstranscriptartifact); `fileCount`: `number`; `totalBytes`: `number`; `skippedCount`: `number`; `coverageComplete?`: `boolean`; `missing?`: readonly `string`[]; \}
+\{ `status`: `"captured"`; `artifact`: [`HarnessTranscriptArtifact`](#harnesstranscriptartifact); `fileCount`: `number`; `totalBytes`: `number`; `skippedCount`: `number`; `coverageComplete?`: `boolean`; `missing?`: readonly `string`[]; `agentStopped?`: `boolean`; \}
 
 ###### status
 
@@ -36672,6 +37403,15 @@ Non-zero when some transcript was found but deliberately not carried.
 ###### missing?
 
 > `readonly` `optional` **missing?**: readonly `string`[]
+
+###### agentStopped?
+
+> `readonly` `optional` **agentStopped?**: `boolean`
+
+`true`: the host has proof that the whole process tree of the run is gone, for example a
+ process scope that the Bridge emptied. A process's exit alone is not enough: its children
+ can outlive it. A capture asked for with `ending: 'unknown'` is complete only with `true`;
+ `false` keeps the source environment after every ending.
 
 ***
 
@@ -37069,7 +37809,7 @@ Builds a frozen `Persona`, failing loud on the executors-supplied invariant (nei
 
 ### LoopShape
 
-> **LoopShape**\<`Task`, `D`\> = (`ctx`) => [`Agent`](#agent)\<`Task`, [`Outcome`](#outcome-3)\<`D`\>\>
+> **LoopShape**\<`Task`, `D`\> = (`ctx`) => [`Agent`](#agent)\<`Task`, [`Outcome`](#outcome-5)\<`D`\>\>
 
 A reusable act-body factory. Given the persona's content + seams (`ShapeContext`), it
 returns the root `Agent<Task, Outcome<D>>` whose `act` decomposes the task, fans out
@@ -37095,13 +37835,13 @@ synthesizes the terminal `Outcome<D>`. The shape is STRUCTURE; the persona is CO
 
 #### Returns
 
-[`Agent`](#agent)\<`Task`, [`Outcome`](#outcome-3)\<`D`\>\>
+[`Agent`](#agent)\<`Task`, [`Outcome`](#outcome-5)\<`D`\>\>
 
 ***
 
 ### RunPersonified
 
-> **RunPersonified** = \<`Task`, `D`\>(`options`) => `Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-3)\<`D`\>\>\>
+> **RunPersonified** = \<`Task`, `D`\>(`options`) => `Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-5)\<`D`\>\>\>
 
 The composed run signature.
 
@@ -37123,7 +37863,7 @@ The composed run signature.
 
 #### Returns
 
-`Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-3)\<`D`\>\>\>
+`Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-5)\<`D`\>\>\>
 
 ***
 
@@ -37152,7 +37892,7 @@ the persona carries the domain.
 
 ### FanoutWinnerSelector
 
-> **FanoutWinnerSelector**\<`D`\> = (`iterations`) => \{ `output?`: [`Outcome`](#outcome-3)\<`D`\>; \} \| `undefined`
+> **FanoutWinnerSelector**\<`D`\> = (`iterations`) => \{ `output?`: [`Outcome`](#outcome-5)\<`D`\>; \} \| `undefined`
 
 A winner-selection strategy: argmax/sort over the gathered child iterations (each output is the
  child's `Outcome<D>`), returning the chosen iteration or `undefined` when none qualifies.
@@ -37167,11 +37907,11 @@ A winner-selection strategy: argmax/sort over the gathered child iterations (eac
 
 ##### iterations
 
-[`Iteration`](#iteration-1)\<`unknown`, [`Outcome`](#outcome-3)\<`D`\>\>[]
+[`Iteration`](#iteration-1)\<`unknown`, [`Outcome`](#outcome-5)\<`D`\>\>[]
 
 #### Returns
 
-\{ `output?`: [`Outcome`](#outcome-3)\<`D`\>; \} \| `undefined`
+\{ `output?`: [`Outcome`](#outcome-5)\<`D`\>; \} \| `undefined`
 
 ***
 
@@ -37537,6 +38277,28 @@ controls such as `timeoutMs`.
 
 ***
 
+### StrategyScoring
+
+> **StrategyScoring** = `"final"` \| `"best"`
+
+What a strategy's score counts.
+- `final`: each artifact as the strategy left it, checked once more after the last shot. The
+  best artifact is the result. `refine`, `relay`, `sample` and `board` count this way.
+- `best`: the highest check after any shot, even when a later shot damaged the artifact. More
+  shots on one artifact are more chances, so it does not compare fairly with `final`.
+
+***
+
+### StrategyStop
+
+> **StrategyStop** = `"solved"` \| `"budget"` \| `"reviewer"` \| `"failed"`
+
+Why a strategy stopped. `solved`: a shot passed the check. `budget`: every shot was used.
+`reviewer`: the reviewer found nothing left to do, with shots unused. `failed`: a shot or the
+reviewer went down, or the pool refused one.
+
+***
+
 ### StrategyMessage
 
 > **StrategyMessage** = `Record`\<`string`, `unknown`\>
@@ -37625,7 +38387,7 @@ Where in the spawn lifecycle a reservation was last seen. `admitted` is the wind
 
 ### BudgetReadout
 
-> **BudgetReadout** = `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+> **BudgetReadout** = `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `usdStop?`: `string`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 `Scope.budget`: absolute deadline (0 when absent), current backing and committed cost.
 An uncapped USD channel reads 0; `usdCapped` distinguishes it from exhaustion.
@@ -37653,10 +38415,11 @@ Buffered OpenAI-compatible completion port used only for offline execution.
 
 > **ContextTransitionRecord** = \{ `outcome`: `"started"`; `transition`: `number`; `overflow`: [`ContextOverflow`](#contextoverflow); `handoff`: [`ContextHandoff`](#contexthandoff); \} \| \{ `outcome`: `"refused"`; `transition`: `number`; `overflow`: [`ContextOverflow`](#contextoverflow); `reason`: `string`; \} \| \{ `outcome`: `"repeated"`; `transition`: `number`; `overflow`: [`ContextOverflow`](#contextoverflow); `since`: `number`; \}
 
-How the retry loop answered a confirmed overflow, on that attempt's record. `started`: a new
-conversation starts from `handoff`; the attempt is not a failure retry and charges no failure
-bound. `refused`: the handoff is absent or unusable, and the loop stopped `terminal-error`.
-`repeated`: the conversation started at attempt `since` was refused for its length before it
+How the retry loop answered a conversation that cannot continue, on that attempt's record.
+`started`: a new conversation starts from `handoff`; the attempt is not a failure retry and
+charges no failure bound. `refused`: the handoff is absent or unusable, and the loop stopped
+`terminal-error`.
+`repeated`: the conversation started at attempt `since` could not continue either before it
 served a turn, and the loop stopped `repeated-failure`. Neither stop pauses an opted-in root: a
 new drive would send the same conversation, or one with nothing to start from.
 
@@ -37732,7 +38495,7 @@ Transitions this loop started, the refused one included.
 
 > `readonly` **since**: `number`
 
-The attempt whose overflow started the conversation that was refused again.
+The attempt whose failure started the conversation that then failed too.
 
 ***
 
@@ -38301,7 +39064,7 @@ conversation cannot present itself as this one. `unavailable` names why, and is 
 
 > **HeldRelease** = `"hold-ceiling"` \| `"cancel-worker"` \| `"scope-join"`
 
-Why a held budget-stop environment was released: its hold ceiling ran out, its manager
+Why a held environment was released: its hold ceiling ran out, its manager
  cancelled the worker, or the scope reached its join barrier. Journaled on `environment-teardown`.
 
 ***
@@ -38380,7 +39143,8 @@ refused as `'in-doubt'`, keeps its charged reservation, and needs exact recovery
 
 \{ `state`: `"continued"`; `priorId`: [`NodeId`](#nodeid-7); `environmentId`: `string`; \}
 
-A NEW node continues the prior node's held environment and session (`SpawnOpts.continueHeld`).
+A NEW node continues the prior node's held environment and session (`SpawnOpts.continueHeld`,
+ `SpawnOpts.returnTo`).
 
 ***
 
@@ -38400,7 +39164,7 @@ Nothing new ran: the handle is the live child this scope's resume recovered (`pr
 
 ### Settled
 
-> **Settled**\<`Out`\> = \{ `kind`: `"done"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `out`: `Out`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \} \| \{ `kind`: `"down"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `reason`: `string`; `outRef?`: `string`; `infra?`: `boolean`; `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: [`RetainedExecutionState`](#retainedexecutionstate); `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \}
+> **Settled**\<`Out`\> = \{ `kind`: `"done"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `out`: `Out`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `unprovenStop?`: `string`; `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \} \| \{ `kind`: `"down"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `reason`: `string`; `outRef?`: `string`; `infra?`: `boolean`; `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: [`RetainedExecutionState`](#retainedexecutionstate); `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \}
 
 A settled child, delivered by `scope.next()`. `seq` is the monotonic cursor order
 `next()` yielded this settlement (B2) — NOT wall-clock — and replay delivers strictly
@@ -38416,7 +39180,7 @@ in `seq` order. `outRef` rehydrates `out` from the `ResultBlobStore` on replay.
 
 ##### Type Literal
 
-\{ `kind`: `"done"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `out`: `Out`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \}
+\{ `kind`: `"done"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `out`: `Out`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `unprovenStop?`: `string`; `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \}
 
 ###### kind
 
@@ -38475,6 +39239,14 @@ Whether the child's OWN harness transcript survived its environment, or why it d
 > `optional` **budgetViolation?**: [`BudgetViolation`](#budgetviolation-2)
 
 Present when the measured spend exceeded this child's reservation.
+
+###### unprovenStop?
+
+> `optional` **unprovenStop?**: `string`
+
+Why this child's environment was not confirmed closed when it settled: its close failed,
+ nothing proved that its agent had stopped, or it is kept as evidence. The result stands.
+ A later close may still succeed; the run's `teardownUnconfirmed` names what is left.
 
 ###### subtree?
 
@@ -38637,13 +39409,13 @@ settles on the ordinary path and the recorded-result path writes no marker.
 
 ### SpawnEvent
 
-> **SpawnEvent** = \{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-7); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `resources?`: [`SpawnOpts`](#spawnopts)\[`"resources"`\]; `successorOf?`: [`NodeId`](#nodeid-7); `goodWhen?`: [`GoodWhen`](#goodwhen-2); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-7); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-7); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-queued"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `gate`: `"budget"` \| `"slot"` \| `"seat"`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-granted"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `deadlineArmedAt`: `string`; `deadlineAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-input"`; `id`: [`NodeId`](#nodeid-7); `taskRef`: `string`; `leadMessageIds?`: readonly `string`[]; `modelSelection?`: `AgentRunModelChangeCapability`\[`"selection"`\]; `previousRun?`: `AgentExactRunControlRef`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-admitted"`; `id`: [`NodeId`](#nodeid-7); `admission`: [`RetainedRunAdmission`](#retainedrunadmission); `seq`: `number`; `at`: `string`; \} \| `object` & `Omit`\<[`ExecutorResult`](#executorresult)\<`unknown`\>, `"out"` \| `"teardown"`\> \| \{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-7); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `attemptTrace?`: [`WorkerTraceEvidence`](#workertraceevidence); `seq`: `number`; `at`: `string`; \} \| [`EvidencePendingEvent`](#evidencependingevent) \| \{ `kind`: `"execution-bound"`; `id`: [`NodeId`](#nodeid-7); `binding`: [`ExecutionBindingReceipt`](#executionbindingreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"materialized"`; `id`: [`NodeId`](#nodeid-7); `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-7); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"cancelled"`; `id`: [`NodeId`](#nodeid-7); `reason`: `string`; `source?`: `string`; `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `spent?`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"node-inputs-resolved"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `instance`: `string`; `inputRef`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge-verdict"`; `id`: [`NodeId`](#nodeid-7); `edge`: `string`; `fired`: `boolean`; `sourceStatus`: `"done"` \| `"down"` \| `"invalid"`; `capped?`: `boolean`; `inputRef?`: `string`; `toInstance?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"join-state"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `rule`: `"all"` \| `"any"` \| `"any_failed"` \| `"all_done"`; `satisfiedBy`: `ReadonlyArray`\<`string`\>; `consumedPending`: `ReadonlyArray`\<`string`\>; `instance`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"metered"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `accountingOnly?`: `true`; `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"progress"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `awaitingResult?`: \{ `since`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-7); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-11); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-confirmed"`; `id`: [`NodeId`](#nodeid-7); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-terminal"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `status`: `"failed"` \| `"expired"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `request`: `WorkspaceCheckpointRequest`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-refused"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `idempotencyKey`: `string`; `message`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpoint`: `WorkspaceCheckpointRef`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `idempotencyKey`: `string`; `requestDigest`: `Sha256Digest`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-ready"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `destroyed`: `boolean`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-capture"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `tree`: \{ `digest`: `Sha256Digest`; `manifest`: `AgentCandidateArtifactRef`; `files`: `number`; `bytes`: `number`; `storedBytes`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-cleanup"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `confirmed`: `boolean`; `capturedDigest?`: `Sha256Digest`; `refused?`: `string`; `refusal?`: \{ `status`: `Exclude`\<`WorkspaceCleanupAcknowledgement`\[`"status"`\], `"deleted"` \| `"already_absent"`\>; `retryable?`: `boolean`; `reason?`: `string`; `providerCode?`: `string`; `httpStatus?`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-restored"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `sourceEnvironmentId`: `string`; `verified`: `boolean`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture-started"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `ahead`: `number`; `queuedMs`: `number`; `captureMs?`: `number`; `archiveBytes?`: `number`; `outcome`: `"captured"` \| `"failed"`; `error?`: `string`; `stages?`: `Readonly`\<`Record`\<`string`, `number`\>\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-7); `graph?`: [`NodeId`](#nodeid-7); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `sourceWorkers?`: readonly [`NodeId`](#nodeid-7)[]; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"trace-unpropagated"`; `id`: [`NodeId`](#nodeid-7); `expectedTraceId`: `string`; `backend`: `string`; `reason`: `"no-env-channel"` \| `"no-worker-process"` \| `"caller-omitted"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-segment"`; `resumeCheckpoint?`: \{ `sourceEnvironmentId`: `string`; `checkpointId`: `string`; \}; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-materialized"`; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"driver-attempt"`; `id`: [`NodeId`](#nodeid-7); `record`: [`DriverAttemptRecord`](#driverattemptrecord); `attemptId?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-paused"`; `id`: [`NodeId`](#nodeid-7); `resumeAt`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| `object` & [`RunParkingRecord`](durable.md#runparkingrecord) \| \{ `kind`: `"root-segment"`; `id`: [`NodeId`](#nodeid-7); `from?`: [`RootSegment`](#rootsegment-1); `to`: [`RootSegment`](#rootsegment-1); `reason`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"root-reentered"`; `id`: [`NodeId`](#nodeid-7); `live`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `replaced`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-7); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior?`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `deadlineAt?`: `string`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"barren-pause"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `streak`: `number`; `pauseMs`: `number`; `resumeAt`: `string`; `lastProgressAt`: `string`; `seq`: `number`; `at`: `string`; \}
+> **SpawnEvent** = \{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-7); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `resources?`: [`SpawnOpts`](#spawnopts)\[`"resources"`\]; `successorOf?`: [`NodeId`](#nodeid-7); `goodWhen?`: [`GoodWhen`](#goodwhen-2); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-7); `environmentId`: `string`; `files?`: \{ `filesystemId`: `string`; `restored?`: `true`; \}; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-7); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-queued"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `gate`: `"budget"` \| `"slot"` \| `"seat"`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-granted"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `deadlineArmedAt`: `string`; `deadlineAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-input"`; `id`: [`NodeId`](#nodeid-7); `taskRef`: `string`; `leadMessageIds?`: readonly `string`[]; `modelSelection?`: `AgentRunModelChangeCapability`\[`"selection"`\]; `previousRun?`: `AgentExactRunControlRef`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-admitted"`; `id`: [`NodeId`](#nodeid-7); `admission`: [`RetainedRunAdmission`](#retainedrunadmission); `seq`: `number`; `at`: `string`; \} \| `object` & `Omit`\<[`ExecutorResult`](#executorresult)\<`unknown`\>, `"out"` \| `"teardown"`\> \| \{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-7); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `final?`: \{ `stop`: [`DriverAttemptStop`](#driverattemptstop); `refusal`: \{ `code`: `string`; `status`: `number`; `error`: `string`; \}; \}; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `attemptTrace?`: [`WorkerTraceEvidence`](#workertraceevidence); `seq`: `number`; `at`: `string`; \} \| [`EvidencePendingEvent`](#evidencependingevent) \| \{ `kind`: `"execution-bound"`; `id`: [`NodeId`](#nodeid-7); `binding`: [`ExecutionBindingReceipt`](#executionbindingreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"materialized"`; `id`: [`NodeId`](#nodeid-7); `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-7); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `unprovenStop?`: `string`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"cancelled"`; `id`: [`NodeId`](#nodeid-7); `reason`: `string`; `source?`: `string`; `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `spent?`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"node-inputs-resolved"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `instance`: `string`; `inputRef`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge-verdict"`; `id`: [`NodeId`](#nodeid-7); `edge`: `string`; `fired`: `boolean`; `sourceStatus`: `"done"` \| `"down"` \| `"invalid"`; `capped?`: `boolean`; `inputRef?`: `string`; `toInstance?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"join-state"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `rule`: `"all"` \| `"any"` \| `"any_failed"` \| `"all_done"`; `satisfiedBy`: `ReadonlyArray`\<`string`\>; `consumedPending`: `ReadonlyArray`\<`string`\>; `instance`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"metered"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `accountingOnly?`: `true`; `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"progress"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `awaitingResult?`: \{ `since`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-7); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-11); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `stopUnproven?`: `boolean`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `stopUnproven?`: `boolean`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-confirmed"`; `id`: [`NodeId`](#nodeid-7); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-terminal"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `status`: `"failed"` \| `"expired"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `stopUnproven?`: `boolean`; `modelSelection?`: `AgentRunModelChangeCapability`\[`"selection"`\]; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `request`: `WorkspaceCheckpointRequest`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-refused"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `idempotencyKey`: `string`; `message`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpoint`: `WorkspaceCheckpointRef`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `idempotencyKey`: `string`; `requestDigest`: `Sha256Digest`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-ready"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `destroyed`: `boolean`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-capture"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `tree`: \{ `digest`: `Sha256Digest`; `manifest`: `AgentCandidateArtifactRef`; `files`: `number`; `bytes`: `number`; `storedBytes`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-cleanup"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `confirmed`: `boolean`; `capturedDigest?`: `Sha256Digest`; `refused?`: `string`; `refusal?`: \{ `status`: `Exclude`\<`WorkspaceCleanupAcknowledgement`\[`"status"`\], `"deleted"` \| `"already_absent"`\>; `retryable?`: `boolean`; `reason?`: `string`; `providerCode?`: `string`; `httpStatus?`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-restored"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `sourceEnvironmentId`: `string`; `verified`: `boolean`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture-started"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `ahead`: `number`; `queuedMs`: `number`; `captureMs?`: `number`; `archiveBytes?`: `number`; `outcome`: `"captured"` \| `"failed"`; `error?`: `string`; `stages?`: `Readonly`\<`Record`\<`string`, `number`\>\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-7); `graph?`: [`NodeId`](#nodeid-7); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `sourceWorkers?`: readonly [`NodeId`](#nodeid-7)[]; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `question?`: \{ `visit`: `number`; `digest?`: `string`; \}; `followed?`: \{ `nth`: `number`; `after`: [`NodeId`](#nodeid-7); \}; `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"trace-unpropagated"`; `id`: [`NodeId`](#nodeid-7); `expectedTraceId`: `string`; `backend`: `string`; `reason`: `"no-env-channel"` \| `"no-worker-process"` \| `"caller-omitted"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-segment"`; `resumeCheckpoint?`: \{ `sourceEnvironmentId`: `string`; `checkpointId`: `string`; \}; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-materialized"`; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"driver-attempt"`; `id`: [`NodeId`](#nodeid-7); `record`: [`DriverAttemptRecord`](#driverattemptrecord); `attemptId?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-paused"`; `id`: [`NodeId`](#nodeid-7); `resumeAt`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| `object` & [`RunParkingRecord`](durable.md#runparkingrecord) \| \{ `kind`: `"root-segment"`; `id`: [`NodeId`](#nodeid-7); `from?`: [`RootSegment`](#rootsegment-1); `to`: [`RootSegment`](#rootsegment-1); `reason`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"root-reentered"`; `id`: [`NodeId`](#nodeid-7); `live`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `replaced`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-7); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior?`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `deadlineAt?`: `string`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `moneySince?`: `string`; `note?`: `string`; `keptEnvironment?`: \{ `provider`: `string`; `environmentId`: `string`; `state`: `"stopped"` \| `"left"`; \}; `files?`: \{ `filesystemId`: `string`; `restored?`: `true`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"secret-left"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `name`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"barren-pause"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `streak`: `number`; `pauseMs`: `number`; `resumeAt`: `string`; `lastProgressAt`: `string`; `seq`: `number`; `at`: `string`; \}
 
 #### Union Members
 
 ##### Type Literal
 
-\{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-7); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `resources?`: [`SpawnOpts`](#spawnopts)\[`"resources"`\]; `successorOf?`: [`NodeId`](#nodeid-7); `goodWhen?`: [`GoodWhen`](#goodwhen-2); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-7); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-7); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-7); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `resources?`: [`SpawnOpts`](#spawnopts)\[`"resources"`\]; `successorOf?`: [`NodeId`](#nodeid-7); `goodWhen?`: [`GoodWhen`](#goodwhen-2); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-7); `environmentId`: `string`; `files?`: \{ `filesystemId`: `string`; `restored?`: `true`; \}; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-7); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38702,7 +39474,9 @@ What the manager said would show this child's work is good (`SpawnOpts.goodWhen`
 
 > `optional` **continues?**: `object`
 
-The budget-stopped node whose held environment and session this node continues.
+The node whose held environment and session this node continues: one that a budget stopped,
+ or a finished worker that its manager calls back. `files` are those of its computer, once a
+ stop was confirmed: the next wake has to find them.
 
 ###### continues.ofWorker
 
@@ -38711,6 +39485,18 @@ The budget-stopped node whose held environment and session this node continues.
 ###### continues.environmentId
 
 > **environmentId**: `string`
+
+###### continues.files?
+
+> `optional` **files?**: `object`
+
+###### continues.files.filesystemId
+
+> `readonly` **filesystemId**: `string`
+
+###### continues.files.restored?
+
+> `readonly` `optional` **restored?**: `true`
 
 ###### budget
 
@@ -38870,13 +39656,16 @@ Supervisor operations carried by this exact task. Older input records carry none
 
 > `optional` **modelSelection?**: `AgentRunModelChangeCapability`\[`"selection"`\]
 
-Exact model selection this native session inherited at an independent turn boundary.
+The model choice this turn runs on: one staged for it, else the last one its predecessor
+ accepted mid-turn (that receipt's boundary is `next_model_request`), else the one its
+ predecessor ran on.
 
 ###### previousRun?
 
 > `optional` **previousRun?**: `AgentExactRunControlRef`
 
-Immediate supervised predecessor this turn is authorized to continue.
+Immediate supervised predecessor the provider verifies before this turn. A choice carried
+ past a turn that left no native session identity names none.
 
 ###### seq
 
@@ -38922,7 +39711,7 @@ Credential-free retained-provider admission, committed before the next external 
 
 ##### Type Literal
 
-\{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-7); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-7); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `final?`: \{ `stop`: [`DriverAttemptStop`](#driverattemptstop); `refusal`: \{ `code`: `string`; `status`: `number`; `error`: `string`; \}; \}; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38972,6 +39761,36 @@ What the provider confirmed about the abandoned execution. `stopped`: the provid
 stopped it or reported it not live, or refused its undispatched create key as spent, so
 nothing of it still runs. `uncertain`: nothing
 could be confirmed; it may have run, may still be running, and its spend is unknown.
+
+###### final?
+
+> `optional` **final?**: `object`
+
+The driver ended here instead of starting a new invocation, for `stop`, because the
+provider confirmed the create key spent (`refusal`). Written before the driver's own stop
+record, so a coordinator that takes over ends the same way and creates nothing. Absent
+when the node stays open because its tree still holds work in doubt; its recovery then
+starts a new invocation. On a run's root, a recorded operator reopen does too.
+
+###### final.stop
+
+> **stop**: [`DriverAttemptStop`](#driverattemptstop)
+
+###### final.refusal
+
+> **refusal**: `object`
+
+###### final.refusal.code
+
+> `readonly` **code**: `string`
+
+###### final.refusal.status
+
+> `readonly` **status**: `number`
+
+###### final.refusal.error
+
+> `readonly` **error**: `string`
 
 ###### stop?
 
@@ -39109,7 +39928,7 @@ Trusted runtime transformation from the authorized profile to actual wire bytes.
 
 ##### Type Literal
 
-\{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-7); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-7); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `unprovenStop?`: `string`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39145,6 +39964,12 @@ The trace root of the output at `outRef`, when this process stored it.
 
 Whether the output was good and who said so. Absent on records written before judgements
  existed and on runs that have no judge: read absence as not judged, never as good.
+
+###### unprovenStop?
+
+> `optional` **unprovenStop?**: `string`
+
+See `Settled`. Only on `status: 'done'`.
 
 ###### spent
 
@@ -39680,7 +40505,7 @@ Present iff the child had a `RunCancellationReason` when it settled; decides `se
 
 ##### Type Literal
 
-\{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `stopUnproven?`: `boolean`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39735,6 +40560,13 @@ How many teardown requests Runtime sent the executor.
 
 Why the last attempt did not confirm destruction.
 
+###### stopUnproven?
+
+> `optional` **stopUnproven?**: `boolean`
+
+See `UnconfirmedTeardown.stopUnproven`. Absent in a record of an older Runtime too, where
+ it says nothing about the stop.
+
 ###### seq
 
 > **seq**: `number`
@@ -39747,7 +40579,7 @@ Why the last attempt did not confirm destruction.
 
 ##### Type Literal
 
-\{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `stopUnproven?`: `boolean`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39801,6 +40633,12 @@ How many teardown requests Runtime had sent the executor when the window opened.
 > `optional` **detail?**: `string`
 
 Why the last attempt before the window did not confirm destruction.
+
+###### stopUnproven?
+
+> `optional` **stopUnproven?**: `boolean`
+
+See `UnconfirmedTeardown.stopUnproven`.
 
 ###### seq
 
@@ -39877,7 +40715,7 @@ the source still needs a separate teardown receipt at settlement.
 
 ##### Type Literal
 
-\{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `stopUnproven?`: `boolean`; `modelSelection?`: `AgentRunModelChangeCapability`\[`"selection"`\]; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39919,6 +40757,23 @@ One provider environment a settled retained-pending child held, released at root
 ###### detail?
 
 > `optional` **detail?**: `string`
+
+###### stopUnproven?
+
+> `optional` **stopUnproven?**: `boolean`
+
+The provider closed the environment without proof that its agent stopped; `detail` is what
+ it said. A later process reads it here, because its lookup finds no environment. A later
+ `destroyed: true` or the node's `teardown-confirmed` ends it. Absent in a record of an
+ older Runtime too, where it says nothing about the stop.
+
+###### modelSelection?
+
+> `optional` **modelSelection?**: `AgentRunModelChangeCapability`\[`"selection"`\]
+
+The model an operator had staged in this environment's session for the next turn. Runtime
+ journals it on a `destroyed: false` receipt before it asks for the delete, so that a lost
+ answer or process does not lose the choice. The last one seals the manager's next input.
 
 ###### heldRelease?
 
@@ -40560,7 +41415,7 @@ The capture port's own split of `captureMs`, in its names and units (ms, bytes).
 
 ##### Type Literal
 
-\{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-7); `graph?`: [`NodeId`](#nodeid-7); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `sourceWorkers?`: readonly [`NodeId`](#nodeid-7)[]; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-7); `graph?`: [`NodeId`](#nodeid-7); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `sourceWorkers?`: readonly [`NodeId`](#nodeid-7)[]; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `question?`: \{ `visit`: `number`; `digest?`: `string`; \}; `followed?`: \{ `nth`: `number`; `after`: [`NodeId`](#nodeid-7); \}; `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -40657,6 +41512,47 @@ A flow gate's decision row (`from` is the gate, `traversal` its visit): who deci
 
 > **by**: `string`
 
+###### note?
+
+> `optional` **note?**: `string`
+
+###### defaulted?
+
+> `optional` **defaulted?**: `true`
+
+###### question?
+
+> `optional` **question?**: `object`
+
+On a row into a gate, the visit it asks for and the digest of the question; on a decision's
+ row, the same of what was decided. A row out of a gate without `gate` names a question that
+ a resume did not come back to. Absent on Runtime 17's rows.
+
+###### question.visit
+
+> **visit**: `number`
+
+###### question.digest?
+
+> `optional` **digest?**: `string`
+
+###### followed?
+
+> `optional` **followed?**: `object`
+
+Beside `gate`: where the flow followed this decision, which a replay repeats. It was the
+ run's `nth`, and `after` is the worker whose result was routed last before it. The rows of
+ two decisions may be written in the other order. Absent on Runtime 17's rows, which followed
+ a decision before any other result.
+
+###### followed.nth
+
+> **nth**: `number`
+
+###### followed.after
+
+> **after**: [`NodeId`](#nodeid-7)
+
 ###### draw?
 
 > `optional` **draw?**: `object`
@@ -40722,10 +41618,9 @@ Why a non-`delivered` outcome happened, when the runtime knows.
 
 A spawned worker ran WITHOUT the run's trace context because its backend has no channel
  to carry one — the severed distributed-trace hop, journaled so a disconnected child trace
- is a queryable fact instead of a silent stranger tree. The child-side twin is the
- `tangle.trace.unpropagated=true` span attribute a fallback-minted root stamps.
- Informational: replay, `materializeTreeView`, and cost readers skip it; `seq` shares the
- spawn-ordinal namespace of the `spawned` event it annotates.
+ is a queryable fact instead of a silent stranger tree. Informational: replay,
+ `materializeTreeView`, and cost readers skip it; `seq` shares the spawn-ordinal namespace
+ of the `spawned` event it annotates.
 
 ###### id
 
@@ -41087,7 +41982,7 @@ The archive, relative to the run directory, such as `settles/1.json`.
 
 ##### Type Literal
 
-\{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `deadlineAt?`: `string`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `deadlineAt?`: `string`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `moneySince?`: `string`; `note?`: `string`; `keptEnvironment?`: \{ `provider`: `string`; `environmentId`: `string`; `state`: `"stopped"` \| `"left"`; \}; `files?`: \{ `filesystemId`: `string`; `restored?`: `true`; \}; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -41164,6 +42059,97 @@ With `replacesStop`: stop-pauses in a row since an attempt last made progress, 1
 
 With `replacesStop`: ISO 8601, when the next drive starts unless a steer or a cancel comes
  first.
+
+###### moneySince?
+
+> `optional` **moneySince?**: `string`
+
+A worker that waits for its payer's money: ISO 8601, when that wait began. A resume goes
+ on with the wait and counts its limit from here.
+
+###### note?
+
+> `optional` **note?**: `string`
+
+One plain line for the owner about a worker's wait for money: why it waits, or how it
+ ended without money. That last row has no `moneySince`, unless the worker stays open.
+
+###### keptEnvironment?
+
+> `optional` **keptEnvironment?**: `object`
+
+The environment of a worker that waits for money, while its computer is known to cost
+ nothing. `stopped`: the provider confirmed the stop, so it takes no environment place.
+ `left`: the worker ended and left it, with its files, to the run's owner, so no resume
+ deletes it. A row with `moneySince` and without this says that the computer may run.
+
+###### keptEnvironment.provider
+
+> `readonly` **provider**: `string`
+
+###### keptEnvironment.environmentId
+
+> `readonly` **environmentId**: `string`
+
+###### keptEnvironment.state
+
+> `readonly` **state**: `"stopped"` \| `"left"`
+
+###### files?
+
+> `optional` **files?**: `object`
+
+The files of the computer of a worker that waits for money, from its first confirmed stop
+ on: the next wake has to find them. `restored`: the provider rebuilt the computer from a
+ backup with these files, and the next input tells the worker.
+
+###### files.filesystemId
+
+> `readonly` **filesystemId**: `string`
+
+###### files.restored?
+
+> `readonly` `optional` **restored?**: `true`
+
+###### seq
+
+> **seq**: `number`
+
+###### at
+
+> **at**: `string`
+
+***
+
+##### Type Literal
+
+\{ `kind`: `"secret-left"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `name`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \}
+
+###### kind
+
+> **kind**: `"secret-left"`
+
+See `LeftoverSecret`: written at the manager's end, against the manager. The last row of
+ a name counts. Informational: replay, `materializeTreeView`, and cost readers skip it.
+
+###### id
+
+> **id**: [`NodeId`](#nodeid-7)
+
+###### provider
+
+> **provider**: `string`
+
+###### name
+
+> **name**: `string`
+
+###### detail?
+
+> `optional` **detail?**: `string`
+
+Why it may still be stored. Absent once a later end of the manager deleted it, or left it
+ to an environment that uses it.
 
 ###### seq
 
@@ -41267,7 +42253,7 @@ A complete executor receipt can contain zero attempts when Runtime dispatched no
 
 ### SupervisedResult
 
-> **SupervisedResult**\<`Out`\> = \{ `kind`: `"winner"`; `out`: `Out`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](#treeview); `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootProviderModel?`: [`RootProviderModelEvidence`](#rootprovidermodelevidence); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>; `spendGaps?`: `ReadonlyArray`\<[`SpendGap`](#spendgap)\>; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](#spend-1); `childWork`: [`Spend`](#spend-1); \}; \} \| `object` & (\{ `reason`: `"all-children-down"` \| `"no-children-spawned"` \| `"no-result-selected"` \| `"stopped"` \| `"budget-exhausted"` \| `"deadline"` \| `"aborted"`; \} \| \{ `reason`: `"cancelled"`; `source`: `string`; `cancellationReason`: `string`; `operationId?`: `string`; `operator?`: `string`; \}) \| \{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootProviderModel?`: [`RootProviderModelEvidence`](#rootprovidermodelevidence); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>; `leakedReservations?`: `ReadonlyArray`\<[`LeakedReservation`](#leakedreservation)\>; `spendGaps?`: `ReadonlyArray`\<[`SpendGap`](#spendgap)\>; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error`: [`NoWinnerError`](#nowinnererror); \}
+> **SupervisedResult**\<`Out`\> = \{ `kind`: `"winner"`; `out`: `Out`; `outRef`: `string`; `resultAfterDeadline?`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](#treeview); `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootProviderModel?`: [`RootProviderModelEvidence`](#rootprovidermodelevidence); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>; `secretsLeft?`: `ReadonlyArray`\<[`LeftoverSecret`](#leftoversecret)\>; `spendGaps?`: `ReadonlyArray`\<[`SpendGap`](#spendgap)\>; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](#spend-1); `childWork`: [`Spend`](#spend-1); \}; \} \| `object` & (\{ `reason`: `"all-children-down"` \| `"no-children-spawned"` \| `"no-result-selected"` \| `"stopped"` \| `"budget-exhausted"` \| `"deadline"` \| `"aborted"`; \} \| \{ `reason`: `"cancelled"`; `source`: `string`; `cancellationReason`: `string`; `operationId?`: `string`; `operator?`: `string`; \}) \| \{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootProviderModel?`: [`RootProviderModelEvidence`](#rootprovidermodelevidence); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>; `secretsLeft?`: `ReadonlyArray`\<[`LeftoverSecret`](#leftoversecret)\>; `leakedReservations?`: `ReadonlyArray`\<[`LeakedReservation`](#leakedreservation)\>; `spendGaps?`: `ReadonlyArray`\<[`SpendGap`](#spendgap)\>; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error`: [`NoWinnerError`](#nowinnererror); \}
 
 Terminal receipt fields accompany every outcome; usage preserves measured lower bounds.
 The established union arms remain explicit for consumers of the public declaration.
@@ -41282,7 +42268,7 @@ The established union arms remain explicit for consumers of the public declarati
 
 ##### Type Literal
 
-\{ `kind`: `"winner"`; `out`: `Out`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](#treeview); `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootProviderModel?`: [`RootProviderModelEvidence`](#rootprovidermodelevidence); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>; `spendGaps?`: `ReadonlyArray`\<[`SpendGap`](#spendgap)\>; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](#spend-1); `childWork`: [`Spend`](#spend-1); \}; \}
+\{ `kind`: `"winner"`; `out`: `Out`; `outRef`: `string`; `resultAfterDeadline?`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](#treeview); `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootProviderModel?`: [`RootProviderModelEvidence`](#rootprovidermodelevidence); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>; `secretsLeft?`: `ReadonlyArray`\<[`LeftoverSecret`](#leftoversecret)\>; `spendGaps?`: `ReadonlyArray`\<[`SpendGap`](#spendgap)\>; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](#spend-1); `childWork`: [`Spend`](#spend-1); \}; \}
 
 ###### kind
 
@@ -41296,6 +42282,13 @@ The established union arms remain explicit for consumers of the public declarati
 
 > **outRef**: `string`
 
+###### resultAfterDeadline?
+
+> `readonly` `optional` **resultAfterDeadline?**: `string`
+
+The run's deadline (ISO 8601), when it passed before the resumed run could go on: the
+ result was read back from turns sent before the interruption, with no new turn.
+
 ###### verdict?
 
 > `optional` **verdict?**: `DefaultVerdict`
@@ -41307,6 +42300,13 @@ The established union arms remain explicit for consumers of the public declarati
 ###### spentTotal
 
 > **spentTotal**: [`Spend`](#spend-1)
+
+###### dollarLimit?
+
+> `readonly` `optional` **dollarLimit?**: `string`
+
+The dollar limit that was closed when the run ended, and why. No further turn or worker
+ could start, so the lead's answer may be missing.
 
 ###### usage?
 
@@ -41339,6 +42339,10 @@ The established union arms remain explicit for consumers of the public declarati
 ###### teardownUnconfirmed?
 
 > `optional` **teardownUnconfirmed?**: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>
+
+###### secretsLeft?
+
+> `optional` **secretsLeft?**: `ReadonlyArray`\<[`LeftoverSecret`](#leftoversecret)\>
 
 ###### spendGaps?
 
@@ -41382,7 +42386,7 @@ The root's own spend and its descendants', each node once; they sum to `spentTot
 
 ##### Type Literal
 
-\{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootProviderModel?`: [`RootProviderModelEvidence`](#rootprovidermodelevidence); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>; `leakedReservations?`: `ReadonlyArray`\<[`LeakedReservation`](#leakedreservation)\>; `spendGaps?`: `ReadonlyArray`\<[`SpendGap`](#spendgap)\>; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error`: [`NoWinnerError`](#nowinnererror); \}
+\{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootProviderModel?`: [`RootProviderModelEvidence`](#rootprovidermodelevidence); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>; `secretsLeft?`: `ReadonlyArray`\<[`LeftoverSecret`](#leftoversecret)\>; `leakedReservations?`: `ReadonlyArray`\<[`LeakedReservation`](#leakedreservation)\>; `spendGaps?`: `ReadonlyArray`\<[`SpendGap`](#spendgap)\>; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error`: [`NoWinnerError`](#nowinnererror); \}
 
 ###### kind
 
@@ -41403,6 +42407,10 @@ The root's own spend and its descendants', each node once; they sum to `spentTot
 ###### spentTotal
 
 > **spentTotal**: [`Spend`](#spend-1)
+
+###### dollarLimit?
+
+> `readonly` `optional` **dollarLimit?**: `string`
 
 ###### usage?
 
@@ -41435,6 +42443,10 @@ The root's own spend and its descendants', each node once; they sum to `spentTot
 ###### teardownUnconfirmed?
 
 > `optional` **teardownUnconfirmed?**: `ReadonlyArray`\<[`UnconfirmedTeardown`](#unconfirmedteardown)\>
+
+###### secretsLeft?
+
+> `optional` **secretsLeft?**: `ReadonlyArray`\<[`LeftoverSecret`](#leftoversecret)\>
 
 ###### leakedReservations?
 
@@ -41590,9 +42602,9 @@ Present when the failure would have stopped the run and the root paused instead.
 
 > `readonly` `optional` **contextTransition?**: [`ContextTransition`](#contexttransition)
 
-Present when the provider refused the previous drive's conversation as longer than the
- model accepts: this drive starts a new conversation in the same environment, on the same
- seat and under the same budget, from the verified handoff.
+Present when the previous drive's conversation cannot continue, being longer than the
+ model accepts or not reopened by its harness: this drive starts a new conversation in the
+ same environment, on the same seat and under the same budget, from the verified handoff.
 
 ***
 
@@ -42069,7 +43081,7 @@ Absent on the default edge and on every join. A match reads `from` unless it nam
 
 > `readonly` `optional` **evidence?**: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>
 
-Nodes whose latest usable result rides the target's task.
+Nodes whose latest usable result, and gates whose latest decision, ride the target's task.
 
 ###### maxTraversals?
 
@@ -42186,15 +43198,73 @@ The same bounded event page served by Scope's live observation owner.
 
 ### RemoteSupervisorSteerResult
 
-> **RemoteSupervisorSteerResult** = \{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}
+> **RemoteSupervisorSteerResult** = \{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"` \| `"revision-changed"`; `held?`: `true`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}
 
 Actual handler outcomes; queue admission never stands in for delivered steering.
+
+#### Union Members
+
+##### Type Literal
+
+\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}
+
+***
+
+##### Type Literal
+
+\{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"` \| `"revision-changed"`; `held?`: `true`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}
+
+###### delivered
+
+> **delivered**: `false`
+
+###### outcome
+
+> **outcome**: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"` \| `"revision-changed"`
+
+###### held?
+
+> `optional` **held?**: `true`
+
+Runtime kept the message and gives it to the worker when it starts: do not send it again.
+
+###### reason
+
+> **reason**: `string`
+
+###### progress
+
+> **progress**: `Record`\<`string`, `unknown`\> \| `null`
 
 ***
 
 ### RemoteSupervisorCancelResult
 
 > **RemoteSupervisorCancelResult** = \{ `live`: `number`; `queued`: `number`; `cancelled`: `true`; `workerId`: `string`; `label`: `string`; \} \| \{ `live`: `number`; `queued`: `number`; `released`: `true`; `workerId`: `string`; \} \| \{ `live`: `number`; `queued`: `number`; `error`: `"not-live"`; `reason`: `string`; \}
+
+***
+
+### RemoteSupervisorOperation
+
+> **RemoteSupervisorOperation** = `object` & (\{ `kind`: `"steer"`; `instruction`: `string`; `interrupt?`: `boolean`; \} \| \{ `kind`: `"cancel"`; `reason?`: `string`; \})
+
+One steer or cancel under an id its caller keeps. Repeat it unchanged after a lost answer.
+
+#### Type Declaration
+
+##### operationId
+
+> `readonly` **operationId**: `string`
+
+##### workerId
+
+> `readonly` **workerId**: `string`
+
+##### ifRevision?
+
+> `readonly` `optional` **ifRevision?**: `string`
+
+The `revision` the operator decided on; the operation is declined once it has changed.
 
 ***
 
@@ -42355,7 +43425,7 @@ Provider lookup accepted by [attachWorker](#attachworker).
 
 ### WorkerTraceResolver
 
-> **WorkerTraceResolver** = (`spawningNodeId`) => [`TraceContext`](mcp.md#tracecontext-2) \| `undefined`
+> **WorkerTraceResolver** = (`spawningNodeId`) => \{ `traceId`: `string`; `parentSpanId`: `string`; \} \| `undefined`
 
 Resolve the trace context a worker spawned BY `spawningNodeId` should inherit. `undefined` means
 this run records no spans, so nothing is stamped. Supplied by
@@ -42369,7 +43439,7 @@ this run records no spans, so nothing is stamped. Supplied by
 
 #### Returns
 
-[`TraceContext`](mcp.md#tracecontext-2) \| `undefined`
+\{ `traceId`: `string`; `parentSpanId`: `string`; \} \| `undefined`
 
 ***
 
@@ -42379,34 +43449,6 @@ this run records no spans, so nothing is stamped. Supplied by
 
 Terminal artifact of one worktree-CLI run — the canonical worktree-harness result (the captured
  diff + the harness's run record + the derived checks).
-
-***
-
-### SurfaceReadOutcome
-
-> **SurfaceReadOutcome** = \{ `succeeded`: `true`; `value`: `Uint8Array`; \} \| \{ `succeeded`: `false`; `missing`: `boolean`; `error`: `string`; \}
-
-Outcome of reading one surface back at settle. `missing: true` means the path no longer exists
- (a deletion — a valid, reportable outcome); any other failure carries its diagnostic.
-
-***
-
-### SurfaceReader
-
-> **SurfaceReader** = (`path`) => `Promise`\<[`SurfaceReadOutcome`](#surfacereadoutcome)\>
-
-The read seam: fetch the current bytes at a mounted path. Implemented by a sandbox box's
- `fs.read`, a local worktree read ([fsSurfaceReader](#fssurfacereader)), or a test double.
-
-#### Parameters
-
-##### path
-
-`string`
-
-#### Returns
-
-`Promise`\<[`SurfaceReadOutcome`](#surfacereadoutcome)\>
 
 ***
 
@@ -42526,22 +43568,6 @@ stay visibly distinct.
 
 ***
 
-### mcpSecretEnvMetadataKey
-
-> `const` **mcpSecretEnvMetadataKey**: `"secretEnv"` = `'secretEnv'`
-
-The `AgentProfileMcpServer.metadata` key the declarative secret-env map
- rides under: `{ ENV_VAR_NAME: 'PROVIDER_KEY_NAME' }`. Names only — values
- are resolved at materialize time and never stored.
-
- DEPRECATED (2026-10-12): this is the interface <0.40 channel. Author
- `profile.mcp[key].env.ENV_VAR_NAME = { kind: 'secret-ref', key }` instead —
- the canonical form since 0.40. The legacy map keeps resolving (profiles
- are data in the wild and must not break at boot) but every use now warns
- once per server; removal lands at the next interface major.
-
-***
-
 ### defaultAnalystInstruction
 
 > `const` **defaultAnalystInstruction**: `string`
@@ -42568,7 +43594,7 @@ One native capture/read bound per child; replay resolves references rather than 
 
 ### RUNTIME\_LIMITS
 
-> `const` **RUNTIME\_LIMITS**: readonly \[`Readonly`\<\{ `name`: `"durable-writer-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `180`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"successful-shutdown-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `5`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"accepted-result-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `300`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"retained-status-read-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `60`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"retained-tail-replay-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `60`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"native-stop-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `30`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"harness-transcript-settle-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `360`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"environment-lookup-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `30`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"release-checkpoint-cleanup-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `900`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"release-destroy-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `90`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"workspace-checkpoint-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `120`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"bridge-route-probe-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `30`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"sandbox-transient-attempts"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `5`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"sandbox-ready-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `600`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"funds-hold-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `"unlimited"`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"same-cause-attempts"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `3`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"same-deterministic-attempts"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `2`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"same-pending-attempts"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `2`; `description`: `string`; \}\>\]
+> `const` **RUNTIME\_LIMITS**: readonly \[`Readonly`\<\{ `name`: `"durable-writer-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `180`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"successful-shutdown-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `5`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"accepted-result-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `300`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"model-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `1800`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"open-tool-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `21600`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"retained-status-read-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `60`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"finished-result-read-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `120`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"retained-tail-replay-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `60`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"native-stop-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `30`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"harness-transcript-settle-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `360`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"environment-lookup-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `30`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"release-checkpoint-cleanup-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `900`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"release-destroy-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `90`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"workspace-checkpoint-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `120`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"bridge-route-probe-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `30`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"sandbox-transient-attempts"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `5`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"sandbox-ready-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `600`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"funds-hold-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `"unlimited"`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"money-wait-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `86400`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"returned-worker-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `86400`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"same-cause-attempts"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `3`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"same-deterministic-attempts"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `2`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"same-pending-attempts"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `2`; `description`: `string`; \}\>\]
 
 Every runtime limit, in the order a caller would print them.
 
@@ -42602,9 +43628,21 @@ Each limit's default, in its unit, by name.
 
 > **accepted-result-silence-seconds**: `300`
 
+##### model-silence-seconds
+
+> **model-silence-seconds**: `1800`
+
+##### open-tool-silence-seconds
+
+> **open-tool-silence-seconds**: `21600`
+
 ##### retained-status-read-seconds
 
 > **retained-status-read-seconds**: `60`
+
+##### finished-result-read-seconds
+
+> **finished-result-read-seconds**: `120`
 
 ##### retained-tail-replay-silence-seconds
 
@@ -42649,6 +43687,14 @@ Each limit's default, in its unit, by name.
 ##### funds-hold-seconds
 
 > **funds-hold-seconds**: `"unlimited"`
+
+##### money-wait-seconds
+
+> **money-wait-seconds**: `86400`
+
+##### returned-worker-seconds
+
+> **returned-worker-seconds**: `86400`
 
 ##### same-cause-attempts
 
@@ -42696,7 +43742,7 @@ The box shape the default placement creates: memory for 8 workers at about 0.5 G
 
 ### strategyAuthorContract
 
-> `const` **strategyAuthorContract**: "\\nYou author an OPTIMIZATION STRATEGY for an agentic loop system. A strategy decides how to\\nspend a compute budget to beat a task's deployable check. You compose exactly two steps:\\n\\n  shot(spec?: \{ handle?, messages?, steer?, profile?, tools? \}): Promise\<ShotResult \| null\>\\n    Runs ONE worker attempt (a bounded tool loop) over an artifact.\\n    - omit handle  =\> the shot opens its OWN fresh artifact and closes it after (a sample).\\n    - pass handle  =\> the shot CONTINUES that artifact (state accumulates across shots).\\n    - messages     =\> the carried conversation (pass the previous ShotResult.messages to continue).\\n    - steer        =\> a corrective instruction injected before the shot.\\n    - profile      =\> a complete AgentProfile — give THIS shot its own instructions,\\n      model, skills, tools, hooks, and subagents. Include name, harness, and\\n      model: \{ provider, default \}; put standing instructions in prompt.appendSystemPrompt.\\n      For example: \{ ...opts.workerProfile, name: 'researcher',\\n        prompt: \{ ...opts.workerProfile.prompt,\\n          appendSystemPrompt: 'Inspect the evidence before proposing a change.' \} \}.\\n      Choose an available model from the current execution setup. Omit profile to use\\n      the worker's exact profile. Every shot spends from the same conserved budget.\\n    - tools        =\> string\[\] — restrict THIS shot to a subset of the task's tools by\\n      name (focus an explore shot on read-only tools, an execute shot on write tools).\\n      Restriction-only; unknown names make the shot fail. ALWAYS select from\\n      await listTools(handle) — never hardcode. Omitted =\> the shot sees every tool.\\n    ShotResult = \{ messages, score (0..1 on the task's check), passes, total, completions, toolErrors \}\\n    Returns null if the attempt failed infra-wise.\\n\\n  critique(messages): Promise\<string \| null\>\\n    A firewalled trace-analyst reads the attempt's trajectory and returns ONE corrective\\n    instruction (or null when it judges the work complete). Costs ~1 completion.\\n\\n  consult(messages, instruction): Promise\<string \| null\>\\n    The RAW analyst channel: the same firewalled critic answers YOUR instruction over the\\n    trajectory verbatim (no reformatting) — use it when you need a specific reply format\\n    (a decision, a prediction). Costs ~1 completion.\\n\\n  surface.open(task) / surface.close(handle)\\n    Open a persistent artifact you manage yourself (remember to close in a finally).\\n    close is idempotent — closing an already-closed handle is a safe no-op.\\n\\n  listTools(handle): Promise\<Array\<\{ name, description? \}\>\>\\n    The tools THIS task actually offers. TOOL SETS VARY PER TASK — if you restrict a\\n    shot with \`tools\`, you MUST pick names from await listTools(handle); hardcoding\\n    names from an example kills your shots on every task whose tools differ.\\n\\nRules:\\n- ALWAYS await every shot/critique/surface call — a floating promise that rejects\\n  crashes the whole benchmark run.\\n- Stay within ~budget total shots; every shot/critique spends from a conserved pool.\\n- For a FRESH attempt OMIT \`messages\` entirely (never pass \`\[\]\` — an empty array is a\\n  fresh conversation too, but be explicit). To CONTINUE, pass the previous\\n  ShotResult.messages unchanged.\\n- Return \{ score, resolved, completions, progression, shots \} — score = the BEST checkpoint\\n  you reached (keep-best, never final-state), progression = score after each shot.\\n- The module must be EXACTLY this shape (no other imports, no commentary outside code):\\n\\nimport \{ defineStrategy \} from '@tangle-network/agent-runtime/kernel'\\nexport default defineStrategy('your-strategy-name', async (\{ surface, task, opts, budget, shot, critique, listTools \}) =\> \{\\n  // your composition (listTools comes from the destructured context — it is NOT a global)\\n\})\\n"
+> `const` **strategyAuthorContract**: "\\nYou author an OPTIMIZATION STRATEGY for an agentic loop system. A strategy decides how to\\nspend a compute budget to beat a task's deployable check. You compose exactly two steps:\\n\\n  shot(spec?: \{ handle?, messages?, steer?, profile?, tools? \}): Promise\<ShotResult \| null\>\\n    Runs ONE worker attempt (a bounded tool loop) over an artifact.\\n    - omit handle  =\> the shot opens its OWN fresh artifact and closes it after (a sample).\\n    - pass handle  =\> the shot CONTINUES that artifact (state accumulates across shots).\\n    - messages     =\> the carried conversation (pass the previous ShotResult.messages to continue).\\n    - steer        =\> a corrective instruction injected before the shot.\\n    - profile      =\> a complete AgentProfile — give THIS shot its own instructions,\\n      model, skills, tools, hooks, and subagents. Include name, harness, and\\n      model: \{ provider, default \}; put standing instructions in prompt.appendSystemPrompt.\\n      For example: \{ ...opts.workerProfile, name: 'researcher',\\n        prompt: \{ ...opts.workerProfile.prompt,\\n          appendSystemPrompt: 'Inspect the evidence before proposing a change.' \} \}.\\n      Choose an available model from the current execution setup. Omit profile to use\\n      the worker's exact profile. Every shot spends from the same conserved budget.\\n    - tools        =\> string\[\] — restrict THIS shot to a subset of the task's tools by\\n      name (focus an explore shot on read-only tools, an execute shot on write tools).\\n      Restriction-only; unknown names make the shot fail. ALWAYS select from\\n      await listTools(handle) — never hardcode. Omitted =\> the shot sees every tool.\\n    ShotResult = \{ messages, score (0..1 on the task's check), passes, total, completions, toolErrors \}\\n    Returns null if the attempt failed infra-wise, or when all budget shots are started.\\n\\n  critique(messages): Promise\<string \| null\>\\n    A firewalled trace-analyst reads the attempt's trajectory and returns ONE corrective\\n    instruction (or null when it judges the work complete). Costs ~1 completion.\\n\\n  consult(messages, instruction): Promise\<string \| null\>\\n    The RAW analyst channel: the same firewalled critic answers YOUR instruction over the\\n    trajectory verbatim (no reformatting) — use it when you need a specific reply format\\n    (a decision, a prediction). Costs ~1 completion.\\n\\n  surface.open(task) / surface.close(handle)\\n    Open a persistent artifact you manage yourself (remember to close in a finally).\\n    You can open at most \`budget\` artifacts in a run; one more throws.\\n    close is idempotent — closing an already-closed handle is a safe no-op.\\n\\n  listTools(handle): Promise\<Array\<\{ name, description? \}\>\>\\n    The tools THIS task actually offers. TOOL SETS VARY PER TASK — if you restrict a\\n    shot with \`tools\`, you MUST pick names from await listTools(handle); hardcoding\\n    names from an example kills your shots on every task whose tools differ.\\n\\nRules:\\n- ALWAYS await every shot/critique/surface call — a floating promise that rejects\\n  crashes the whole benchmark run.\\n- Shots on SEPARATE artifacts may run at once with Promise.all; each returns its own result.\\n  Never run two shots on one handle at the same time.\\n- You get exactly \`budget\` shots; every shot/critique also spends from a conserved pool.\\n- For a FRESH attempt OMIT \`messages\` entirely (never pass \`\[\]\` — an empty array is a\\n  fresh conversation too, but be explicit). To CONTINUE, pass the previous\\n  ShotResult.messages unchanged.\\n- Return \{ score, resolved, completions, progression, shots \} — progression = score after each\\n  shot. The harness computes all five itself: a comparison checks every artifact as you LEFT it\\n  and counts the best one, so never leave your best artifact worse than you had it.\\n- task and opts are read-only copies: task says what the worker is told, and opts holds only\\n  workerProfile and analystProfile.\\n- The module must be EXACTLY this shape (no other imports, no commentary outside code):\\n\\nimport \{ defineStrategy \} from '@tangle-network/agent-runtime/kernel'\\nexport default defineStrategy('your-strategy-name', async (\{ surface, task, opts, budget, shot, critique, listTools \}) =\> \{\\n  // your composition (listTools comes from the destructured context — it is NOT a global)\\n\})\\n"
 
 The compressed consumable a skill carries: everything an author needs to emit a loop.
 
@@ -42716,9 +43762,10 @@ Standing behavior callers put in the strategy-author AgentProfile.
 
 A NEW strategy, authored from the steps (~20 lines): refine, but when a steered shot
  fails to improve the score it ABANDONS that line and restarts fresh (branch-when-stuck)
- — the widen/MCTS idea the depth-stuck failure motivated. Scored keep-best (the best
- checkpoint across all lines), the deployable metric. This is the "experts build BETTER
- optimizations" path: a new technique, compact, with zero Supervisor ceremony.
+ — the widen/MCTS idea the depth-stuck failure motivated. On its own it is scored `best`
+ (the best check across all lines); a comparison scores the lines as it left them. This is the
+ "experts build BETTER optimizations" path: a new technique, compact, with zero Supervisor
+ ceremony.
 
 ***
 
@@ -42729,6 +43776,19 @@ A NEW strategy, authored from the steps (~20 lines): refine, but when a steered 
 The explore-then-exploit MIX: spend ⌈budget/2⌉ on independent samples (kept open),
  then refine the best-verifying line with the remaining budget. Sample's basin escape +
  refine's accumulation — the third built-in, authored from the public steps.
+
+***
+
+### relay
+
+> `const` **relay**: [`Strategy`](#strategy-3)\<\{ `score`: `number`; `resolved`: `boolean`; `completions`: `number`; `progression`: `number`[]; `shots`: `number`; `stopped`: `"budget"` \| `"solved"`; \}\>
+
+One artifact, a new worker every leg. Each leg starts a fresh conversation on the work its
+predecessors left, with a written handoff instead of their history. `refine` keeps the work in
+one conversation. Both are scored on the artifact they leave, but `refine` may stop when its
+reviewer is satisfied and its reviewer steers, where a handoff reports: docs/strategies.md says
+what the comparison can answer. A leg that fails leaves the artifact and the last handoff to
+the next.
 
 ***
 
@@ -43008,30 +44068,6 @@ Schema identifier of a stored [TraceRootArtifact](#tracerootartifact).
 
 Schema identifier of the [TraceSummary](#tracesummary) carried by a trace root's last leaf.
 
-***
-
-### EVIDENCE\_MAX\_CHARS
-
-> `const` **EVIDENCE\_MAX\_CHARS**: `3000` = `3000`
-
-Hard cap on one worker's evidence block so the brain's context cannot blow up.
-
-***
-
-### VERIFY\_TAIL\_CHARS
-
-> `const` **VERIFY\_TAIL\_CHARS**: `1200` = `1200`
-
-Tail of the verify output — the failing assertion lives at the END of a test log.
-
-***
-
-### NOTE\_MAX\_CHARS
-
-> `const` **NOTE\_MAX\_CHARS**: `300` = `300`
-
-Cap on the worker's closing note inside the evidence block.
-
 ## Functions
 
 ### contentAddress()
@@ -43059,6 +44095,8 @@ Stable content address shared by result and trace artifacts.
 **`Stable`**
 
 Read the dispatch currently owned by a node, following only recorded supervision ownership.
+A node between two turns has no dispatch, so the answer is null. `betweenTurns` asks for its last
+one instead, marked `turnEnded`.
 Reconnect using the returned reference and pin that same reference on a mutation or retry.
 This journal observation cannot attest provider liveness or the model served.
 
@@ -43077,6 +44115,10 @@ This journal observation cannot attest provider liveness or the model served.
 ###### nodeId
 
 `string`
+
+###### betweenTurns?
+
+`boolean`
 
 #### Returns
 
@@ -43657,109 +44699,6 @@ True when a report states any spend at all.
 
 ***
 
-### completionAuthorizes()
-
-> **completionAuthorizes**(`v`, `policy?`): `boolean`
-
-Decide whether a `CompletionVerdict` may end the node under the policy: authority scales with the verdict's determinism, and probabilistic verdicts must clear `minConfidence`.
-
-#### Parameters
-
-##### v
-
-[`CompletionVerdict`](#completionverdict)
-
-##### policy?
-
-[`CompletionPolicy`](#completionpolicy)
-
-#### Returns
-
-`boolean`
-
-***
-
-### stopSentinel()
-
-> **stopSentinel**(`seed`): `string`
-
-A unique, attributable stop sentinel for a node (ralph-loop style). Deterministic from the
-seed (no Math.random — reproducible + attributable to the node); the agent is instructed to
-emit it VERBATIM when it judges itself done. Unguessable enough that content never trips it.
-
-#### Parameters
-
-##### seed
-
-`string`
-
-#### Returns
-
-`string`
-
-***
-
-### sentinelCompletion()
-
-> **sentinelCompletion**\<`Task`\>(`sentinel`, `opts?`): [`CompletionAnalyst`](#completionanalyst)\<`Task`, `string`\>
-
-Completion for a sandbox-agent node: done iff the latest output carries the node's stop
-sentinel. PROBABILISTIC (the agent's own self-judgment) — the driver validates it.
-
-#### Type Parameters
-
-##### Task
-
-`Task`
-
-#### Parameters
-
-##### sentinel
-
-`string`
-
-##### opts?
-
-###### confidence?
-
-`number`
-
-#### Returns
-
-[`CompletionAnalyst`](#completionanalyst)\<`Task`, `string`\>
-
-***
-
-### deterministicCompletion()
-
-> **deterministicCompletion**\<`Task`, `Output`\>(`check`): [`CompletionAnalyst`](#completionanalyst)\<`Task`, `Output`\>
-
-Completion for a DETERMINISTIC check (build/test/lint/citation/proof): done iff the check
-passes. Ground truth — the driver ends directly, no validation. The check reads the output
-(a verifier), never the judge verdict — selector ≠ judge stays intact.
-
-#### Type Parameters
-
-##### Task
-
-`Task`
-
-##### Output
-
-`Output`
-
-#### Parameters
-
-##### check
-
-(`output`, `history`) => `object`
-
-#### Returns
-
-[`CompletionAnalyst`](#completionanalyst)\<`Task`, `Output`\>
-
-***
-
 ### assertDeclaredCheck()
 
 > **assertDeclaredCheck**(`check`, `context`): `void`
@@ -44239,7 +45178,7 @@ cannot read the numbers.
 
 ##### harness?
 
-`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+`"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 #### Returns
 
@@ -44436,65 +45375,12 @@ The env-backed provider: reads the (dotenvx-loaded) process env. Empty /
 
 ***
 
-### secretEnvOfMcpServer()
-
-> **secretEnvOfMcpServer**(`server`, `label?`): `Record`\<`string`, `string`\> \| `undefined`
-
-Read (and validate) a server entry's declared secret-env map, if any.
- Malformed metadata throws — a half-declared secret must never half-boot.
-
-#### Parameters
-
-##### server
-
-`AgentProfileMcpServer`
-
-##### label?
-
-`string` = `'profile.mcp server'`
-
-#### Returns
-
-`Record`\<`string`, `string`\> \| `undefined`
-
-***
-
-### resolveSecretEnv()
-
-> **resolveSecretEnv**(`secretEnv`, `keys`, `label`): `Promise`\<`Record`\<`string`, `string`\>\>
-
-Resolve a declared secret-env map into the real env entries for a server
-spawn. Fail-closed: no provider or a missing key throws, naming the KEY
-NAME only (the value never appears in any message). `label` names the
-server for the error (e.g. `profile.mcp['exa']`).
-
-#### Parameters
-
-##### secretEnv
-
-`Record`\<`string`, `string`\>
-
-##### keys
-
-[`KeyProvider`](#keyprovider) \| `undefined`
-
-##### label
-
-`string`
-
-#### Returns
-
-`Promise`\<`Record`\<`string`, `string`\>\>
-
-***
-
 ### resolveMcpServerLaunch()
 
 > **resolveMcpServerLaunch**(`server`, `keys`, `label`): `Promise`\<[`ResolvedMcpServerLaunch`](#resolvedmcpserverlaunch)\>
 
 Resolve a profile MCP server's `args`/`env` config values (interface ≥0.40
-`AgentProfileConfigValue`) plus the legacy `metadata.secretEnv` channel into
-the plain strings a spawn needs.
+`AgentProfileConfigValue`) into the plain strings a spawn needs.
 
 Rules, all fail-closed:
 - `args` must be public values. A secret-ref in argv is refused: argv is
@@ -44502,10 +45388,8 @@ Rules, all fail-closed:
   protected-value redaction channel, so a secret there cannot be contained.
 - `env` secret-refs resolve through the KeyProvider (missing provider or key
   throws, naming the KEY NAME only) and land in `protectedEnv`.
-- An env var declared secret on BOTH channels (env secret-ref and
-  metadata.secretEnv) is ambiguous configuration and throws.
-- A public `env` entry shadowed by a legacy metadata secret keeps the
-  pre-0.40 spawn precedence: the secret value wins in the child env.
+- `metadata.secretEnv`, the map read before 18.0, is refused: ignoring it would
+  start the server without its key.
 
 #### Parameters
 
@@ -44905,7 +45789,7 @@ Fail loud (no silent empty findings):
 
 ##### scope
 
-[`Scope`](#scope-2)\<[`Outcome`](#outcome-3)\<`D`\>\>
+[`Scope`](#scope)\<[`Outcome`](#outcome-5)\<`D`\>\>
 
 ##### options
 
@@ -44982,7 +45866,7 @@ readonly `AnalystFinding`[]
 
 ##### settledSoFar
 
-readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
+readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-5)\<`D`\>\>[]
 
 #### Returns
 
@@ -45351,7 +46235,7 @@ unrunnable — refuse it at definition time, not at the first spawn. Pure; no I/
 
 ### runPersonified()
 
-> **runPersonified**\<`Task`, `D`\>(`options`): `Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-3)\<`D`\>\>\>
+> **runPersonified**\<`Task`, `D`\>(`options`): `Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-5)\<`D`\>\>\>
 
 **`Stable`**
 
@@ -45379,7 +46263,7 @@ default-shape fallback.
 
 #### Returns
 
-`Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-3)\<`D`\>\>\>
+`Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-5)\<`D`\>\>\>
 
 ***
 
@@ -46003,9 +46887,21 @@ Every limit in effect here, in its unit; `'unlimited'` where unbounded.
 
 > **accepted-result-silence-seconds**: `number` \| `"unlimited"`
 
+##### model-silence-seconds
+
+> **model-silence-seconds**: `number` \| `"unlimited"`
+
+##### open-tool-silence-seconds
+
+> **open-tool-silence-seconds**: `number` \| `"unlimited"`
+
 ##### retained-status-read-seconds
 
 > **retained-status-read-seconds**: `number` \| `"unlimited"`
+
+##### finished-result-read-seconds
+
+> **finished-result-read-seconds**: `number` \| `"unlimited"`
 
 ##### retained-tail-replay-silence-seconds
 
@@ -46050,6 +46946,14 @@ Every limit in effect here, in its unit; `'unlimited'` where unbounded.
 ##### funds-hold-seconds
 
 > **funds-hold-seconds**: `number` \| `"unlimited"`
+
+##### money-wait-seconds
+
+> **money-wait-seconds**: `number` \| `"unlimited"`
+
+##### returned-worker-seconds
+
+> **returned-worker-seconds**: `number` \| `"unlimited"`
 
 ##### same-cause-attempts
 
@@ -46530,14 +47434,15 @@ scored as if it had no MCP surface.
 
 Static CONTRACT lint over an authored strategy module — the module-boundary
  enforcement of the harness's two measurement invariants:
-   - author blindness: the only import allowed is the kernel surface. A body that could
+   - author blindness: the only import allowed is `defineStrategy`. A body that could
      reach the filesystem, network, or process could read or mutate verifier/artifact
-     state outside the brokered shots, and the harness-verified score would stop
-     meaning "what the shots achieved".
+     state outside the brokered shots, and one that could reach the harness's own classes
+     could change how it counts. The harness-verified score would stop meaning "what the
+     shots achieved".
    - conserved dose: no out-of-band compute (fetch/require/eval) — every unit a
      strategy spends is metered by the Supervisor's pool, which is what makes
      equal-budget comparisons between strategies valid.
- A lint, not a sandbox: its job is keeping the benchmark numbers interpretable.
+ A lint, not a security sandbox: it keeps the benchmark numbers interpretable.
 
 #### Parameters
 
@@ -46572,9 +47477,12 @@ Author + load a strategy from losses. Throws when the author emits no loadable m
 
 ### defineStrategy()
 
-> **defineStrategy**\<`Result`\>(`name`, `run`): [`Strategy`](#strategy-3)\<`Result`\>
+> **defineStrategy**\<`Result`\>(`name`, `run`, `options?`): [`Strategy`](#strategy-3)\<`Result`\>
 
-Author a Strategy from the composable steps — the open, compact way.
+Author a Strategy from the composable steps — the open, compact way. `scoring` is what its
+ score counts; the default `best` is keep-best, and the result names the rule that was used.
+ The harness makes the result's score and counts itself; other fields the body returns, such as
+ `stopped`, are its own words.
 
 #### Type Parameters
 
@@ -46592,9 +47500,37 @@ Author a Strategy from the composable steps — the open, compact way.
 
 (`ctx`) => `Promise`\<`Result`\>
 
+##### options?
+
+###### scoring?
+
+[`StrategyScoring`](#strategyscoring)
+
 #### Returns
 
 [`Strategy`](#strategy-3)\<`Result`\>
+
+***
+
+### board()
+
+> **board**(`options?`): [`Strategy`](#strategy-3)
+
+Members on separate artifacts who read each other's notes between rounds. `budget` counts shots
+over the whole team; members of one round work at the same time. The best artifact at the end is
+the result, and a member never sees a score. Compare `board()` with `board({ notes: false })` to
+ask whether the notes help: `sample` also differs in depth, because it never continues a
+conversation. The name holds the options, so several boards fit in one benchmark.
+
+#### Parameters
+
+##### options?
+
+[`BoardOptions`](#boardoptions) = `{}`
+
+#### Returns
+
+[`Strategy`](#strategy-3)
 
 ***
 
@@ -46645,7 +47581,7 @@ by task and repeat, keyed by strategy name. `names` maps node ids to report name
 
 ### depthStrategy()
 
-> **depthStrategy**(`surface`, `task`, `opts`, `cfg`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
+> **depthStrategy**(`surface`, `task`, `opts`, `cfg`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-5)\<`unknown`\>\>
 
 DEPTH: one persistent artifact, carried across analyst-steered shots.
 
@@ -46671,13 +47607,13 @@ DEPTH: one persistent artifact, carried across analyst-steered shots.
 
 #### Returns
 
-[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
+[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-5)\<`unknown`\>\>
 
 ***
 
 ### breadthStrategy()
 
-> **breadthStrategy**(`_surface`, `task`, `opts`, `cfg`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
+> **breadthStrategy**(`_surface`, `task`, `opts`, `cfg`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-5)\<`unknown`\>\>
 
 BREADTH: K independent rollouts (each own artifact), verifier picks the best.
 
@@ -46703,7 +47639,7 @@ BREADTH: K independent rollouts (each own artifact), verifier picks the best.
 
 #### Returns
 
-[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
+[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-5)\<`unknown`\>\>
 
 ***
 
@@ -46842,7 +47778,8 @@ Default authored-check source: one metered LLM call per task, before sampling,
 > **officialChecksFromMeta**(`key?`): [`CheckSource`](#checksource)
 
 Official checks the surface stashed on the task (e.g. MBPP's shown assert). Reads
- `task.meta[key]` as a string array; anything else means no official checks.
+ `task.meta[key]` as a string array; anything else means no official checks. In a strategy, a
+ key other than `visibleChecks` must be in the task's `shownMeta`.
 
 #### Parameters
 
@@ -47049,7 +47986,8 @@ official-check guard. Authored via `defineStrategy`, so the deliverable score st
 harness-verified and every shot is metered by the conserved pool.
 
 Budget note: `runAgentic`'s `budget` sizes the pool — pass at least
-`k + repairRounds + 1` so the samples, repairs, and the check-author consult all admit.
+`k + repairRounds + 1` so the samples, repairs, and the check-author consult all admit. It is
+also the most shots that run: with less, later samples and repairs are left out.
 
 #### Parameters
 
@@ -47563,7 +48501,7 @@ a whole round, a slow child never idles the other slots.
 
 ##### scope
 
-[`Scope`](#scope-2)\<`Out`\>
+[`Scope`](#scope)\<`Out`\>
 
 ##### opts
 
@@ -47625,6 +48563,26 @@ readonly `object`[]
 #### Returns
 
 () => [`DispatchUnit`](#dispatchunit)\<`Out`\> \| `undefined`
+
+***
+
+### createEnvironmentPlaces()
+
+> **createEnvironmentPlaces**(`max?`): [`EnvironmentPlaces`](#environmentplaces-2)
+
+Create a bound on open worker environments. Pass it as `environmentPlaces` to read `open`,
+`waiting` and `waitsFor` while the run works, or to share one bound between runs in this process.
+`max` omitted, `0`, or negative sets no bound and only counts.
+
+#### Parameters
+
+##### max?
+
+`number`
+
+#### Returns
+
+[`EnvironmentPlaces`](#environmentplaces-2)
 
 ***
 
@@ -47694,6 +48652,97 @@ harness-derived runtime (`'sandbox'` for any `BackendType`); else fail loud.
 #### Returns
 
 [`ExecutorRegistry`](#executorregistry)
+
+***
+
+### readGateDecisions()
+
+> **readGateDecisions**(`runDir`): [`AskedGate`](#askedgate)[]
+
+Every gate visit asked in this directory, oldest first, each with its outcome once it has one.
+
+#### Parameters
+
+##### runDir
+
+`string`
+
+#### Returns
+
+[`AskedGate`](#askedgate)[]
+
+***
+
+### answerGate()
+
+> **answerGate**(`runDir`, `visit`, `decision`): `Promise`\<`object` & [`GateOutcome`](#gateoutcome)\>
+
+Answer one gate visit from any process that can write the run directory. The first outcome stands:
+`accepted` is false when a different answer, the default included, was recorded before this one,
+when the run had ended (`closedAt`) or when it no longer asks this (`unusedSince`); the outcome
+returned is always the one on record. `runId` is the run it is filed under, which may not be the
+one now in the directory (`readRunState(runDir).runId`).
+Repeating the same answer is accepted again. A visit the run never asked, or an answer outside its
+choices, throws `ValidationError`. An accepted answer is recorded, not yet acted on: a run that no
+process holds follows it when it resumes.
+
+#### Parameters
+
+##### runDir
+
+`string`
+
+##### visit
+
+[`GateVisit`](#gatevisit)
+
+##### decision
+
+[`GateDecision`](#gatedecision)
+
+#### Returns
+
+`Promise`\<`object` & [`GateOutcome`](#gateoutcome)\>
+
+***
+
+### loopLessons()
+
+> **loopLessons**(`__namedParameters`): [`CorpusRecord`](#corpusrecord)[]
+
+What the next run of a loop can learn from a settled one, as corpus records under `area: loop`.
+Each decision a person made is one record with the note they left; `learned` holds the claims the
+loop's own agents wrote. A person's word ranks first when the corpus is read. A default nobody
+answered yields none: it says nothing about what the person wants. Append the records to a
+`Corpus`, and give the next run `await corpus.query({ area: loop, limit })` as trigger data.
+
+#### Parameters
+
+##### \_\_namedParameters
+
+###### loop
+
+`string`
+
+###### runId
+
+`string`
+
+###### settledAt
+
+`string`
+
+###### asked
+
+readonly [`AskedGate`](#askedgate)[]
+
+###### learned?
+
+readonly `string`[] = `[]`
+
+#### Returns
+
+[`CorpusRecord`](#corpusrecord)[]
 
 ***
 
@@ -47789,7 +48838,7 @@ Uses the execution transform; arbitrary authorization callbacks are outside this
 
 ##### traversal
 
-[`MapTraversalEvent`](#maptraversalevent) \| \{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `sourceWorkers?`: readonly `string`[]; `gate?`: GateDecisionRecord & \{ readonly replayed?: boolean \| undefined; \}; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \}
+[`MapTraversalEvent`](#maptraversalevent) \| \{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `sourceWorkers?`: readonly `string`[]; `gate?`: GateDecisionRecord & \{ readonly replayed?: boolean \| undefined; \}; `question?`: `Pick`\<[`GateRequest`](#gaterequest), `"digest"` \| `"visit"`\>; `followed?`: \{ `nth`: `number`; `after`: `string`; \}; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \}
 
 [`MapTraversalEvent`](#maptraversalevent)
 
@@ -47797,7 +48846,7 @@ Uses the execution transform; arbitrary authorization callbacks are outside this
 
 ###### Type Literal
 
-\{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `sourceWorkers?`: readonly `string`[]; `gate?`: GateDecisionRecord & \{ readonly replayed?: boolean \| undefined; \}; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \}
+\{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `sourceWorkers?`: readonly `string`[]; `gate?`: GateDecisionRecord & \{ readonly replayed?: boolean \| undefined; \}; `question?`: `Pick`\<[`GateRequest`](#gaterequest), `"digest"` \| `"visit"`\>; `followed?`: \{ `nth`: `number`; `after`: `string`; \}; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \}
 
 ###### kind
 
@@ -47856,6 +48905,27 @@ Concrete input attempts in declared order, including every member of a join.
 GateDecisionRecord & \{ readonly replayed?: boolean \| undefined; \}
 
 A gate decision: who decided and what. `replayed` decisions are already journaled.
+
+###### question?
+
+`Pick`\<[`GateRequest`](#gaterequest), `"digest"` \| `"visit"`\>
+
+On a row into a gate, what it asks; on a decision's row, what was decided. Without a
+ digest for a decision that Runtime 17 journaled.
+
+###### followed?
+
+\{ `nth`: `number`; `after`: `string`; \}
+
+Beside `gate`: the decision's number, and the worker whose result was routed last before.
+
+###### followed.nth
+
+`number`
+
+###### followed.after
+
+`string`
 
 ###### draw?
 
@@ -48966,7 +50036,7 @@ Bind the provider that owns native stop, checkpoint and environment acknowledgem
 
 ##### scope
 
-[`Scope`](#scope-2)\<`unknown`\>
+[`Scope`](#scope)\<`unknown`\>
 
 ##### provider
 
@@ -49242,30 +50312,6 @@ The root every supervisor run of one workspace lives under.
 > **supervisorRunDir**(`rootDir`, `id`): `string`
 
 The run directory every artifact of one supervisor run lives under.
-
-#### Parameters
-
-##### rootDir
-
-`string`
-
-##### id
-
-`string`
-
-#### Returns
-
-`string`
-
-***
-
-### legacySupervisorRunDir()
-
-> **legacySupervisorRunDir**(`rootDir`, `id`): `string`
-
-Where a pre-rename writer put the same run (`<root>/.loops/supervisor/<id>`). Readers that must
-see historical runs check [supervisorRunDir](#supervisorrundir) first and fall back to this; nothing writes
-here anymore.
 
 #### Parameters
 
@@ -49581,7 +50627,7 @@ One steerable sandbox worker. The returned session is inert until `stream()` is 
 
 ### createScope()
 
-> **createScope**\<`Out`\>(`args`): [`Scope`](#scope-2)\<`Out`\>
+> **createScope**\<`Out`\>(`args`): [`Scope`](#scope)\<`Out`\>
 
 Create the reactive `Scope` a driver's `Agent.act` runs inside: spawn children on an atomically reserved conserved budget, settle via the `next()` cursor, journal for replay.
 
@@ -49599,7 +50645,7 @@ Create the reactive `Scope` a driver's `Agent.act` runs inside: spawn children o
 
 #### Returns
 
-[`Scope`](#scope-2)\<`Out`\>
+[`Scope`](#scope)\<`Out`\>
 
 ***
 
@@ -49954,7 +51000,7 @@ happened.
 
 ### supervise()
 
-> **supervise**(`profile`, `task`, `opts`): `Promise`\<\{ `kind`: `"no-winner"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](#nowinnererror); `reason`: `"deadline"` \| `"stopped"` \| `"aborted"` \| `"budget-exhausted"` \| `"all-children-down"` \| `"no-children-spawned"` \| `"no-result-selected"`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](#nowinnererror); `reason`: `"cancelled"`; `source`: `string`; `cancellationReason`: `string`; `operationId?`: `string`; `operator?`: `string`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error`: [`NoWinnerError`](#nowinnererror); `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"winner"`; `out`: `unknown`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](#treeview); `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](#spend-1); `childWork`: [`Spend`](#spend-1); \}; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \}\>
+> **supervise**(`profile`, `task`, `opts`): `Promise`\<\{ `kind`: `"no-winner"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](#nowinnererror); `reason`: `"deadline"` \| `"stopped"` \| `"aborted"` \| `"budget-exhausted"` \| `"all-children-down"` \| `"no-children-spawned"` \| `"no-result-selected"`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](#nowinnererror); `reason`: `"cancelled"`; `source`: `string`; `cancellationReason`: `string`; `operationId?`: `string`; `operator?`: `string`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error`: [`NoWinnerError`](#nowinnererror); `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"winner"`; `out`: `unknown`; `outRef`: `string`; `resultAfterDeadline?`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](#treeview); `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](#leftoversecret)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](#spend-1); `childWork`: [`Spend`](#spend-1); \}; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \}\>
 
 **`Stable`**
 
@@ -49976,7 +51022,7 @@ One-call supervisor: build + run a supervisor from its exact profile.
 
 #### Returns
 
-`Promise`\<\{ `kind`: `"no-winner"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](#nowinnererror); `reason`: `"deadline"` \| `"stopped"` \| `"aborted"` \| `"budget-exhausted"` \| `"all-children-down"` \| `"no-children-spawned"` \| `"no-result-selected"`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](#nowinnererror); `reason`: `"cancelled"`; `source`: `string`; `cancellationReason`: `string`; `operationId?`: `string`; `operator?`: `string`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error`: [`NoWinnerError`](#nowinnererror); `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"winner"`; `out`: `unknown`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](#treeview); `spentTotal`: [`Spend`](#spend-1); `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](#spend-1); `childWork`: [`Spend`](#spend-1); \}; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \}\>
+`Promise`\<\{ `kind`: `"no-winner"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](#nowinnererror); `reason`: `"deadline"` \| `"stopped"` \| `"aborted"` \| `"budget-exhausted"` \| `"all-children-down"` \| `"no-children-spawned"` \| `"no-result-selected"`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](#nowinnererror); `reason`: `"cancelled"`; `source`: `string`; `cancellationReason`: `string`; `operationId?`: `string`; `operator?`: `string`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `error`: [`NoWinnerError`](#nowinnererror); `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \} \| \{ `kind`: `"winner"`; `out`: `unknown`; `outRef`: `string`; `resultAfterDeadline?`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](#treeview); `spentTotal`: [`Spend`](#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](#settledusage-1); `rootStream?`: [`RootStreamReceipt`](#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](#leftoversecret)[]; `spendGaps?`: readonly [`SpendGap`](#spendgap)[]; `fleetYield`: [`FleetYield`](#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](#spend-1); `children`: [`Spend`](#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](#spend-1); `childWork`: [`Spend`](#spend-1); \}; `rootProviderModel`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); \}\>
 
 ***
 
@@ -50119,87 +51165,6 @@ Where the spans are kept until they are collected; in memory by default.
 
 ***
 
-### analyzeTrace()
-
-> **analyzeTrace**(`source`, `runId?`): `Promise`\<[`TrajectoryAnalysis`](#trajectoryanalysis)\>
-
-Collect the source's spans and run the agent-eval batch analyzers over them under one `runId`.
-
-#### Parameters
-
-##### source
-
-[`TraceSource`](#tracesource-5)
-
-##### runId?
-
-`string` = `'worker'`
-
-#### Returns
-
-`Promise`\<[`TrajectoryAnalysis`](#trajectoryanalysis)\>
-
-***
-
-### copyUntrackedIntoClone()
-
-> **copyUntrackedIntoClone**(`sourceDir`, `cloneDir`, `opts?`): [`UntrackedCopyStats`](#untrackedcopystats)
-
-Copy every untracked file of `sourceDir`'s working tree — including git-ignored
-build outputs (`git ls-files --others` with NO exclude flags lists both) — into
-`cloneDir`, then shield the copied paths from the clone's `git add -A` via
-`.git/info/exclude`. Nested git repos (listed as bare `dir/` entries), any path
-containing a `.git` segment, and loop-infra dirs are skipped.
-
-#### Parameters
-
-##### sourceDir
-
-`string`
-
-##### cloneDir
-
-`string`
-
-##### opts?
-
-[`CopyOptions`](#copyoptions) = `{}`
-
-#### Returns
-
-[`UntrackedCopyStats`](#untrackedcopystats)
-
-***
-
-### withUntrackedArtifacts()
-
-> **withUntrackedArtifacts**(`ws`, `sourceDir`, `log?`): [`Workspace`](#workspace-3)
-
-Wrap a `Workspace` so every `materialize` (the per-worker `git clone` inside
-`runInWorkspace`) is followed by the untracked-artifact copy above — the clone
-the worker starts in matches the source WORKING TREE, not just its history.
-`commit`/`head` pass through untouched, so delivery semantics are unchanged.
-
-#### Parameters
-
-##### ws
-
-[`Workspace`](#workspace-3)
-
-##### sourceDir
-
-`string`
-
-##### log?
-
-(`message`) => `void`
-
-#### Returns
-
-[`Workspace`](#workspace-3)
-
-***
-
 ### spendFromUsageEvents()
 
 > **spendFromUsageEvents**(`events`): [`Spend`](#spend-1)
@@ -50217,86 +51182,6 @@ Fold a normalized `UsageEvent` array into a `Spend`. Tokens and usd are separate
 #### Returns
 
 [`Spend`](#spend-1)
-
-***
-
-### composeWorkerEvidence()
-
-> **composeWorkerEvidence**(`input`): `string`
-
-Compose the settle evidence block. Section order is priority order under the
-hard cap: the verify tail (what failed) survives before the diff head (what
-was tried) and the worker note — a truncated diff is recoverable from the
-persisted patch file, a truncated failing assertion is not recoverable at all.
-
-#### Parameters
-
-##### input
-
-[`WorkerEvidenceInput`](#workerevidenceinput)
-
-#### Returns
-
-`string`
-
-***
-
-### settledWorkerOut()
-
-> **settledWorkerOut**(`input`): `string`
-
-What a settled worker exposes as its output artifact (the blob the brain's
-`observe_agent` reads). A passing worker's output is its patch — the
-deliverable. A failing worker's output is its evidence block. A passing
-worker with NO edits — the post-delivery read-only reviewer: the workspace
-already holds a delivered fix, so the gate stays green under an empty diff —
-would otherwise settle with an EMPTY output and its review would be lost, so
-it exposes its evidence block instead (the worker note carries the review).
-
-#### Parameters
-
-##### input
-
-###### passed
-
-`boolean`
-
-###### patch
-
-`string`
-
-###### evidence
-
-`string`
-
-#### Returns
-
-`string`
-
-***
-
-### closingWorkerNote()
-
-> **closingWorkerNote**(`stdout`, `stderr`): `string` \| `undefined`
-
-The worker's closing commentary off a local harness run: the TAIL of its
-stdout (falling back to stderr), bounded to the note cap so a reviewer's
-final verdict line — written last — survives into the evidence block
-(`composeWorkerEvidence` keeps the note's FIRST `NOTE_MAX_CHARS` chars).
-
-#### Parameters
-
-##### stdout
-
-`string`
-
-##### stderr
-
-`string`
-
-#### Returns
-
-`string` \| `undefined`
 
 ***
 
@@ -50427,88 +51312,6 @@ the shared valid-only `selectValidWinner` (never a judge).
 
 ***
 
-### harvestSurfaceDiffs()
-
-> **harvestSurfaceDiffs**(`options`): `Promise`\<[`SurfaceDiff`](#surfacediff)[]\>
-
-Re-read every mounted (and watched) surface and report the ones whose settled state differs from
-the manifest — modified, removed, or created. Unchanged surfaces and still-absent watched paths
-produce no entry; reads run concurrently; output preserves record order, mounts before
-watch-only paths. Mounts and watches sharing a path key are each collapsed to the LAST entry,
-and a watched path that was also mounted compares against its mount (never reports `created`).
-
-The harvest takes no `AbortSignal`: it is pure fan-out over the read seam and waits on nothing
-itself, so every cancellable moment belongs to the reader. Pass a signal to the reader instead
-([BoxSurfaceReaderOptions.signal](#signal-41), or close over one in a custom [SurfaceReader](#surfacereader)) —
-that cuts the backoff waits, and the harvest still returns the diffs it did establish rather
-than discarding settle-time evidence on a late cancellation.
-
-#### Parameters
-
-##### options
-
-[`HarvestSurfaceDiffsOptions`](#harvestsurfacediffsoptions)
-
-#### Returns
-
-`Promise`\<[`SurfaceDiff`](#surfacediff)[]\>
-
-***
-
-### boxSurfaceReader()
-
-> **boxSurfaceReader**(`box`, `options?`): [`SurfaceReader`](#surfacereader)
-
-A [SurfaceReader](#surfacereader) over a sandbox box's filesystem — the same `box.fs.read` seam
-`openSandboxRun` reads deliverables through, with the same transient-404 posture (bounded
-retry). The box wire returns UTF-8 TEXT (the SDK's binary path is `download()`), which profile
-surfaces are; hashes are computed over the UTF-8 encoding, and content the wire had to
-lossy-decode (a U+FFFD replacement character) is reported `unreadable` rather than hashed as
-mojibake. The SDK's not-found error is detected structurally (`err.name === 'NotFoundError'`)
-and maps to `missing: true` — unless its `resourceType` names something other than a file/path
-(the BOX or session being gone), which is a transport failure, not an absent surface.
-
-#### Parameters
-
-##### box
-
-[`SurfaceReadBox`](#surfacereadbox)
-
-##### options?
-
-[`BoxSurfaceReaderOptions`](#boxsurfacereaderoptions) = `{}`
-
-#### Returns
-
-[`SurfaceReader`](#surfacereader)
-
-***
-
-### fsSurfaceReader()
-
-> **fsSurfaceReader**(`root`): [`SurfaceReader`](#surfacereader)
-
-A [SurfaceReader](#surfacereader) over the local filesystem, for worktree/local workers. Every path —
-relative or absolute — must resolve INSIDE `root`: a path that escapes it (`../`, an absolute
-path elsewhere) fails as a contained non-missing outcome rather than reading outside the
-worktree, so a persisted or mistyped manifest path cannot turn the harvest into an
-existence/hash oracle over the host filesystem. Containment is checked twice — once on the
-lexical path, then again on the symlink-resolved path, because `readFile` follows a link and a
-link planted inside the root would otherwise read host bytes through a contained-looking name.
-Absence maps to `missing: true`; every other failure carries the error message.
-
-#### Parameters
-
-##### root
-
-`string`
-
-#### Returns
-
-[`SurfaceReader`](#surfacereader)
-
-***
-
 ### createVerifierEnvironment()
 
 > **createVerifierEnvironment**(`opts`): [`AgenticSurface`](#agenticsurface)
@@ -50556,27 +51359,6 @@ Host-process `Shell`: run a command via `execFile`, resolving `{ stdout, stderr,
 > **gitWorkspace**(`opts`): [`Workspace`](#workspace-3)
 
 A `Workspace` over a git checkout: materialize an isolated worktree at `ref`, commit produced changes (conflict-aware), and read `head` — hooks disabled, identity pinned.
-
-#### Parameters
-
-##### opts
-
-[`GitWorkspaceOptions`](#gitworkspaceoptions)
-
-#### Returns
-
-[`Workspace`](#workspace-3)
-
-***
-
-### jjWorkspace()
-
-> **jjWorkspace**(`opts`): [`Workspace`](#workspace-3)
-
-A jj-backed `Workspace` (Jujutsu, colocated with git for the durable remote).
- Same port, same `Shell` — a drop-in for `gitWorkspace`. jj suits agent loops:
- no staging area, and a first-class operation log (native resume/undo). Live use
- requires `jj` on the `Shell`'s host.
 
 #### Parameters
 

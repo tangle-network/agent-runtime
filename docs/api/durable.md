@@ -2280,7 +2280,8 @@ execution order; causal/runtime order remains available on the underlying event.
 
 One node's token usage by class. Cache and reasoning classes are absent when the provider did
 not report them — absence is not zero. `tokensKnown` is `false` when work happened whose token
-count no provider reported, which makes `input`/`output` a floor.
+count no provider reported, or may still happen because the node or a node below it has not
+settled. `input`/`output` are then a floor.
 
 #### Properties
 
@@ -2414,6 +2415,9 @@ executor-reported `spent.ms` sums, which under-report and overlap across paralle
 
 One run's spend counted once, and each node's own share of it. `inclusive` and the entries of
 `exclusiveByNode` are the two views a client needs to show a tree without double counting.
+On a run's row they cover that one attempt; `pursuitRunTotals` covers all of them. A figure that
+is only a floor says `tokensKnown: false` or `usdKnown: false`, as every figure does before its
+run or node settles.
 
 #### Properties
 
@@ -2421,17 +2425,15 @@ One run's spend counted once, and each node's own share of it. `inclusive` and t
 
 > `readonly` **inclusive**: [`Spend`](runtime.md#spend-1)
 
-The whole run counted once. A node's settled `spent` already contains the child work its own
-nested tree reported, so summing only the run's top-level nodes plus every node's own
-inference counts each model call exactly once.
+Everything counted once: the root's own turns and the team of each node it spawned.
 
 ##### exclusiveByNode
 
 > `readonly` **exclusiveByNode**: `Readonly`\<`Record`\<`string`, [`Spend`](runtime.md#spend-1)\>\>
 
-Each node's own share: its reported spend and own inference minus what its direct children
-reported. Keyed by node id, plus the run root when the root itself metered inference. The
-entries sum to `inclusive` by construction.
+Each node's own share, at any depth: a driver's own turns without its team, a worker's reported
+spend. Keyed by node id, plus the run root when the root itself metered inference. The entries
+sum to `inclusive`.
 
 ***
 
@@ -2532,7 +2534,7 @@ Subscription execution of the root manager, ordered across seat changes.
 
 > `readonly` `optional` **spendGaps?**: readonly [`SpendGap`](runtime.md#spendgap)[]
 
-The nodes whose accounting is incomplete. Present exactly when non-empty.
+The nodes, at any depth, whose own accounting is incomplete. Absent when there are none.
 
 ***
 
@@ -2605,19 +2607,22 @@ The child work this node reported at settlement. Absent until a terminal record 
 
 > `readonly` `optional` **ownInference?**: [`Spend`](runtime.md#spend-1)
 
-This node's OWN inference, re-homed from its nested tree. Absent when it drove no turns.
+The turns this node drove itself, re-homed from its nested tree. A driver below it holds its
+ own, so these add up over `nodes`. A floor until the node settles. Absent when it drove no
+ turns.
 
 ##### usage?
 
 > `readonly` `optional` **usage?**: [`PursuitNodeUsage`](#pursuitnodeusage)
 
-Absent until a spend record lands; the run's `spendGaps` then names the node.
+What this node and everything below it used. Absent until a spend record lands; the run's
+ `spendGaps` then names the node.
 
 ##### cost?
 
 > `readonly` `optional` **cost?**: [`PursuitNodeCost`](#pursuitnodecost)
 
-Absent until a spend record lands; the run's `spendGaps` then names the node.
+What this node and everything below it cost, absent as `usage` is.
 
 ##### platform?
 
@@ -2779,6 +2784,9 @@ Each channel on which the settled spend exceeded the node's reservation. The sta
 ##### turnCount
 
 > `readonly` **turnCount**: `number`
+
+The turns this node itself sent to a provider. An attempt refused before dispatch is not one.
+ History written before `accountingOnly` was observed counts a retained lead's turn twice.
 
 ***
 
@@ -3343,7 +3351,8 @@ One environment named by the provider that issued it.
 ### UnconfirmedEnvironmentPort
 
 The caller's provider adapter. `read` and `delete` take the provider's own id.
-A delete that finds the environment already gone reports `absent`.
+A delete that finds the environment already gone reports `absent`, and one after which an agent
+may still be running reports `unknown`.
 
 #### Methods
 
@@ -3807,6 +3816,12 @@ Runtime evidence only. Product-specific launch, checks and trace completeness be
 
 #### Properties
 
+##### runId?
+
+> `readonly` `optional` **runId?**: `string`
+
+The run that `phase` and `holderLive` describe: the directory's latest.
+
 ##### phase?
 
 > `readonly` `optional` **phase?**: `"running"` \| `"down"` \| `"settled"` \| `"parked"` \| `"cancelling"`
@@ -3826,6 +3841,14 @@ A persisted typed root failure; legacy failure messages do not establish a code.
 ##### cancelRequest?
 
 > `readonly` `optional` **cancelRequest?**: [`RunCancelRequest`](runtime.md#runcancelrequest)
+
+##### awaitingGates?
+
+> `readonly` `optional` **awaitingGates?**: readonly [`AskedGate`](runtime.md#askedgate)[]
+
+Every gate visit asked in this directory that is still open, each with the run that asked it:
+ what needs a person. One with another `runId` than this state's belongs to another run: its
+ answer is accepted, and followed only by a process that holds or resumes that run.
 
 ##### holderLive?
 
@@ -4664,8 +4687,9 @@ How long settlement keeps retrying a child teardown the executor has not confirm
 exponential backoff, before naming the child in `teardownUnconfirmed` with the provider
 environment ids a sweeper deletes. The window opens with the first release, which counts
 against it, and no destroy wait outlasts the later of the window and one release wait
-(90 s). `0` makes one attempt only. Default: 90000 (90 seconds).
-See `SupervisorOpts.teardownConfirmMs`.
+(90 s). In a run that keeps its retained environments, each destroy had its release wait
+before the window opens, so none outlasts the window. `0` makes one attempt only. Default:
+90000 (90 seconds). See `SupervisorOpts.teardownConfirmMs`.
 
 ###### Inherited from
 
@@ -4769,6 +4793,12 @@ listening: the runtime routes no question to a parent by itself.
 
 Awaited product transaction hook for every coordination record. `eventId` is stable across a
 lost acknowledgement and durable restart; the record is not pull-visible until this commits.
+With a `runDir`, a question is in the coordination log before this is called with it. A resumed
+run calls it again, with the same `eventId`, for each question the log does not show decided,
+and does not wait: it may run beside other calls, and if it throws, the log gets an undelivered
+`escalation` and the next resume calls again. If you already have an answer, send it again,
+after `onControlReady`: the repeated call may come before the control address exists. An answer
+sent as a steer or by a parent manager is not in that log, so its question comes again.
 
 ###### Parameters
 
@@ -4917,6 +4947,41 @@ Bound on concurrently WORKING agents across the whole recursive tree: a number, 
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`workerSlots`](runtime.md#workerslots-5)
+
+##### environmentPlaces?
+
+> `readonly` `optional` **environmentPlaces?**: `number` \| [`EnvironmentPlaces`](runtime.md#environmentplaces-2)
+
+Opt-in bound on worker environments OPEN at once across the whole recursive tree, the root's
+ own not counted: a number, or a `createEnvironmentPlaces` allocator, whose `open`, `waiting`
+ and `waitsFor` a host can read. `workerSlots` bounds working agents, and a manager that waits
+ keeps its environment past it. Here a waiting manager checkpoints its workspace, gives its
+ environment back and continues in a new one, so a team of any depth finishes with one. A
+ manager's environment that failed or expired is deleted while the run goes on, not at its end,
+ and files newer than its last checkpoint go with it (all of them when it has none). One whose
+ checkpoint request has no answer first waits until the request counts as never made, ten times
+ `workspace-checkpoint-seconds`; `waitsFor` of the allocator says so meanwhile. A place is free
+ only once the provider confirms the environment gone, across a restart too: pass the same
+ bound on `resume`, and keep the provider's `name` until then: after a rename the place stays
+ held although the machine is deleted. Requires `backend: 'provider'` without shared boxes; a
+ manager needs a provider that creates from a checkpoint (`create.workspaceCheckpoint`).
+ On an allocator that runs share, a place follows the `runtimeLimits` of the run that holds it,
+ and an agent learns of the other runs' places only how many do not come free. Places are asked
+ for one at a time, so a slow checkpoint delays every other release.
+ When every place is held by an environment that cannot be given back, each worker that waits
+ ends `down` with an `EnvironmentPlaceError` that names them. One such environment is that of an
+ execution still in doubt under `retainedAtSettlement: 'keep'`, which only a resume may end.
+ Another is one that the provider closed without proof that its agent stopped: deleting it
+ frees nothing, and only a larger bound makes room.
+ A create that was cut off and then refused for room counts as never made after ten minutes in
+ which the provider lists nothing for it. A provider without `list` cannot show a machine that
+ it made after all, so there is a small risk that one runs on, uncounted.
+ An in-process `awaitSettlement` is refused in a turn that holds an environment.
+ Omit = no bound.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`environmentPlaces`](runtime.md#environmentplaces-4)
 
 ##### analysts?
 
@@ -5127,7 +5192,7 @@ from its latest checkpoint when the provider holds one.
 
 ###### harness?
 
-> `readonly` `optional` **harness?**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+> `readonly` `optional` **harness?**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 ###### stack?
 
@@ -5257,7 +5322,7 @@ Give the supervisor brain a chapter-lifecycle on its OWN context window (ROUTER 
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`runId`](runtime.md#runid-20)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`runId`](runtime.md#runid-22)
 
 ##### now?
 
@@ -5539,10 +5604,14 @@ The analyst lens registry `analyzes` edges resolve against. ENVIRONMENT — need
 
 ##### decideGate?
 
-> `readonly` `optional` **decideGate?**: (`request`) => `Promise`\<[`GateDecision`](runtime.md#gatedecision)\>
+> `readonly` `optional` **decideGate?**: (`request`, `signal`) => `Promise`\<[`GateDecision`](runtime.md#gatedecision) \| `undefined`\>
 
 Answers a flow gate while the process holds the run; the wait counts against its deadline.
- ENVIRONMENT, like `analysts`; required when the graph declares gates.
+ ENVIRONMENT, like `analysts`. With `runDir`, any process may answer first through
+ `answerGate`; a gate with a `default` answers itself when that is due. Called for one gate at a
+ time, so two open gates never prompt together; `signal` aborts once this answer is no longer
+ wanted. A callback that only tells a person returns undefined, which leaves the answer to the
+ other channels.
 
 ###### Parameters
 
@@ -5550,9 +5619,13 @@ Answers a flow gate while the process holds the run; the wait counts against its
 
 [`GateRequest`](runtime.md#gaterequest)
 
+###### signal
+
+`AbortSignal`
+
 ###### Returns
 
-`Promise`\<[`GateDecision`](runtime.md#gatedecision)\>
+`Promise`\<[`GateDecision`](runtime.md#gatedecision) \| `undefined`\>
 
 ###### Inherited from
 
@@ -5596,7 +5669,7 @@ The run journal the edge ledger and every spawn/settle ride. Default: in-memory.
 
 ###### Inherited from
 
-[`RunGraphOptions`](runtime.md#rungraphoptions).[`runId`](runtime.md#runid-14)
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`runId`](runtime.md#runid-16)
 
 ##### authorizeMessage?
 
@@ -5659,7 +5732,7 @@ Structured event data for GRAPH_INPUT; bound to the run's task identity, never a
 
 ###### Inherited from
 
-[`RunGraphTestOptions`](testing.md#rungraphtestoptions).[`trigger`](testing.md#trigger)
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`trigger`](runtime.md#trigger-1)
 
 ##### derivations?
 
@@ -6093,8 +6166,9 @@ How long settlement keeps retrying a child teardown the executor has not confirm
 exponential backoff, before naming the child in `teardownUnconfirmed` with the provider
 environment ids a sweeper deletes. The window opens with the first release, which counts
 against it, and no destroy wait outlasts the later of the window and one release wait
-(90 s). `0` makes one attempt only. Default: 90000 (90 seconds).
-See `SupervisorOpts.teardownConfirmMs`.
+(90 s). In a run that keeps its retained environments, each destroy had its release wait
+before the window opens, so none outlasts the window. `0` makes one attempt only. Default:
+90000 (90 seconds). See `SupervisorOpts.teardownConfirmMs`.
 
 ###### Inherited from
 
@@ -6318,6 +6392,41 @@ Bound on concurrently WORKING agents across the whole recursive tree: a number, 
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`workerSlots`](runtime.md#workerslots-5)
 
+##### environmentPlaces?
+
+> `readonly` `optional` **environmentPlaces?**: `number` \| [`EnvironmentPlaces`](runtime.md#environmentplaces-2)
+
+Opt-in bound on worker environments OPEN at once across the whole recursive tree, the root's
+ own not counted: a number, or a `createEnvironmentPlaces` allocator, whose `open`, `waiting`
+ and `waitsFor` a host can read. `workerSlots` bounds working agents, and a manager that waits
+ keeps its environment past it. Here a waiting manager checkpoints its workspace, gives its
+ environment back and continues in a new one, so a team of any depth finishes with one. A
+ manager's environment that failed or expired is deleted while the run goes on, not at its end,
+ and files newer than its last checkpoint go with it (all of them when it has none). One whose
+ checkpoint request has no answer first waits until the request counts as never made, ten times
+ `workspace-checkpoint-seconds`; `waitsFor` of the allocator says so meanwhile. A place is free
+ only once the provider confirms the environment gone, across a restart too: pass the same
+ bound on `resume`, and keep the provider's `name` until then: after a rename the place stays
+ held although the machine is deleted. Requires `backend: 'provider'` without shared boxes; a
+ manager needs a provider that creates from a checkpoint (`create.workspaceCheckpoint`).
+ On an allocator that runs share, a place follows the `runtimeLimits` of the run that holds it,
+ and an agent learns of the other runs' places only how many do not come free. Places are asked
+ for one at a time, so a slow checkpoint delays every other release.
+ When every place is held by an environment that cannot be given back, each worker that waits
+ ends `down` with an `EnvironmentPlaceError` that names them. One such environment is that of an
+ execution still in doubt under `retainedAtSettlement: 'keep'`, which only a resume may end.
+ Another is one that the provider closed without proof that its agent stopped: deleting it
+ frees nothing, and only a larger bound makes room.
+ A create that was cut off and then refused for room counts as never made after ten minutes in
+ which the provider lists nothing for it. A provider without `list` cannot show a machine that
+ it made after all, so there is a small risk that one runs on, uncounted.
+ An in-process `awaitSettlement` is refused in a turn that holds an environment.
+ Omit = no bound.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`environmentPlaces`](runtime.md#environmentplaces-4)
+
 ##### watchWorkers?
 
 > `readonly` `optional` **watchWorkers?**: [`WorkerWatchOptions`](#workerwatchoptions)
@@ -6420,7 +6529,7 @@ from its latest checkpoint when the provider holds one.
 
 ###### harness?
 
-> `readonly` `optional` **harness?**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"`
+> `readonly` `optional` **harness?**: `"opencode"` \| `"claude-code"` \| `"kimi-code"` \| `"codex"` \| `"amp"` \| `"factory-droids"` \| `"pi"` \| `"prime"` \| `"hermes"` \| `"openclaw"` \| `"nanoclaw"` \| `"nanocode"` \| `"exo"` \| `"acp"` \| `"cursor"` \| `"grok"` \| `"cli-base"` \| `"gemini"` \| `"github-copilot"` \| `"qwen-code"` \| `"deepseek-harness"` \| `"goose"` \| `"antigravity"` \| `"bionic"`
 
 ###### stack?
 
@@ -7565,7 +7674,7 @@ join run rows to node rows on `status` and read one failure population instead o
 
 Where a node's dollar figure came from. `reported` = a provider billed all of it; `estimated` =
 a model catalog priced all of it; `partial` = a provider billed part and a catalog priced the
-rest; `unknown` = nothing priced it, so `usd` is a floor and never the cost.
+rest; `unknown` = some or all of it has no price yet, so `usd` is a floor and never the cost.
 
 ***
 
@@ -8056,6 +8165,31 @@ Compute the canonical SHA-256 digest for an unsigned observer record.
 
 ***
 
+### pursuitRunTotals()
+
+> **pursuitRunTotals**(`pursuit`, `runId`): `Pick`\<[`PursuitRunProjection`](#pursuitrunprojection), `"totals"` \| `"spendGaps"`\> \| `undefined`
+
+What a run used over all its attempts, or `undefined` when the projection has no such run. Pass
+the root's `runId`. A failed run that was retried, or a settled one that was reopened, has one
+row per attempt, and each row holds only the work that attempt started. The other rows are nested
+drivers' trees. They restate parts of the root's rows, so do not add them.
+
+#### Parameters
+
+##### pursuit
+
+`Pick`\<[`PursuitProjection`](#pursuitprojection), `"runs"`\>
+
+##### runId
+
+`string`
+
+#### Returns
+
+`Pick`\<[`PursuitRunProjection`](#pursuitrunprojection), `"totals"` \| `"spendGaps"`\> \| `undefined`
+
+***
+
 ### projectPursuit()
 
 > **projectPursuit**(`records`): [`PursuitProjection`](#pursuitprojection)
@@ -8182,7 +8316,7 @@ from the observer journal, settled output from `blobs/`, tool calls and the fina
 `streams/`. Over `totalChars` every cap halves, then the earliest nodes drop; size never throws.
 Tokens use the canonical node projection: settled descendant work plus the node's own
 inference. Missing accounting stays absent; an incomplete subtotal carries `tokensKnown: false`.
-Nested node totals overlap; use `projectPursuit().runs[].totals` for run-wide accounting.
+Nested node totals overlap; use `pursuitRunTotals` for run-wide accounting.
 
 #### Parameters
 
@@ -8335,6 +8469,17 @@ Read the settle record a run directory holds, or `undefined` when it holds none.
 is present but is not a settle record is corruption and fails loud. `usage` annotates legacy
 results by replay without changing their sealed fields; recorded usage always wins.
 
+`recount` sums the run's journal again and answers with that spend in place of the sealed one.
+Use it for a record written before 7.0.0: its `spentTotal` can hold the whole budget (tokens,
+dollars and iterations) of a worker that never settled, or that was still held, as if it were
+used, and nothing in the record says so. The file is not changed.
+
+Both compare the journal with the record. When the journal was cut or damaged after the run
+settled, the count is a floor: `tokensKnown` and `usdKnown` are false and `spendGaps` names each
+node that is gone, or the root when turns are. When only dollars are gone, only `usdKnown` is
+false. A record without `spentSplit` whose total was already a floor cannot show a lost root
+turn.
+
 #### Parameters
 
 ##### runDir
@@ -8344,6 +8489,10 @@ results by replay without changing their sealed fields; recorded usage always wi
 ##### options?
 
 ###### usage?
+
+`boolean`
+
+###### recount?
 
 `boolean`
 
@@ -8402,7 +8551,7 @@ their sampled opening/boundary; they are not integrity proofs against arbitrary 
 
 ### supervisePursuit()
 
-> **supervisePursuit**(`profile`, `task`, `opts`): `Promise`\<[`SupervisedPursuitResult`](#supervisedpursuitresult)\<\{ `kind`: `"no-winner"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](runtime.md#nowinnererror); `reason`: `"deadline"` \| `"stopped"` \| `"aborted"` \| `"budget-exhausted"` \| `"all-children-down"` \| `"no-children-spawned"` \| `"no-result-selected"`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](runtime.md#nowinnererror); `reason`: `"cancelled"`; `source`: `string`; `cancellationReason`: `string`; `operationId?`: `string`; `operator?`: `string`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error`: [`NoWinnerError`](runtime.md#nowinnererror); `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"winner"`; `out`: `unknown`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](runtime.md#treeview); `spentTotal`: [`Spend`](runtime.md#spend-1); `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](runtime.md#spend-1); `childWork`: [`Spend`](runtime.md#spend-1); \}; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \}\>\>
+> **supervisePursuit**(`profile`, `task`, `opts`): `Promise`\<[`SupervisedPursuitResult`](#supervisedpursuitresult)\<\{ `kind`: `"no-winner"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](runtime.md#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](runtime.md#nowinnererror); `reason`: `"deadline"` \| `"stopped"` \| `"aborted"` \| `"budget-exhausted"` \| `"all-children-down"` \| `"no-children-spawned"` \| `"no-result-selected"`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](runtime.md#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](runtime.md#nowinnererror); `reason`: `"cancelled"`; `source`: `string`; `cancellationReason`: `string`; `operationId?`: `string`; `operator?`: `string`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](runtime.md#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error`: [`NoWinnerError`](runtime.md#nowinnererror); `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"winner"`; `out`: `unknown`; `outRef`: `string`; `resultAfterDeadline?`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](runtime.md#treeview); `spentTotal`: [`Spend`](runtime.md#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](runtime.md#leftoversecret)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](runtime.md#spend-1); `childWork`: [`Spend`](runtime.md#spend-1); \}; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \}\>\>
 
 Execute `supervise()` with a durable observer and return its verified pursuit projection.
 Each `runDir` owns its lock and journals; Intelligence joins directories by `pursuitId`.
@@ -8430,7 +8579,7 @@ an abandoned `supervise.lock.guard` requires confirmation of inactivity before r
 
 #### Returns
 
-`Promise`\<[`SupervisedPursuitResult`](#supervisedpursuitresult)\<\{ `kind`: `"no-winner"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](runtime.md#nowinnererror); `reason`: `"deadline"` \| `"stopped"` \| `"aborted"` \| `"budget-exhausted"` \| `"all-children-down"` \| `"no-children-spawned"` \| `"no-result-selected"`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](runtime.md#nowinnererror); `reason`: `"cancelled"`; `source`: `string`; `cancellationReason`: `string`; `operationId?`: `string`; `operator?`: `string`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error`: [`NoWinnerError`](runtime.md#nowinnererror); `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"winner"`; `out`: `unknown`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](runtime.md#treeview); `spentTotal`: [`Spend`](runtime.md#spend-1); `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](runtime.md#spend-1); `childWork`: [`Spend`](runtime.md#spend-1); \}; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \}\>\>
+`Promise`\<[`SupervisedPursuitResult`](#supervisedpursuitresult)\<\{ `kind`: `"no-winner"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](runtime.md#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](runtime.md#nowinnererror); `reason`: `"deadline"` \| `"stopped"` \| `"aborted"` \| `"budget-exhausted"` \| `"all-children-down"` \| `"no-children-spawned"` \| `"no-result-selected"`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](runtime.md#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error?`: `undefined`; `finalCheckError?`: [`NoWinnerError`](runtime.md#nowinnererror); `reason`: `"cancelled"`; `source`: `string`; `cancellationReason`: `string`; `operationId?`: `string`; `operator?`: `string`; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"no-winner"`; `reason`: `"driver-failed"`; `tree`: [`TreeView`](runtime.md#treeview); `downCount`: `number`; `spentTotal`: [`Spend`](runtime.md#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](runtime.md#leftoversecret)[]; `leakedReservations?`: readonly [`LeakedReservation`](runtime.md#leakedreservation)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `error`: [`NoWinnerError`](runtime.md#nowinnererror); `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \} \| \{ `kind`: `"winner"`; `out`: `unknown`; `outRef`: `string`; `resultAfterDeadline?`: `string`; `verdict?`: `DefaultVerdict`; `tree`: [`TreeView`](runtime.md#treeview); `spentTotal`: [`Spend`](runtime.md#spend-1); `dollarLimit?`: `string`; `usage?`: [`SettledUsage`](runtime.md#settledusage-1); `rootStream?`: [`RootStreamReceipt`](runtime.md#rootstreamreceipt); `rootHarnessTranscript?`: [`HarnessTranscriptEvidence`](runtime.md#harnesstranscriptevidence); `continuation?`: [`DriverContinuationRecord`](runtime.md#drivercontinuationrecord); `execution?`: [`AgentExecutionRef`](runtime.md#agentexecutionref); `providerModel?`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); `teardownUnconfirmed?`: readonly [`UnconfirmedTeardown`](runtime.md#unconfirmedteardown)[]; `secretsLeft?`: readonly [`LeftoverSecret`](runtime.md#leftoversecret)[]; `spendGaps?`: readonly [`SpendGap`](runtime.md#spendgap)[]; `fleetYield`: [`FleetYield`](runtime.md#fleetyield); `spentSplit?`: \{ `root`: [`Spend`](runtime.md#spend-1); `children`: [`Spend`](runtime.md#spend-1); \}; `spentBreakdown?`: \{ `driverInference`: [`Spend`](runtime.md#spend-1); `childWork`: [`Spend`](runtime.md#spend-1); \}; `rootProviderModel`: [`ProviderModelExecutionEvidence`](runtime.md#providermodelexecutionevidence); \}\>\>
 
 ***
 

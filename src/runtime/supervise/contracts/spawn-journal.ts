@@ -119,6 +119,8 @@ export type SpawnEvent =
       attemptId: string
       gate: 'budget' | 'slot' | 'seat'
       resumeAt?: string
+      /** See `NodeSnapshot.gateDetail`. */
+      detail?: string
       seq: number
       at: string
     }
@@ -1010,8 +1012,8 @@ export type SpawnEvent =
       at: string
     }
   | {
-      /** See `LeftoverSecret`: written at the manager's end, against the manager. The last row of
-       *  a name counts. Informational: replay, `materializeTreeView`, and cost readers skip it. */
+      /** See `LeftoverSecret`: written before the manager stores a secret and at its end, against the
+       *  manager. The last row of a name counts. Informational: replay, `materializeTreeView`, and cost readers skip it. */
       kind: 'secret-left'
       id: NodeId
       provider: string

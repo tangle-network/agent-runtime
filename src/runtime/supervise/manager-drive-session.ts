@@ -9,7 +9,9 @@ import { errorText } from './error-message'
 import { createActivityLog, type ExecutorProgress } from './progress'
 import {
   giveBackScopeRetainedOwnerEnvironment,
+  leaveScopeOwnerEnvironment,
   releaseScopeRetainedOwnerForSeatPause,
+  scopeOwnerEnvironmentElsewhere,
 } from './retained-owner-seat-switch'
 import {
   bindScopeRetainedOwnerProvider,
@@ -62,7 +64,12 @@ export interface ManagerSeatSelection {
     segment: SeatSegment,
     phase: 'started' | 'ended',
   ) => Promise<void>
-  readonly onPause: (nodeId: string, resumeAt: string, phase: 'paused' | 'resumed') => Promise<void>
+  readonly onPause: (
+    nodeId: string,
+    resumeAt: string,
+    phase: 'paused' | 'resumed',
+    detail?: string,
+  ) => Promise<void>
 }
 
 type DriveArgs = Parameters<DriveHarness>[0]
@@ -108,6 +115,15 @@ const providerName = (backend: ExecutorConfig): string | undefined =>
   backend.backend === 'provider'
     ? resolveAgentEnvironmentProvider(backend.provider, backend.registry).name
     : undefined
+
+/** Bind the manager's retained environment to the provider of `backend`. */
+function bindOwnerAt(
+  scope: Scope<unknown>,
+  { provider, registry }: Extract<ExecutorConfig, { backend: 'provider' }>,
+): void {
+  const there = resolveAgentEnvironmentProvider(provider, registry)
+  bindScopeRetainedOwnerProvider(scope, scopeEnvironmentPlace(scope)?.provider(there) ?? there)
+}
 
 /**
  * One harness-brained manager across its drives: the backend it is bound to, the seat it runs on,
@@ -249,10 +265,7 @@ export class ManagerDriveSession {
               selection.backend.backend === 'provider' &&
               providerName(selection.backend) !== this.providerName
             ) {
-              const { provider, registry } = selection.backend
-              const there = resolveAgentEnvironmentProvider(provider, registry)
-              const place = scopeEnvironmentPlace(scope)
-              bindScopeRetainedOwnerProvider(scope, place?.provider(there) ?? there)
+              bindOwnerAt(scope, selection.backend)
             }
             const prior = await reconcileScopeRetainedOwnerEnvironment(scope, 'seat-reset')
             if (prior.state === 'lost' && prior.checkpointId)
@@ -267,6 +280,16 @@ export class ManagerDriveSession {
           previous.provider === selection.stage.provider &&
           previous.harness === selection.stage.harness
         try {
+          const elsewhere = await scopeOwnerEnvironmentElsewhere(scope)
+          if (elsewhere !== undefined) {
+            const { backend } = selection
+            if (backend.backend === 'provider' && providerName(backend) === elsewhere.provider)
+              bindOwnerAt(scope, backend)
+            else {
+              await leaveScopeOwnerEnvironment(scope, elsewhere)
+              return
+            }
+          }
           // An environment the provider does not confirm running cannot be checkpointed. It is
           // retired as it is, and the new one restores the newest checkpoint it left.
           if (
@@ -279,7 +302,8 @@ export class ManagerDriveSession {
             sameEnvironment ? 'same-environment' : 'replace-environment',
           )
           // Another environment provider cannot restore it: the manager is told its files are gone.
-          if (!sameEnvironment && providerName(selection.backend) === this.providerName)
+          const from = elsewhere?.provider ?? this.providerName
+          if (!sameEnvironment && providerName(selection.backend) === from)
             this.switchedProviderCheckpointAt = checkpointAt
         } catch (error) {
           scope.signal.throwIfAborted()
@@ -365,11 +389,11 @@ export class ManagerDriveSession {
         return seat
       } catch (error) {
         if (!(error instanceof SeatPauseError)) throw error
-        resumeAdmission = await pauseScopeSeatAdmission(scope, error.resumeAt)
+        resumeAdmission = await pauseScopeSeatAdmission(scope, error.resumeAt, error.detail)
         // Retire only through the existing receipt-backed path; a retained box still backs
         // its unmeasured physical resource channels while its model seat is unavailable.
         await releaseScopeRetainedOwnerForSeatPause(scope, error.resumeAt).catch(() => undefined)
-        resumeAdmission = await pauseScopeSeatAdmission(scope, error.resumeAt)
+        resumeAdmission = await pauseScopeSeatAdmission(scope, error.resumeAt, error.detail)
         // A release that failed is tried again whenever another worker waits for the place.
         lent ??= scopeEnvironmentPlace(scope)?.lend(() =>
           giveBackScopeRetainedOwnerEnvironment(scope, `seat paused until ${error.resumeAt}`),
@@ -384,7 +408,7 @@ export class ManagerDriveSession {
             seq: Date.parse(error.resumeAt),
             at: new Date(now()).toISOString(),
           })
-          await seatSelection.onPause(root, error.resumeAt, 'paused')
+          await seatSelection.onPause(root, error.resumeAt, 'paused', error.detail)
         }
         // A paused manager has no seat to act with: nothing before the reset rechecks the chain. An
         // aborted scope returns every wait at once, and re-selecting then wrote one pause of

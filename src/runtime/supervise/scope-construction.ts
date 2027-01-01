@@ -255,7 +255,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   if (args.resumeFrom?.recoveries?.length) {
     recoveryStarters.set(scope, () => recoverRetainedChildren(args, children, spawn, cursor.next))
   }
-  bindChildTeardown(scope, args, children, now)
+  bindChildTeardown(scope, args, children, now, finishedWorkers.takenBack)
   registerScopeRetainedOwner(scope as Scope<unknown>, {
     ...(args.hooks ? { hooks: args.hooks } : {}),
     ...(args.retainedResume ? { retainedResume: args.retainedResume } : {}),
@@ -416,7 +416,7 @@ function bindOwnerJournalRecorders(scope: Scope<unknown>, args: ScopeArgs, now: 
     const last = rows
       .filter(({ provider, name }) => provider === secret.provider && name === secret.name)
       .at(-1)
-    if (secret.detail === undefined && last?.detail === undefined) return
+    if (secret.detail === last?.detail) return last?.detail
     await args.journal.appendEvent(args.root, {
       kind: 'secret-left',
       id: args.parentId,
@@ -424,6 +424,7 @@ function bindOwnerJournalRecorders(scope: Scope<unknown>, args: ScopeArgs, now: 
       seq: rows.length,
       at: new Date(now()).toISOString(),
     })
+    return last?.detail
   })
   // Counted from the journal, like the driver records, so a resumed run continues the sequence.
   let barrenPauseSeq: number | undefined

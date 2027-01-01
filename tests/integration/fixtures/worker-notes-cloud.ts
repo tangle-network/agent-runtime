@@ -260,14 +260,15 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
     })
     lead.says('I end my turn to wait.')
   },
-  async forty(lead) {
+  async many(lead) {
     lead.says('I divide the work.')
-    const names = Array.from({ length: 40 }, (_, index) => `part-${index}`)
+    // More workers than a note may have lines, so one line for each of them would show.
+    const names = Array.from({ length: 16 }, (_, index) => `part-${index}`)
     for (const name of names) await lead.spawn(name)
     await lead.runs('bash', async () => {
       for (const name of names) {
         end(name)
-        await delay(20)
+        await delay(50)
       }
       await notes(1)
       // Time enough for more notes, were the next one not to wait for the lead's next model call.
@@ -278,7 +279,7 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
     await lead.runs('bash', () =>
       until(() => names.every((name) => state.steers.some(({ message }) => named(message, name)))),
     )
-    lead.says('All forty have ended.')
+    lead.says('All of them have ended.')
     await lead.submits()
   },
   async silent(lead) {

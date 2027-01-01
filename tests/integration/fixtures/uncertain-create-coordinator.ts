@@ -314,6 +314,11 @@ try {
             pursuitId: 'uncertain-create-proof',
             runId: 'uncertain-create-proof',
             runDir: join(directory, 'run'),
+            // This stream stays open and silent after its first frame. Its replay ends at Runtime's
+            // own bound, not at the SDK's 45 s one.
+            ...(config.scenario.endsWith('-incomplete')
+              ? { runtimeLimits: { 'retained-tail-replay-silence-seconds': 1 } }
+              : {}),
             backend: {
               backend: 'provider',
               provider,

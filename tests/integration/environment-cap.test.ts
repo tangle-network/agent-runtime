@@ -360,6 +360,58 @@ it('a restart gives the environment back when a continuation that had not entere
   expect(await left(), story).toEqual([])
 })
 
+it.for(['saved', 'unsaved'] as const)(
+  'without a bound, a continuation cancelled before it entered an environment leaves it to the worker before (%s work)',
+  { timeout: 240_000 },
+  async (work, { expect }) => {
+    const { directory, run, moments, left, journal } = await team([
+      'none',
+      'crash',
+      'cancelled',
+      'worker-a',
+    ])
+    expect((await run()).signal).toBe('SIGKILL')
+    const next = (await journal()).find(
+      (event) => event.kind === 'spawned' && event.continues !== undefined,
+    )
+    if (next?.kind !== 'spawned') throw new Error('the key was not started again')
+    const { environmentId, ofWorker } = next.continues!
+    if (work === 'unsaved') {
+      // The worker before had to save its files, and no receipt says that it did.
+      const file = join(directory, 'run', 'spawn-journal.jsonl')
+      const input = `{"kind":"execution-input","id":"${ofWorker}",`
+      const saved = await readFile(file, 'utf8')
+      expect(saved.split(input)).toHaveLength(2)
+      await writeFile(file, saved.replace(input, `${input}"workspaceRetention":true,`))
+    }
+    const crashed = (await moments()).length
+    const ended = await run(150_000)
+    const seen = await moments()
+    const events = await journal()
+    const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+    expect(ended.code, story).toBe(0)
+    expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner' })
+    expect(
+      events.filter(({ kind, id }) => kind === 'execution-admitted' && id === next.id),
+      story,
+    ).toEqual([])
+    const deleted = seen.slice(crashed).filter((moment) => moment.what === 'delete')
+    const gone = deleted.filter((moment) => moment.environmentId === environmentId)
+    const receipts = events.filter(
+      (event) => event.kind === 'environment-teardown' && event.environmentId === environmentId,
+    )
+    expect(gone, story).toHaveLength(work === 'saved' ? 1 : 0)
+    expect(receipts, story).toMatchObject(
+      work === 'saved' ? [{ id: ofWorker, destroyed: true }] : [],
+    )
+    expect(await left(), story).toEqual(work === 'saved' ? [] : [environmentId])
+    // It held nothing of its own, so nothing of it is in doubt.
+    expect(events).toContainEqual(
+      expect.objectContaining({ kind: 'cancelled', id: next.id, retainedExecution: 'released' }),
+    )
+  },
+)
+
 it('a restart may delete the environment of a result that is saved but not settled, and loses nothing', {
   timeout: 150_000,
 }, async () => {

@@ -123,7 +123,7 @@ export async function readTopAgentHistory(
     })
   const outRef = node?.outRef ?? worker.outRef
   const result = blobs && outRef && worker.endedAt ? await blobs.get(outRef) : undefined
-  if (result !== undefined)
+  if (result !== undefined && result !== null)
     progress.push({
       at: worker.endedAt!,
       event: {

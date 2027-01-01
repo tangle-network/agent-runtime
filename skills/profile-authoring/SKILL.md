@@ -60,7 +60,10 @@ Keep credential values out of profiles, tasks, resources and journals.
 ## A brief that delivers
 
 The assignment carries the work; the profile carries the role.
-Every assignment names the target it must beat, the exact page path and format to record with one literal example line, the command that checks the part, what to do when blocked, and when to check in.
+Every assignment names the target it must beat, the path to record it at, what checks the part, what to do when blocked, and when to check in.
+Where a program reads the result, give the exact format with one literal example line.
+Where a person reads, sees or uses it, name that person and what they must be able to do with it, hand over one strong example to equal, and leave the form to the agent.
+Mount the design or writing skill that work needs on the profile; do not retype its rules into the brief.
 Hand every file the child judges by path, never a summary.
 Set `deadlineMs` from the work: it is a check-in, not a kill.
 A manager waits by ending its turn; Runtime wakes it with each settlement, finding or message. It ends on an accepted `submit_result` or a bound, never with work open.
@@ -122,7 +125,7 @@ Store this with the registration before launch.
 ```text
 Bar: best known result and source, our number, target, mechanism, outside check:
 Starts: triple, credentialSource, tool ids, coordination keys, no systemPrompt, failOnError, files by path:
-Assignment: target, page path and example, check command, blocked rule, check-in:
+Assignment: target, path, format line (a program reads it) or reader and example (a person does), check, blocked rule, check-in:
 Audience, decision, quoted acceptance test, outcome classes:
 Proxy and gap probe; held-back acceptance (who, where, from what):
 Roles and models with dollars; null certificate and reproducer:
