@@ -29,11 +29,13 @@ event({
   session_id: session,
   model: 'protocol-fixture-model',
 })
+const exitCode = scenario.kind === 'model' ? 7 : scenario.kind === 'auth' ? 9 : 0
 const answer = (message) => {
   if (scenario.kind === 'abort') {
     setInterval(() => {}, 100)
   } else {
-    if (scenario.kind !== 'auth') {
+    // An open process that has answered is done with the turn, so one that fails ends before its answer.
+    if (scenario.kind !== 'auth' && !(retained && exitCode !== 0)) {
       const result =
         scenario.result ??
         JSON.stringify({
@@ -82,8 +84,7 @@ const answer = (message) => {
         total_cost_usd: 0,
       })
     }
-    const exitCode = scenario.kind === 'model' ? 7 : scenario.kind === 'auth' ? 9 : 0
-    if (message)
+    if (message && exitCode === 0)
       event({ type: 'command_lifecycle', command_uuid: message.uuid, state: 'completed' })
     if (retained && exitCode === 0) return
     setTimeout(() => {

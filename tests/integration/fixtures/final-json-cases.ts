@@ -10,7 +10,8 @@ const json = (value: unknown) => fence('json', JSON.stringify(value))
 const bare = '{"approved":true}'
 const [draft, answer] = [{ approved: false }, { approved: true }]
 const quoted = { body: 'Use:\n```ts\nx()\n```' }
-const checks = Array.from({ length: 2000 }, (_, id) => ({ id }))
+// Bridge keeps a run's answer in an event, and an event holds at most 1,024 items in one list.
+const checks = Array.from({ length: 1000 }, (_, id) => ({ id }))
 const drafted = `Draft:\n${json(draft)}\n`
 
 type FinalJsonCase = readonly [rule: string, message: string, settles: unknown]
