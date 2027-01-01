@@ -21855,15 +21855,20 @@ Independent read/operator capabilities survive this invocation boundary.
 
 ##### bindCredential()?
 
-> `optional` **bindCredential**(`install`): `Promise`\<() => `Promise`\<`void`\>\>
+> `optional` **bindCredential**(`install`, `onLost?`): `Promise`\<() => `Promise`\<`void`\>\>
 
-Bind a trusted holder; renewal stops and drains before its release.
+Bind a trusted holder; renewal stops and drains before its release. `onLost` gets the cause
+when the holder has only a bearer that is refused here: the binding is over, bind again.
 
 ###### Parameters
 
 ###### install
 
 (`headers`) => `Promise`\<`void`\>
+
+###### onLost?
+
+(`cause`) => `void`
 
 ###### Returns
 

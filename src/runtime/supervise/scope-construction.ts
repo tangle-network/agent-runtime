@@ -25,6 +25,7 @@ import {
   childDrains,
   driverAttemptRecorders,
   driverHistoryReaders,
+  finishedWorkerReleases,
   heldEnvironmentsOf,
   heldReleasers,
   liveTeamReaders,
@@ -222,6 +223,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     admissionClosed = true
     dollarLimit ??= args.pool.readout().usdStop
   })
+  finishedWorkerReleases.set(scope, finishedWorkers)
   heldReleasers.set(scope, async () => {
     await Promise.all([
       finishedWorkers.settled(),

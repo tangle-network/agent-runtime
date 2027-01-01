@@ -378,6 +378,8 @@ export interface DriverSessionState {
       ready: boolean
       policy: Pick<DriveArgs['profile'], 'proxySecrets'>
       binding: DriveArgs['coordinationBindCredential']
+      /** Aborted with the cause once the bearer its box holds is refused here. */
+      lost: AbortController
       stop(): Promise<void>
       release(): Promise<unknown>
     }

@@ -17,7 +17,8 @@ import type { EnvironmentTeardownReceipt, NodeId, UnconfirmedTeardown } from './
 /**
  * Release the environments of workers whose result an earlier process saved and then did not live
  * to release. No child of this scope stands for such a worker: it is settled by that result. The
- * release runs beside the scope's work, and the join barrier asks once more for what it left.
+ * release runs beside the scope's work, and a run about to park and the join barrier ask once more
+ * for what it left.
  */
 export function createFinishedWorkerRelease(args: ScopeArgs, now: () => number) {
   const finished = args.resumeFrom?.finished ?? []
@@ -59,13 +60,14 @@ export function createFinishedWorkerRelease(args: ScopeArgs, now: () => number) 
     const status = args.resumeFrom?.view.nodes.find((node) => node.id === id)?.status ?? 'done'
     open.set(id, { id, label, runtime, status, environments: [environment] })
   }
-  const first = ask()
+  let asked = ask()
   return {
     /** The workers whose environment is not proven gone. */
     unconfirmed: (): ReadonlyArray<UnconfirmedTeardown> => [...open.values()],
+    /** Wait for the release that is open, then ask once more for what it left. */
     settled: async (): Promise<void> => {
-      await first
-      if (open.size > 0) await ask()
+      asked = asked.then(() => (open.size > 0 ? ask() : undefined))
+      await asked
     },
   }
 }

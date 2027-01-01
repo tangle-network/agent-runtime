@@ -46,7 +46,11 @@ Scenario coverage lives in `tests/kernel/supervise-retained-owner-pending.test.t
   revokes at once.
 - An unacknowledged renewal is offered again, at most a minute apart, and the manager works on with
   the bearer its box holds. That includes a restart: a signed bearer of the earlier process stays
-  valid until its own expiry. The start of a turn never replaces the bearer of a bound holder.
+  valid until its own expiry, unless `rotateCredential()` ended it in this process. The start of a
+  turn never replaces the bearer of a bound holder.
+- If the box presents a bearer that is refused before any renewal of this process is acknowledged,
+  the turn is stopped and the attempt fails with what the holder answered. No later turn starts
+  until its holder acknowledged a bearer of this process.
 - A signed bearer of the manager that arrives after its lease ended means no renewal reached its
   holder, or that its holder refused every new one. The manager stops, and the run's continuation
   names the cause; it never runs on without its coordination tools.
@@ -57,7 +61,8 @@ Scenario coverage lives in `tests/kernel/supervise-retained-owner-pending.test.t
   coordinator that resumes the same manager with the same keys, and only until its expiry.
 
 Scenario coverage lives in `tests/integration/runtime-secret-bindings.test.ts` (`renewal`,
-`stale-holder`, `renewal-refused`, `file-turns` and `restart-unacknowledged`).
+`stale-holder`, `renewal-refused`, `file-turns`, `restart-unacknowledged` and `restart-refused`) and
+`tests/kernel/coordination-mcp.test.ts`.
 
 # Manager owner share
 

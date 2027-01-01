@@ -109,7 +109,8 @@ subscription seat reset at least `SEAT_PARK_MIN_MS` (5 min) away. The root count
 only in its own pause, or while it awaits its workers' events with no settlement handling
 (analysts, maps, route gates), tool receipt or lead message of its own in flight. A root with a
 model call or outside request open keeps its coordinator, and a park ends the root's event wait. It also needs no unconfirmed
-child cleanup, no uncertain retained invocation, and no pending coordination effects or unread
+child cleanup, except the environment of a worker that an earlier process finished: it is asked for
+once more, and when it stays, the process that wakes the run asks again. It needs no uncertain retained invocation, and no pending coordination effects or unread
 authority. Committed child settlement notifications remain replayable. Active work keeps its
 coordinator. This deliberately does not suspend working children or move workflow timers into
 Runtime. A seat-waiting child unwinds in place: the park seals the run's writes first, so the

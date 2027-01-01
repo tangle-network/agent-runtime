@@ -1,7 +1,8 @@
 /**
  * #3332: a worker whose payer has no money for its turn waits a day at most, with its computer
  * asleep. The provider's state is on disk, its computers stop and start, and every wake is an hour
- * later on the run's clock.
+ * later on the run's clock. The last rows are about the computer of a worker that had finished when
+ * its process died: what keeps it, and that it does not hold up the parking of its run.
  */
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -18,7 +19,13 @@ import type {
 import { expect, it, onTestFinished } from 'vitest'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { providerAsSandboxClient } from '../../src/runtime/environment-provider/provider-sandbox-adapter'
+import { RunCancellationReason } from '../../src/runtime/supervise/abortable'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import {
+  RunParkedError,
+  sleepScopeWait,
+  withRunParking,
+} from '../../src/runtime/supervise/run-parking'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Agent, Scope, SpawnEvent, SupervisorOpts } from '../../src/runtime/supervise/types'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
@@ -65,6 +72,8 @@ async function service() {
     beforeWake: (): unknown => undefined,
     /** What the provider does when it is asked to stop a computer. */
     beforeSleep: (_stop: () => void): unknown => undefined,
+    /** What the provider does when it is asked to delete a computer. */
+    beforeDestroy: (): unknown => undefined,
     /** What the provider answers to a lookup, which starts no computer here. */
     beforeGet: (_id: string): unknown => undefined,
     /** What happens before the provider takes a turn of the worker of this name. */
@@ -160,6 +169,7 @@ async function service() {
     },
     destroy: async () => {
       seen.switches.push('destroy')
+      await seen.beforeDestroy()
       awake.delete(environment.id)
       await environment.destroy!()
     },
@@ -745,4 +755,188 @@ it.each([
     model: 'offline/chosen-model',
     after: refused.executionId,
   })
+})
+
+/** What a process leaves that dies as it deletes the computer of a worker with a saved result. */
+async function diedInRelease({
+  directory,
+  seen,
+  worker,
+  run,
+  standing,
+}: Awaited<ReturnType<typeof service>>) {
+  const runDir = join(directory, 'killed')
+  const refuse = (): never => {
+    throw Object.assign(new Error('503: try again'), { name: 'ServerError', status: 503 })
+  }
+  seen.money = () => true
+  seen.beforeDestroy = async () => {
+    seen.beforeDestroy = refuse
+    await cp(join(directory, 'run'), runDir, { recursive: true })
+    refuse()
+  }
+  await run(
+    async (scope) => {
+      scope.spawn(worker('finished'), 'task', { budget })
+      await scope.next()
+      return 'finished'
+    },
+    { teardownConfirmMs: 0 },
+  )
+  const [environmentId] = await standing()
+  if (environmentId === undefined) throw new Error('the computer is gone')
+  const events = (await createFileRunContext(runDir).journal.loadTree('root')) ?? []
+  const spawned = events.find(({ id }) => id !== 'root')
+  if (spawned?.kind !== 'spawned') throw new Error('the worker was not recorded')
+  expect(events).toContainEqual(
+    expect.objectContaining({ kind: 'execution-result', id: spawned.id }),
+  )
+  expect(events).not.toContainEqual(expect.objectContaining({ kind: 'teardown-confirmed' }))
+  return { runDir, environmentId, spawned, refuse }
+}
+
+const keepers = [
+  { keeper: 'nothing', kept: false },
+  { keeper: 'a record that it is the only copy of a workspace', kept: true },
+  { keeper: 'a close that left its agent in doubt', kept: true },
+  { keeper: 'a workspace without a verified copy', kept: true },
+  { keeper: 'a later worker that continues in it', kept: true },
+  { keeper: 'a worker that left it with its files', kept: true },
+  { keeper: 'a wait for money in a cancelled run', kept: true },
+] as const
+
+it.each(keepers)('after a restart, $keeper keeps a computer', async ({ keeper, kept }) => {
+  const host = await service()
+  const { runDir, environmentId, spawned } = await diedInRelease(host)
+  const { seen, run, factory, standing } = host
+  const { id, label, runtime } = spawned
+  const { journal } = createFileRunContext(runDir)
+  const provider = (await journal.loadTree('root'))!.flatMap((event) =>
+    event.kind === 'execution-admitted' && event.admission.phase === 'environment'
+      ? [event.admission.provider]
+      : [],
+  )[0]!
+  const at = new Date(seen.now).toISOString()
+  const pause = {
+    kind: 'paused' as const,
+    id,
+    attempt: 1,
+    signal: '402',
+    cause: NO_MONEY,
+    attemptMs: 0,
+    pauseMs: 0,
+    madeProgress: false,
+    seq: 0,
+    at,
+  }
+  const rows: Partial<Record<(typeof keepers)[number]['keeper'], SpawnEvent>> = {
+    'a record that it is the only copy of a workspace': {
+      kind: 'teardown-unconfirmed',
+      id,
+      label,
+      runtime,
+      status: 'done',
+      kept: [{ provider, environmentId, keptFor: 'evidence' }],
+      seq: 0,
+      at,
+    },
+    'a close that left its agent in doubt': {
+      kind: 'environment-teardown',
+      id,
+      provider,
+      environmentId,
+      destroyed: false,
+      stopUnproven: true,
+      seq: 0,
+      at,
+    },
+    'a later worker that continues in it': {
+      ...spawned,
+      id: 'root:s1',
+      attemptId: 'root:s1:attempt',
+      continues: { ofWorker: id, environmentId },
+      seq: spawned.seq + 1,
+    },
+    'a worker that left it with its files': {
+      ...pause,
+      keptEnvironment: { provider, environmentId, state: 'left' },
+    },
+    'a wait for money in a cancelled run': { ...pause, moneySince: at },
+  }
+  const row = rows[keeper]
+  if (row !== undefined) await journal.appendEvent('root', row)
+  if (keeper === 'a workspace without a verified copy') {
+    const file = join(runDir, 'spawn-journal.jsonl')
+    const input = '"kind":"execution-input",'
+    const text = await readFile(file, 'utf8')
+    expect(text.split(input)).toHaveLength(2)
+    await writeFile(file, text.replace(input, `${input}"workspaceRetention":true,`))
+  }
+  seen.beforeDestroy = () => undefined
+  const cancelled = new RunCancellationReason('signal', 'the run is cancelled')
+  await run(
+    async () => 'finished',
+    {
+      resume: true,
+      recoverExecutor: factory,
+      ...(keeper === 'a wait for money in a cancelled run'
+        ? { signal: AbortSignal.abort(cancelled) }
+        : {}),
+    },
+    runDir,
+  )
+  expect(await standing()).toEqual(kept ? [environmentId] : [])
+})
+
+it.each([
+  { provider: 'deletes a left computer at the next try', refuses: false },
+  { provider: 'still does not delete a left computer', refuses: true },
+])('a run parks when the provider $provider', async ({ refuses }) => {
+  const host = await service()
+  const { runDir, environmentId, spawned, refuse } = await diedInRelease(host)
+  const { seen, run, factory, standing } = host
+  const context = createFileRunContext(runDir)
+  const released = async () =>
+    (await context.journal.loadTree('root'))!.some(
+      ({ kind, id }) => kind === 'teardown-confirmed' && id === spawned.id,
+    )
+  seen.beforeDestroy = refuse
+  let tries = 0
+  const ended = await withRunParking(
+    { afterMs: 20 },
+    undefined,
+    'root',
+    context.journal,
+    Date.now,
+    undefined,
+    () =>
+      run(
+        async (scope) => {
+          const left = () => scope.workerCapacity.unconfirmed.find(({ id }) => id === spawned.id)
+          await until(() => left()?.attempts === 1)
+          tries = seen.switches.length
+          if (!refuses) seen.beforeDestroy = () => undefined
+          await sleepScopeWait(scope, HOUR, scope.signal, 'paused-root')
+          return 'did not park'
+        },
+        {
+          ...context,
+          now: Date.now,
+          signal: AbortSignal.timeout(5_000),
+          resume: true,
+          recoverExecutor: factory,
+        },
+        runDir,
+      ),
+  ).catch((error: unknown) => error)
+  expect(ended).toBeInstanceOf(RunParkedError)
+  // It was asked for once more before the run parked, and the journal says what came of it.
+  expect(seen.switches.length).toBeGreaterThan(tries)
+  expect(await standing()).toEqual(refuses ? [environmentId] : [])
+  expect(await released()).toBe(!refuses)
+  // The process that wakes the run asks again.
+  seen.beforeDestroy = () => undefined
+  await run(async () => 'finished', { resume: true, recoverExecutor: factory }, runDir)
+  expect(await standing()).toEqual([])
+  expect(await released()).toBe(true)
 })

@@ -76,6 +76,11 @@ export const driverHistoryReaders = new WeakMap<object, () => Promise<DriverRetr
 export const recoveryStarters = new WeakMap<object, () => Promise<void>>()
 export const retainedReleasers = new WeakMap<object, (only?: LiveChild) => Promise<void>>()
 export const heldReleasers = new WeakMap<object, () => Promise<void>>()
+/** The release of what an earlier process's finished workers still hold, per scope. */
+export const finishedWorkerReleases = new WeakMap<
+  object,
+  { settled(): Promise<void>; unconfirmed(): ReadonlyArray<UnconfirmedTeardown> }
+>()
 export const childDrains = new WeakMap<object, () => Promise<void>>()
 export const retainedSlotClosers = new WeakMap<object, () => Promise<void>>()
 export const teardownRetriers = new WeakMap<object, () => Promise<void>>()
