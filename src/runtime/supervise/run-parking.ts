@@ -310,7 +310,10 @@ export async function sleepScopeWait(
       }
       const at = context.now()
       const waits = [...context.waits.values()]
-      if (waits.some((wait) => wait.wakeAt - at <= wait.floor)) continue
+      if (waits.some((wait) => wait.wakeAt - at <= wait.floor)) {
+        idleSince = undefined
+        continue
+      }
       await parkRun(context, waits, idleSince, events)
     }
   } finally {

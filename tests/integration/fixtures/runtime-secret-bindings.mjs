@@ -23,7 +23,8 @@ import './loopback-name.mjs'
 
 const [mode, certificate, key] = process.argv.slice(2)
 const RENEWAL_FAILS = ['renewal-unacknowledged', 'renewal-past-lease']
-const restarts = ['restart', 'restart-unacknowledged', 'restart-refused'].includes(mode)
+const REFUSED = ['restart-refused', 'restart-new-key']
+const restarts = ['restart', 'restart-unacknowledged', ...REFUSED].includes(mode)
 const turnStopped = Promise.withResolvers()
 const priorDelivery = ['legacy-store', 'local-claude', 'local-pi', 'trailing-dot'].includes(mode)
 const safeFailure = (text) =>
@@ -401,7 +402,7 @@ const api = createServer(async (request, response) => {
       if (
         (mode === 'renewal-unacknowledged' && !renewalMisses) ||
         (mode === 'renewal-past-lease' && Date.now() < issuedAt + 2600) ||
-        (['restart-unacknowledged', 'restart-refused'].includes(mode) && nativeTurns < 2) ||
+        (['restart-unacknowledged', ...REFUSED].includes(mode) && nativeTurns < 2) ||
         ['file-turns', 'renewal-refused'].includes(mode)
       ) {
         renewalMisses++
@@ -562,7 +563,7 @@ const api = createServer(async (request, response) => {
       response.end(run.frames)
       return
     }
-    if (mode === 'restart-refused' && path.endsWith('/agents/run/cancel')) {
+    if (REFUSED.includes(mode) && path.endsWith('/agents/run/cancel')) {
       const run = [...nativeRuns.values()].find(
         (candidate) => candidate.executionId === body.run.executionId,
       )
@@ -638,9 +639,9 @@ const api = createServer(async (request, response) => {
           latestExecutionId: executionId,
           runControlRef: body.runControlRef,
         }
-        if (mode === 'restart-refused' && nativeTurns === 1) {
-          // This turn is at work when its box presents the earlier bearer, which has run out. It
-          // ends only when it is cancelled.
+        if (REFUSED.includes(mode) && nativeTurns === 1) {
+          // This turn is at work when its box presents the earlier bearer, which has run out or
+          // has an unknown key. It ends only when it is cancelled.
           const failed = { success: false, status: 'failed' }
           const error = { error: 'cancelled', errorCode: 'NATIVE_PROCESS_EXIT', statusCode: 502 }
           const usage = { inputTokens: 1, outputTokens: 1 }
@@ -657,7 +658,8 @@ const api = createServer(async (request, response) => {
           })
           response.writeHead(200, { 'content-type': 'text/event-stream' })
           response.end(frames)
-          await delay(Math.max(0, issuedAt + 3100 - Date.now()))
+          const until = mode === 'restart-refused' ? issuedAt + 3100 : Date.now() + 200
+          await delay(Math.max(0, until - Date.now()))
           const { status } = await rpc(`Bearer ${issued}`)
           earlierRefused = status === 401
           nativeTurns++

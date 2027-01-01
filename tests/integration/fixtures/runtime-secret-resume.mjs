@@ -23,6 +23,9 @@ const provider = createTangleProvider({
   }),
 })
 let failedAttempts = 0
+const REFUSED = ['restart-refused', 'restart-new-key']
+// The second coordinator of this mode does not have the key of the first one.
+const keyId = mode === 'restart-new-key' ? phase : 'k'
 // Long enough for the refused turn to have ended, and short beside the run's 15 s.
 const RETRY_SOON = {
   initialBackoffMs: 200,
@@ -67,7 +70,7 @@ const result = await supervise(
         },
       },
     },
-    ...(mode === 'restart-refused' ? { driverRetry: RETRY_SOON } : {}),
+    ...(REFUSED.includes(mode) ? { driverRetry: RETRY_SOON } : {}),
     onDriverAttempt: async (record) => {
       if (record.error !== undefined) failedAttempts += 1
       console.error(
@@ -90,7 +93,7 @@ const result = await supervise(
         mode === 'restart'
           ? true
           : {
-              signingKeys: { activeKeyId: 'k', keys: { k: 'k'.repeat(48) } },
+              signingKeys: { activeKeyId: keyId, keys: { [keyId]: keyId[0].repeat(48) } },
               ...(mode === 'restart-refused' && phase === 'first' ? { ttlMs: 3000 } : {}),
             },
       publicUrl: async ({ port }) => {
