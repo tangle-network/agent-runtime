@@ -70,12 +70,18 @@ function lastObject(text: string): OpenObject | undefined {
   const lists: number[] = []
   let last: OpenObject | undefined
   let prose = -1
-  for (const match of text.matchAll(JSON_TOKEN)) {
+  let at = 0
+  while (true) {
+    const outer = Math.max(objects.at(-1)?.start ?? -1, lists.at(-1) ?? -1)
+    const pattern = outer < 0 ? PROSE_TOKEN : JSON_TOKEN
+    pattern.lastIndex = at
+    const match = pattern.exec(text)
+    if (!match) return last
+    at = pattern.lastIndex
     const token = match[0]
-    if (token === '{') {
-      const outer = Math.max(objects.at(-1)?.start ?? -1, lists.at(-1) ?? -1)
-      objects.push({ start: match.index, outer, prose })
-    } else if (token === '[') lists.push(match.index)
+    if (match[1] !== undefined) prose = match.index
+    else if (token === '{') objects.push({ start: match.index, outer, prose })
+    else if (token === '[') lists.push(match.index)
     else if (token === '}') {
       last = objects.pop()
       // A list opened inside the object and never closed ends with it, and the same the other way.
@@ -83,15 +89,21 @@ function lastObject(text: string): OpenObject | undefined {
     } else if (token === ']') {
       const start = lists.pop()
       while (start !== undefined && (objects.at(-1)?.start ?? -1) > start) objects.pop()
-    } else if (match[1] !== undefined) prose = match.index
+    }
   }
-  return last
 }
 
-/** A string, a bracket, a literal or number, or (captured) text that is not JSON. White space, commas
- *  and colons match nothing. A JSON string holds no raw newline, so an open quote ends with its line. */
+/** Where no bracket is open: a bracket, or (captured) prose. A quote mark there begins no string,
+ *  since it can also stand for inches. Prose too is a bracket in quotes of its own, as in
+ *  `the "{" sign`, unless what follows it reads as a first key or member. */
+const PROSE_TOKEN =
+  /((?<=")[{[](?="[^"\\\n]*(?:\\.[^"\\\n]*)*(?:"[^\S\n]*[^\s:,}\]]|\n|$))|[^\s,:{}[\]]+)|[{}[\]]/g
+
+/** Inside a bracket: a string, a bracket, a literal or number, or (captured) text that is not JSON. In
+ *  both, white space, commas and colons match nothing. A JSON string holds no raw newline, so an open
+ *  quote ends with its line. */
 const JSON_TOKEN =
-  /"[^"\\\n]*(?:\\.[^"\\\n]*)*"?|[{}[\]]|(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![^\s,:{}[\]"])|([^\s,:{}[\]"]+)/g
+  /"[^"\\\n]*(?:\\.[^"\\\n]*)*"?|[{}[\]]|(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![^\s,:{}[\]])|([^\s,:{}[\]"]+)/g
 
 /** Where a JSON object starts, empty, complete or cut off, also when quoted with `>`. */
 const LATER_OBJECT = /\{[\s>]*(?:["}]|$)/
