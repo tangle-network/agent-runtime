@@ -1,8 +1,12 @@
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { expect, it, onTestFinished } from 'vitest'
-import { createExecutor, withRuntimeLimits } from '../../src/runtime'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import { createExecutor, supervise, withRuntimeLimits } from '../../src/runtime'
+import { runtimeToolDeclarations } from '../kernel/test-agent-profile'
 
 // A loopback Router answers over HTTP. Its streams go silent the two ways a real one does: it keeps
 // the connection open with comments, or it closes the stream with its own code for a silent model.
@@ -41,8 +45,9 @@ const keepsOpenAfter =
     const comments = setInterval(() => response.write(': keepalive\n\n'), 50)
     response.once('close', () => clearInterval(comments))
   }
-/** The model thinks, and then only comments come, as the Router sends while it waits. */
-const keepsOpen = keepsOpenAfter(delta({ reasoning_content: 'First I' }))
+/** The model thinks, and then only comments come, as the Router sends while it waits. Some providers
+ *  send an empty finish reason all the way, which ends nothing. */
+const keepsOpen = keepsOpenAfter(delta({ reasoning_content: 'First I' }, ''))
 /** The Router gives up on the silent model itself. */
 const closes: Answer = (response) => {
   frame(response, delta({ content: 'The build' }))
@@ -174,6 +179,98 @@ it('ends after three silent answers in a row, and says why', { timeout }, async 
     withRuntimeLimits({ 'model-silence-seconds': 0.3 }, async () =>
       executor.execute('Is the build green?', signal),
     ),
-  ).rejects.toThrow('the model sent nothing for 300 ms and its stream was closed')
+  ).rejects.toThrow(
+    'the model sent nothing for 300 ms and its stream was closed; Runtime asked model "silent-model" 3 times in a row. Choose another model',
+  )
   expect(asked).toHaveLength(3)
+})
+
+it('asks a lead again whose model went silent, and the lead finishes the run', {
+  timeout,
+}, async () => {
+  const result = { answer: 42 }
+  const submits = whole(
+    {
+      tool_calls: [
+        {
+          index: 0,
+          id: 'submit-1',
+          function: { name: 'submit_result', arguments: JSON.stringify({ result }) },
+        },
+      ],
+    },
+    'tool_calls',
+  )
+  const { asked, seam } = await router([keepsOpen, submits])
+  const runDir = await mkdtemp(join(tmpdir(), 'silent-lead-'))
+  onTestFinished(() => rm(runDir, { recursive: true, force: true }))
+  const ended = await supervise(
+    profile(runtimeToolDeclarations('spawn_worker', 'submit_result')),
+    'Answer the question.',
+    {
+      runId: 'silent-lead',
+      runDir,
+      router: seam,
+      backend: { backend: 'router', ...seam },
+      budget: { maxIterations: 4, maxTokens: 100_000 },
+      maxTurns: 4,
+      // Only the lead's own request can be sent again.
+      driverRetry: { enabled: false },
+      wake: { debounceMs: 0 },
+      runtimeLimits: { 'model-silence-seconds': 0.5 },
+      deliverable: {
+        describe: 'the answer',
+        check: (value) => (value as { answer?: unknown } | undefined)?.answer === 42,
+      },
+    },
+  )
+  expect(ended).toMatchObject({ kind: 'winner', out: result })
+  expect(asked).toHaveLength(2)
+  expect(asked[1]?.messages).toEqual(asked[0]?.messages)
+  expect(asked[1]?.key).not.toBe(asked[0]?.key)
+})
+
+describe('under a dollar limit', () => {
+  const ask = async (backend: 'router' | 'router-tools', script: Answer[]) => {
+    const { asked, seam } = await router(script)
+    const { signal } = new AbortController()
+    const executor = createExecutor(
+      backend === 'router'
+        ? { backend, ...seam }
+        : { backend, ...seam, tools: [], executeToolCall: async () => 'unused' },
+    )(
+      { profile: profile(undefined), harness: null },
+      {
+        signal,
+        seams: {},
+        node: {
+          rootId: 'root',
+          parentId: 'root',
+          nodeId: 'root:s0',
+          attemptId: 'root:s0:attempt:0',
+          maxUsd: 1,
+        },
+      },
+    )
+    const answer = withRuntimeLimits({ 'model-silence-seconds': 0.3 }, async () =>
+      executor.execute('Is the build green?', signal),
+    )
+    return { asked, answer }
+  }
+
+  it.each(['router', 'router-tools'] as const)(
+    'a %s worker sends nothing more once Runtime closed a stream of unknown cost',
+    { timeout },
+    async (backend) => {
+      const { asked, answer } = await ask(backend, [keepsOpen, answers])
+      await expect(answer).rejects.toThrow('the unknown cost of that request ends its dollar limit')
+      expect(asked).toHaveLength(1)
+    },
+  )
+
+  it('a worker is asked again when the Router closed the stream itself', { timeout }, async () => {
+    const { asked, answer } = await ask('router', [closes, answers])
+    expect(await answer).toMatchObject({ out: { content: 'The build is green.' } })
+    expect(asked).toHaveLength(2)
+  })
 })

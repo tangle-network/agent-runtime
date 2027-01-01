@@ -36,6 +36,11 @@ export function assertObservedRouterModel(
   }
 }
 
+/** Whether a dollar limit of this node or of one above it covers its requests. */
+export function nodeUnderDollarLimit(ctx: ExecutorContext): boolean {
+  return ctx.node?.maxUsd !== undefined || ctx.node?.underDollarLimit === true
+}
+
 export function routerRequestIdentity(ctx: ExecutorContext): {
   readonly callId?: string
   readonly correlationId?: string

@@ -16,8 +16,7 @@ import {
 } from '../router-http-transport'
 import type { ToolSpec } from '../router-request-body'
 import type { PromptCacheUsage } from '../router-response'
-import { ModelSilentError } from '../router-sse-chunks'
-import { runtimeLimitCount } from '../runtime-limits'
+import { ModelSilentError, silenceEnd } from '../router-silence'
 import { addTokenUsage, cloneTokenUsage, promptCacheTokenClasses, zeroTokenUsage } from '../util'
 import { linkAbort } from './abortable'
 import { type ExecutorObservation, observeModelRequest } from './executor-observation'
@@ -59,6 +58,7 @@ export interface RouterToolLoopEnv {
   readonly enabledToolNames: ReadonlySet<string>
   readonly maxTurns: number
   readonly requestIdentity: ReturnType<typeof routerRequestIdentity>
+  readonly underDollarLimit: () => boolean
   readonly executor: Executor<unknown>
   readonly inbox: Inbox
   readonly transcript: RouterTranscript
@@ -379,12 +379,12 @@ async function requestModelTurn(
       turn.interrupt.aborted &&
       !signal.aborted &&
       !env.controller.signal.aborted
-    // No tool of this turn ran, so the next request repeats no work.
-    const asksAgain =
-      e instanceof ModelSilentError &&
-      ++state.silent < runtimeLimitCount('same-cause-attempts') &&
-      (env.maxTurns === 0 || t + 1 < env.maxTurns)
-    if (!interruptAbort && !asksAgain) throwRouterTransportFailure('routerToolsInlineExecutor', e)
+    if (e instanceof ModelSilentError) {
+      // No tool of this turn ran, so the next request repeats no work.
+      const end = silenceEnd(e, ++state.silent, env)
+      if (end !== undefined) throw end
+      if (env.maxTurns !== 0 && t + 1 >= env.maxTurns) throw e
+    } else if (!interruptAbort) throwRouterTransportFailure('routerToolsInlineExecutor', e)
     recordInterruptedTurn(state, e)
     return undefined
   }

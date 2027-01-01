@@ -9,8 +9,7 @@ import {
   streamRouterChatWithUsage,
 } from '../router-client'
 import { routerTransportAttemptsFromError } from '../router-http-transport'
-import { ModelSilentError } from '../router-sse-chunks'
-import { runtimeLimitCount } from '../runtime-limits'
+import { askPastSilence, requestPastSilence } from '../router-silence'
 import { cloneTokenUsage, promptCacheTokenClasses, zeroTokenUsage } from '../util'
 import { linkAbort } from './abortable'
 import { localAbortCancellation } from './executor-local-cancellation'
@@ -26,6 +25,7 @@ import {
 import { addResourceSpend } from './resources'
 import {
   assertObservedRouterModel,
+  nodeUnderDollarLimit,
   routerGenerationOptions,
   routerRequestIdentity,
   routerTransportConfig,
@@ -121,19 +121,15 @@ export const routerInlineExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
         // Each silent answer may have cost something that no receipt says.
         let silent = 0
         let closedAttempts = 0
-        let r: Awaited<ReturnType<typeof ask>> | undefined
-        while (r === undefined) {
-          try {
-            // A key answers one request once, so a new request has a new key.
-            const callId = requestIdentity.callId && `${requestIdentity.callId}:silent:${silent}`
-            r = await ask(silent && callId ? { ...requestIdentity, callId } : requestIdentity)
-          } catch (error) {
-            if (!(error instanceof ModelSilentError)) throw error
+        const r = await askPastSilence({
+          model,
+          underDollarLimit: () => nodeUnderDollarLimit(ctx),
+          ask: (before) => ask(requestPastSilence(requestIdentity, before)),
+          onSilent: (error) => {
             silent += 1
-            if (silent >= runtimeLimitCount('same-cause-attempts')) throw error
             closedAttempts += routerTransportAttemptsFromError(error) ?? 1
-          }
-        }
+          },
+        })
         if (r.model !== undefined) recordRuntimeOwnedProviderModel(executor, r.model)
         transcript.reply({ content: r.content, toolCalls: 'toolCalls' in r ? r.toolCalls : [] })
         const spent: Spend = {

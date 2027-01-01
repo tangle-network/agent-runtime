@@ -93,7 +93,8 @@ export const RUNTIME_LIMITS = Object.freeze([
       'does not confirm is asked for again. A Bridge ' +
       "backend's `modelSilenceMs` takes precedence. It also bounds a completion that Runtime " +
       'streams from the Router itself, where keepalives are no output: the request is closed and ' +
-      'sent again, up to `same-cause-attempts` times, and the cost of the closed one is unknown.',
+      'sent again, up to `same-cause-attempts` requests in a row. The closed one may be billed, ' +
+      'so its cost is unknown, and under a dollar limit no other is sent.',
   ),
   spec(
     'open-tool-silence-seconds',

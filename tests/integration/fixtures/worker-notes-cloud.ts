@@ -49,7 +49,6 @@ interface Run {
   /** The harness waits to repeat a failed model call: it takes no note, and its turn runs on. */
   retrying: boolean
   ended: boolean
-  done?: true
 }
 
 const scenario = process.argv[2] as NoteScenario
@@ -311,9 +310,8 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
   async 'silent-worker'(lead) {
     lead.says('I divide the work.')
     await lead.spawn('hull')
-    await lead.runs('bash', () =>
-      until(() => runs.some((run) => nameOf(run) === 'hull' && run.done)),
-    )
+    // Its run ends before Runtime has settled it, and until then a submission is refused.
+    await lead.runs('bash', () => notes(1))
     lead.says('The hull is done.')
     await lead.submits()
   },
@@ -321,8 +319,9 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
     // Its own subagent is open all the time, so only its worker can be cut.
     await lead.runs('task', async () => {
       await lead.spawn('hull')
-      await until(() => runs.some((run) => nameOf(run) === 'hull' && run.done))
+      await notes(1)
     })
+    lead.says('The hull is done.')
     await lead.submits()
   },
   async 'silent-lead'(lead) {
@@ -371,7 +370,6 @@ async function silentWorker(worker: Lead): Promise<void> {
     await new Promise(() => undefined)
   }
   finish(worker.run, { text: 'The hull is done.' })
-  worker.run.done = true
 }
 
 /** Whether this note names the worker with this label or its id. */
