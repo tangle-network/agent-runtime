@@ -9,8 +9,10 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import type { SelectSeat } from '../../src/runtime/supervise/seat-chain'
 import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { testContinuation } from '../helpers/continuation'
+import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { grantedSecrets } from '../helpers/granted-secrets'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
@@ -304,4 +306,154 @@ it('names a secret that was left until a later end of its manager deleted it', a
   deletes = true
   expect(await open('reopen-2')).toBeUndefined()
   expect(await stored()).toEqual([])
+}, 120_000)
+
+/** A provider with its own secret store, whose turns end on the weekly limit while `limited`. */
+function seatProvider(directory: string, name: string, workspaceCheckpoint: boolean) {
+  const { secrets } = grantedSecrets()
+  const base = durableRetainedProvider(join(directory, `${name}.json`), name)
+  const seat = { limited: false, deletes: true, turns: 0 }
+  const limitedTurns = new Set<string | undefined>()
+  const unused = async () => {
+    throw new Error('not used')
+  }
+  const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
+    ...environment,
+    workspaceBranching: {
+      checkpoint: async (request) => ({
+        status: 'created',
+        idempotencyKey: request.idempotencyKey,
+        requestDigest: request.requestDigest,
+        checkpoint: {
+          checkpointId: `checkpoint-${environment.id}`,
+          provider: name,
+          source: request.source,
+          idempotencyKey: request.idempotencyKey,
+          requestDigest: request.requestDigest,
+          createdAt: new Date().toISOString(),
+        },
+      }),
+      deleteCheckpoint: async (request) => ({ ...request, status: 'deleted' }),
+      lookupCheckpoint: unused,
+      fork: unused,
+      lookupFork: unused,
+      destroyFork: unused,
+    },
+    dispatch: async (turn) => {
+      seat.turns += 1
+      if (seat.limited) limitedTurns.add(turn.executionId)
+      return await environment.dispatch!(turn)
+    },
+    session: (id, options) => {
+      const session = environment.session!(id, options)
+      return {
+        ...session,
+        result: async () => ({
+          ...(await session.result()),
+          usage: { inputTokens: 3, outputTokens: 2 },
+          ...(limitedTurns.has(options?.controlRef?.executionId)
+            ? { success: false, error: "You've hit your weekly limit" }
+            : {}),
+        }),
+      }
+    },
+  })
+  const provider: AgentEnvironmentProvider = {
+    ...base,
+    secrets: {
+      ...secrets,
+      delete: async (...args) => {
+        if (!seat.deletes) throw Object.assign(new Error('the store refuses'), { status: 403 })
+        return secrets.delete(...args)
+      },
+    },
+    capabilities: async () => ({
+      ...(await base.capabilities()),
+      create: { runtimeAttachments: { mcp: true }, workspaceCheckpoint },
+    }),
+    create: async (input) => wrap(await base.create(input)),
+    get: async (id) => {
+      const environment = await base.get!(id)
+      return environment && wrap(environment)
+    },
+  }
+  const stored = async () => (await secrets.list!()).map(({ name: secret }) => secret)
+  return { seat, stored, backend: { backend: 'provider' as const, provider } }
+}
+
+it('takes back a secret it named as left at a provider that its manager then moved away from', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'moved-coordination-secret-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const { coordination } = publicCoordination()
+  const first = seatProvider(directory, 'first-provider', true)
+  // It starts without the files of the other provider.
+  const second = seatProvider(directory, 'second-provider', false)
+  const selectSeat: SelectSeat = async ({ stageIndex, excludedSeatIds }) => {
+    if (excludedSeatIds.length > 0)
+      return { resumeAt: new Date(Date.now() + 3_600_000).toISOString() }
+    return stageIndex === 0
+      ? { seat: 'first-seat', backend: first.backend }
+      : { seat: 'second-seat', backend: second.backend }
+  }
+  const runId = 'moved-coordination-secret'
+  const profile = testAgentProfile('root', {
+    harness: 'claude-code',
+    model: {
+      provider: 'anthropic',
+      default: 'claude-opus-5-5',
+      metadata: { credentialSource: 'subscription' },
+    },
+    seats: [
+      {
+        harness: 'claude-code',
+        provider: 'anthropic',
+        model: 'claude-opus-5-5',
+        selector: { kind: 'all-eligible' },
+      },
+      {
+        harness: 'codex',
+        provider: 'openai',
+        model: 'gpt-6-sol',
+        selector: { kind: 'all-eligible' },
+        credentialSource: 'managed',
+      },
+    ],
+  })
+  const open = async (operationId?: string) => {
+    const { result } = await supervisePursuit(profile, 'Do the work.', {
+      pursuitId: runId,
+      runId,
+      runDir: join(directory, 'run'),
+      backend: first.backend,
+      driverBackend: first.backend,
+      selectSeat,
+      budget: { maxTokens: 1000, maxIterations: 20 },
+      driverRetry: { transientOutageMs: 0, initialBackoffMs: 0, maxBackoffMs: 0 },
+      continuation: testContinuation(),
+      maxDepth: 0,
+      teardownConfirmMs: 0,
+      coordination,
+      finalizer: () => 'done',
+      deliverable: { check: async () => true },
+      ...(operationId && { reopen: { operator: 'integration', reason: 'again', operationId } }),
+    })
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
+    return result.secretsLeft
+  }
+
+  first.seat.deletes = false
+  const left = await open()
+  expect(left).toEqual([expect.objectContaining({ provider: 'first-provider' })])
+  expect(await first.stored()).toEqual([left![0]!.name])
+  expect(second.seat.turns).toBe(0)
+  // The reopened manager takes that secret over, and its seat there has reached its limit.
+  first.seat.deletes = true
+  first.seat.limited = true
+  const before = first.seat.turns
+  const named = await open('reopen-1')
+  expect(first.seat.turns).toBeGreaterThan(before)
+  expect(second.seat.turns).toBeGreaterThan(0)
+  expect(await first.stored()).toEqual([])
+  expect(await second.stored()).toEqual([])
+  expect(named).toBeUndefined()
 }, 120_000)

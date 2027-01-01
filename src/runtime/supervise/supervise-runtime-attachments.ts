@@ -62,6 +62,7 @@ export async function storeCoordinationSecret(
   // same bearer, finds that row and takes it over.
   await prior?.stop()
   const entry = {
+    provider: provider.name,
     policy,
     ready: false,
     binding: bind,

@@ -182,7 +182,7 @@ export function driveHarnessFromBackend(
     const results = await Promise.allSettled([
       manager.closeSeatSegment(reason),
       ...[...(state.coordinationSecrets ?? [])].map(async ([name, secret]) => {
-        const row = { provider: manager.ownerRuntime, name }
+        const row = { provider: secret.provider, name }
         // An earlier end may have named this secret as left. Once it is gone, or in use in a kept
         // environment, that is taken back. Where this fails, the run only names it once more.
         const takeBack = async () => {
@@ -381,6 +381,8 @@ export interface DriverSessionState {
   coordinationSecrets?: Map<
     string,
     {
+      /** Whose store holds it. The manager can have moved to another provider since. */
+      provider: string
       ready: boolean
       policy: Pick<DriveArgs['profile'], 'proxySecrets'>
       binding: DriveArgs['coordinationBindCredential']
