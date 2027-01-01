@@ -137,6 +137,7 @@ export function createScopeSpawner<Out>(deps: ScopeSpawnerDeps) {
   return {
     spawn: spawner.spawn,
     recordKeyedSettlement: spawner.keys.recordSettlement,
+    holdsKey: (key: string) => spawner.keys.get(key) !== undefined,
     counts: spawner.counts,
   }
 }
