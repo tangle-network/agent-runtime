@@ -1,4 +1,8 @@
-import { type AgentProfile, nativeReasoningControl } from '@tangle-network/agent-interface'
+import {
+  type AgentProfile,
+  nativeReasoningControl,
+  resolveModelProvider,
+} from '@tangle-network/agent-interface'
 import {
   HARNESS_CONFIG_ROWS,
   type HarnessId as MaterializerHarnessId,
@@ -15,14 +19,15 @@ import {
   type ControlRequest,
   resolveControls,
 } from '@tangle-network/cli-agent-registry/harness-contracts/controls'
+import { ValidationError } from '../errors'
 import { concreteProfileModel, profileProviderModel } from '../runtime/supervise/model-policy'
 import { CODEX_REPRODUCIBLE_ARGS } from './codex-execution-policy'
 
 /**
  * A harness the local path can launch: a registry row whose profile also lowers through the shared
- * materializer. `LOCAL_HARNESSES` narrows it at runtime to the rows that declare a plain one-shot
- * launch this path can fill. The id is the shared `HarnessType` vocabulary; the executable comes
- * from the row's `names.binary`.
+ * materializer. `LOCAL_HARNESSES` narrows it at runtime to the rows this path can run unattended
+ * with a chosen model. The id is the shared `HarnessType` vocabulary; the executable comes from the
+ * row's `names.binary`.
  */
 export type LocalHarness = Extract<AgentHarnessId, MaterializerHarnessId>
 
@@ -72,17 +77,39 @@ function execWire(row: HarnessRow): Extract<WireLaunch, { kind: 'exec' }> | unde
   )
 }
 
-function localLaunch(row: HarnessRow): LocalLaunch | undefined {
+/**
+ * The launch a registry row gives the local path, or why it gives none. Both executors run
+ * unattended with the profile's model, so a row that cannot take either is refused here, before
+ * any workspace exists, and becomes local by itself once the registry declares the control.
+ */
+export function localLaunch(row: HarnessRow): LocalLaunch | { refused: string } {
   const exec = execWire(row)
-  if (exec === undefined || exec.plain === null) return undefined
+  if (exec === undefined || exec.plain === null) return { refused: 'it has no one-shot launch' }
   const argv = exec.plain ?? exec.args
   const slots = argv.flatMap((arg) => arg.match(PLACEHOLDER) ?? [])
   if (!slots.includes('{prompt}') || slots.some((slot) => !LOCAL_PLACEHOLDERS.has(slot))) {
-    return undefined
+    return { refused: 'its one-shot launch needs more than a prompt and a workspace' }
   }
+  const bypass = execControlArgs(row, { permissionMode: 'bypass' }).refused
+  if (bypass.length > 0) return { refused: `it has no unattended mode: ${bypass.join(', ')}` }
+  // A wire with `unattendedArgs` gets no bypass flag from the resolver: the launch must hold it.
+  const absent = (exec.unattendedArgs ?? []).filter(
+    (arg) => !exec.args.includes(arg) && !argv.includes(arg),
+  )
+  if (absent.length > 0) {
+    return { refused: `its one-shot launch leaves out the unattended ${absent.join(' ')}` }
+  }
+  const model = execControlArgs(row, { model: 'model' }).refused
+  if (model.length > 0) return { refused: `it takes no model: ${model.join(', ')}` }
   const promptIndex = argv.indexOf('{prompt}')
-  // `-` among the exec wire's own operands is the CLI's stdin prompt marker.
-  const stdin = exec.prompt === 'stdin' && exec.args.includes('-') && promptIndex >= 0
+  // The row's `prompt` says how `args` take it, and `-` there is the stdin marker. It can stand in
+  // for `{prompt}` only as a bare operand (codex): as an option's value it would be the prompt
+  // itself, because the row reads stdin through another option (openclaw's `--message-file`).
+  const stdin =
+    exec.prompt === 'stdin' &&
+    exec.args.includes('-') &&
+    promptIndex >= 0 &&
+    !argv[promptIndex - 1]?.startsWith('-')
   return {
     command: row.names.binary,
     // One pass per argument, so prompt text is never read as a placeholder.
@@ -94,28 +121,45 @@ function localLaunch(row: HarnessRow): LocalLaunch | undefined {
   }
 }
 
-function isLocalHarness(id: string): id is LocalHarness {
-  return Object.hasOwn(HARNESS_CONFIG_ROWS, id) && Object.hasOwn(HARNESS_ROWS, id)
+/** The row's launch when the shared materializer also lowers a profile for it. */
+function materializedLaunch(row: HarnessRow): LocalLaunch | { refused: string } {
+  return Object.hasOwn(HARNESS_CONFIG_ROWS, row.names.id)
+    ? localLaunch(row)
+    : { refused: 'the profile materializer does not write its configuration' }
 }
 
 /** Each local harness's launch, read from its registry row. */
 export const HARNESS_INVOCATIONS: Partial<Record<LocalHarness, LocalLaunch>> = Object.fromEntries(
   Object.values(HARNESS_ROWS).flatMap((row: HarnessRow) => {
-    const launch = isLocalHarness(row.names.id) ? localLaunch(row) : undefined
-    return launch ? [[row.names.id, launch]] : []
+    const launch = materializedLaunch(row)
+    return 'refused' in launch ? [] : [[row.names.id, launch]]
   }),
 )
 
 /** Every local harness, in registry order: the one list `AGENT_RUNTIME_LOCAL_HARNESSES` and any
- *  other harness enumeration reads. A row with a plain exec launch is a local harness. */
+ *  other harness enumeration reads. A row that launches once, unattended, with a chosen model is a
+ *  local harness. */
 export const LOCAL_HARNESSES = Object.keys(HARNESS_INVOCATIONS) as ReadonlyArray<LocalHarness>
 
-function rowFor(harness: LocalHarness): HarnessRow {
-  const row = (HARNESS_ROWS as Record<string, HarnessRow>)[harness]
-  if (!row || !HARNESS_INVOCATIONS[harness]) {
-    throw new Error(`harnessInvocation: unknown harness ${String(harness)}`)
+/** `harness` as a local one, or a refusal that gives the registry row's reason. */
+export function requireLocalHarness(harness: string | undefined, context: string): LocalHarness {
+  if (harness !== undefined && Object.hasOwn(HARNESS_INVOCATIONS, harness)) {
+    return harness as LocalHarness
   }
-  return row
+  const row =
+    harness !== undefined && Object.hasOwn(HARNESS_ROWS, harness)
+      ? (HARNESS_ROWS as Record<string, HarnessRow>)[harness]
+      : undefined
+  const launch = row ? materializedLaunch(row) : { refused: 'it is not in the harness registry' }
+  const reason = 'refused' in launch ? launch.refused : 'it has no launch'
+  throw new ValidationError(
+    `${context}: harness ${String(harness)} cannot run locally: ${reason}. ` +
+      `AgentProfile.harness must select ${LOCAL_HARNESSES.join(', ')}`,
+  )
+}
+
+function rowFor(harness: LocalHarness): HarnessRow {
+  return HARNESS_ROWS[requireLocalHarness(harness, 'harnessInvocation')]
 }
 
 function execRecipe(slot: ControlSlot): { via: string } | undefined {
@@ -128,10 +172,9 @@ function execRecipe(slot: ControlSlot): { via: string } | undefined {
  * the resolver's own refusals.
  */
 function execControlArgs(
-  harness: LocalHarness,
+  row: HarnessRow,
   request: ControlRequest,
 ): { args: string[]; refused: string[] } {
-  const row = rowFor(harness)
   const refused: string[] = []
   const asked: [string, ControlSlot][] = []
   if (request.model !== undefined) asked.push(['model', row.controls.model])
@@ -156,10 +199,10 @@ function execControlArgs(
   return { args: resolved.launch.args, refused }
 }
 
-function execArgsOrThrow(harness: LocalHarness, request: ControlRequest): string[] {
-  const { args, refused } = execControlArgs(harness, request)
+function execArgsOrThrow(row: HarnessRow, request: ControlRequest): string[] {
+  const { args, refused } = execControlArgs(row, request)
   if (refused.length > 0) {
-    throw new Error(`harnessInvocation: ${harness} cannot express ${refused.join(', ')}`)
+    throw new Error(`harnessInvocation: ${row.names.id} cannot express ${refused.join(', ')}`)
   }
   return args
 }
@@ -173,7 +216,7 @@ export function harnessSupportsReasoningEffort(
   harness: LocalHarness,
   reasoningEffort: string,
 ): boolean {
-  return execControlArgs(harness, { effort: reasoningEffort }).refused.length === 0
+  return execControlArgs(rowFor(harness), { effort: reasoningEffort }).refused.length === 0
 }
 
 /**
@@ -190,7 +233,7 @@ export function buildHarnessArgs(
   taskPrompt: string,
   options: HarnessInvocationOptions = {},
 ): string[] {
-  rowFor(harness)
+  const row = rowFor(harness)
   const args = HARNESS_INVOCATIONS[harness]!.buildArgs(taskPrompt)
   // Reproducible mode pins `approval_policy="never"` inside its own controlled config, which is
   // the same non-interactive guarantee with the sandbox left INTACT. Emitting a blanket bypass
@@ -198,7 +241,7 @@ export function buildHarnessArgs(
   // so the reproducible arg set owns approvals whenever it is active.
   if (options.dangerouslySkipPermissions && !options.codexReproducible) {
     args.push(
-      ...execArgsOrThrow(harness, { permissionMode: options.fullAccess ? 'fullAccess' : 'bypass' }),
+      ...execArgsOrThrow(row, { permissionMode: options.fullAccess ? 'fullAccess' : 'bypass' }),
     )
   }
   if (options.codexReproducible) {
@@ -247,12 +290,7 @@ export function harnessInvocation(
 
   const args = buildHarnessArgs(harness, composedPrompt, options)
 
-  const selected = harnessProfileModel(harness, profile)
-  if (selected) {
-    // pi takes the provider as its own flag; the row's model recipe carries the id.
-    if (selected.provider) args.push('--provider', selected.provider)
-    args.push(...execArgsOrThrow(harness, { model: selected.model }))
-  }
+  args.push(...harnessModelArgs(harness, profile))
 
   const reasoningEffort = profile.model?.reasoningEffort
   if (reasoningEffort !== undefined) {
@@ -263,11 +301,25 @@ export function harnessInvocation(
       )
     }
     // `null` from agent-interface means the CLI takes no flag for that rung (opencode `none`).
-    const level = nativeReasoningControl(harness, reasoningEffort, selected?.model)
-    if (level !== null) args.push(...execArgsOrThrow(harness, { effort: level }))
+    const model = harnessProfileModel(harness, profile)?.model
+    const level = nativeReasoningControl(harness, reasoningEffort, model)
+    if (level !== null) args.push(...execArgsOrThrow(row, { effort: level }))
   }
 
   return { command: row.names.binary, args, prompt: composedPrompt }
+}
+
+/**
+ * The argv that selects the profile's model, or a refusal when the harness cannot be given it.
+ * Admission calls this for the refusal, so it lands BEFORE any workspace state is created.
+ */
+export function harnessModelArgs(harness: LocalHarness, profile: AgentProfile): string[] {
+  const row = rowFor(harness)
+  const selected = harnessProfileModel(harness, profile)
+  if (!selected) return []
+  // pi takes the provider as its own flag; the row's model recipe carries the id.
+  const provider = selected.provider ? ['--provider', selected.provider] : []
+  return [...provider, ...execArgsOrThrow(row, { model: selected.model })]
 }
 
 /**
@@ -294,7 +346,13 @@ function harnessProfileModel(
       `harnessInvocation: ${harness} cannot materialize model provider ${JSON.stringify(provider)}; expected ${nativeProvider}`,
     )
   }
-  // Every other harness resolves the id itself (kimi against the operator's own kimi config) and
-  // refuses an unknown one at the CLI, so the id passes through whole.
+  // kimi's id is an alias from the operator's own kimi config, which also names its provider.
+  if (nativeProvider !== undefined || harness === 'kimi-code') return { model }
+  // Every other row takes one model id and no provider, so the id has to name the provider itself.
+  if (resolveModelProvider(model) !== provider) {
+    throw new Error(
+      `harnessInvocation: ${harness} takes a model id and no provider, and model ${JSON.stringify(model)} does not name the profile's provider ${JSON.stringify(provider)}`,
+    )
+  }
   return { model }
 }
