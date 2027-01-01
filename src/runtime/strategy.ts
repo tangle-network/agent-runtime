@@ -46,6 +46,7 @@ import type {
   Executor,
   ExecutorResult,
   ExecutorToolCall,
+  Handle,
   Scope,
   Settled,
 } from './supervise/types'
@@ -110,7 +111,8 @@ export interface AgenticOptions {
    *  transport). One injected responder serves both, as a localhost mock endpoint would. Absent ⇒
    *  the live router fetch path (the default). */
   complete?: (body: Record<string, unknown>) => Promise<unknown>
-  /** Exact critic identity. Omitted means the exact worker profile also runs the critic. */
+  /** Exact critic identity. It answers in one completion, so it may enable no tools and set no
+   *  `maxTurns`. Omitted means the worker's profile without its tools and its turn loop. */
   analystProfile?: AgentProfile
   /** Across-run learning: when set, the analyst's observe() pass appends trace-derived
    *  facts here (the flywheel write side). Read-back is opt-in via `corpusReadback`
@@ -141,6 +143,13 @@ export type StrategyScoring = 'final' | 'best'
  * reviewer went down, or the pool refused one.
  */
 export type StrategyStop = 'solved' | 'budget' | 'reviewer' | 'failed'
+
+/** A shot, a review, a handoff or a note that gave no result, and why. */
+export interface StrategyFailedStep {
+  /** `shot:<n>`, `rollout:<n>` or `analyst:<n>`. */
+  step: string
+  reason: string
+}
 
 export interface CorpusReadbackOptions {
   /** Minimum confidence for a fact to be injected. Default 0.7. */
@@ -197,6 +206,28 @@ function exactAgenticProfile(profile: AgentProfile, context: string): AgentProfi
   const parsed = agentProfileSchema.safeParse(profile)
   if (!parsed.success) throw new Error(`${context}: invalid AgentProfile: ${parsed.error.message}`)
   return parsed.data
+}
+
+/** The profile for one plain completion, such as a review, a handoff or a note. A direct completion
+ *  refuses enabled tools without their schemas and the settings of a turn loop, so a worker's own
+ *  profile can run its shots but not its reviews. Model, instructions and the rest stay. */
+export function completionProfile(profile: AgentProfile): AgentProfile {
+  const { tools: _tools, model, ...rest } = profile
+  if (!model?.metadata) return { ...rest, ...(model ? { model } : {}) }
+  const {
+    maxTurns: _maxTurns,
+    codeMode: _codeMode,
+    toolChoice: _toolChoice,
+    ...metadata
+  } = model.metadata
+  return { ...rest, model: { ...model, metadata } }
+}
+
+/** Who reviews and writes notes: the analyst the caller named, or the worker without its tools. */
+export function analystProfileOf(
+  opts: Pick<AgenticOptions, 'workerProfile' | 'analystProfile'>,
+): AgentProfile {
+  return opts.analystProfile ?? completionProfile(opts.workerProfile)
 }
 
 function requiredProfileModel(profile: AgentProfile, context: string): string {
@@ -389,10 +420,7 @@ async function consultAnalyst(
   opts: AgenticOptions,
 ): Promise<AnalyzeOut> {
   const trajectory = compactTrajectory(messages)
-  const analystProfile = exactAgenticProfile(
-    opts.analystProfile ?? opts.workerProfile,
-    'agentic analyst',
-  )
+  const analystProfile = exactAgenticProfile(analystProfileOf(opts), 'agentic analyst')
   const analystModel = requiredProfileModel(analystProfile, 'agentic analyst')
   const chat = analystChat(opts, analystProfile)
   // The profile owns the standing system instruction. This strategy-authored question is task
@@ -441,10 +469,7 @@ async function analyze(
   opts: AgenticOptions,
 ): Promise<AnalyzeOut> {
   const trajectory = compactTrajectory(messages)
-  const analystProfile = exactAgenticProfile(
-    opts.analystProfile ?? opts.workerProfile,
-    'agentic analyst',
-  )
+  const analystProfile = exactAgenticProfile(analystProfileOf(opts), 'agentic analyst')
   const obs = await observe(
     {
       task: task.userPrompt,
@@ -664,6 +689,30 @@ export function createStrategyLeaf(
   return agent as Agent<unknown, Outcome<unknown>>
 }
 
+/** Start one step. A refused one is named in `failedSteps`. */
+export function startStep(
+  scope: Scope<Outcome<unknown>>,
+  child: Agent<unknown, Outcome<unknown>>,
+  task: unknown,
+  maxTurns: number,
+  failedSteps: StrategyFailedStep[],
+): Handle<Outcome<unknown>> | undefined {
+  const started = scope.spawn(child, task, { budget: perChild(maxTurns), label: child.name })
+  if (started.ok) return started.handle
+  failedSteps.push({ step: child.name, reason: `not started: ${started.reason}` })
+  return undefined
+}
+
+/** What one step delivered. One that went down is named in `failedSteps`. */
+export function stepOutput<T>(
+  settled: Settled<Outcome<unknown>>,
+  failedSteps: StrategyFailedStep[],
+): T | undefined {
+  if (settled.kind !== 'down') return settled.out as unknown as T
+  failedSteps.push({ step: settled.handle.label, reason: settled.reason })
+  return undefined
+}
+
 /** Drain exactly one settlement (the just-spawned child). */
 export async function drainOne(scope: Scope<Outcome<unknown>>): Promise<Settled<Outcome<unknown>>> {
   const s = await scope.next()
@@ -686,6 +735,9 @@ export interface AgenticRunResult {
   scoring?: StrategyScoring
   /** Why it stopped, when the strategy says. */
   stopped?: StrategyStop
+  /** The steps that gave no result, so the strategy went on or ended without them. Empty when every
+   *  step worked. Absent when a hand-written driver does not say. */
+  failedSteps?: StrategyFailedStep[]
   /** Observed billed subtotal. `usdKnown:false` means it is incomplete, never a measured zero. */
   usd: number
   usdKnown: boolean
@@ -723,6 +775,7 @@ export function depthStrategy(
       let completions = 0
       let shots = 0
       let stopped: StrategyStop = 'failed'
+      const failedSteps: StrategyFailedStep[] = []
       try {
         for (shots = 0; shots < cfg.maxShots; shots += 1) {
           const child = createStrategyLeaf(
@@ -736,14 +789,15 @@ export function depthStrategy(
           const steer = [shots === 0 ? undefined : pendingSteer, memorySteer]
             .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
             .join('\n\n')
-          const res = scope.spawn(child, { task, handle, messages, steer } as ShotTask, {
-            budget: perChild(innerTurns),
-            label: `shot:${shots}`,
-          })
-          if (!res.ok) break
-          const settled = await drainOne(scope)
-          if (settled.kind === 'down') break
-          const out = settled.out as unknown as StrategyShotResult
+          const shot: ShotTask = {
+            task,
+            handle,
+            steer,
+            ...(messages ? { messages } : {}),
+          }
+          if (!startStep(scope, child, shot, innerTurns, failedSteps)) break
+          const out = stepOutput<StrategyShotResult>(await drainOne(scope), failedSteps)
+          if (!out) break
           messages = out.messages
           completions += out.completions
           progression.push(out.score)
@@ -755,20 +809,14 @@ export function depthStrategy(
           const aChild = createStrategyLeaf(
             `analyst:${shots}`,
             'analyst',
-            opts.analystProfile ?? opts.workerProfile,
+            analystProfileOf(opts),
             surface,
             opts,
           )
-          const aRes = scope.spawn(
-            aChild,
-            { task, messages },
-            { budget: perChild(1), label: `analyst:${shots}` },
-          )
-          if (!aRes.ok) break
-          const aSettled = await drainOne(scope)
+          if (!startStep(scope, aChild, { task, messages }, 1, failedSteps)) break
+          const findings = stepOutput<string>(await drainOne(scope), failedSteps)
           completions += 1
-          if (aSettled.kind === 'down') break
-          const findings = aSettled.out as unknown as string
+          if (findings === undefined) break
           if (/^\s*COMPLETE\b/i.test(findings)) {
             stopped = 'reviewer'
             break
@@ -788,6 +836,7 @@ export function depthStrategy(
             shots: shots + 1,
             scoring: 'final',
             stopped,
+            failedSteps,
           },
         }
       } finally {
@@ -809,16 +858,10 @@ export function breadthStrategy(
     name: 'breadth',
     async act(_t, scope): Promise<Outcome<unknown>> {
       let opened = 0
+      const failedSteps: StrategyFailedStep[] = []
       for (let k = 0; k < cfg.width; k += 1) {
-        const res = scope.spawn(
-          createStrategyLeaf(`rollout:${k}`, 'shot', opts.workerProfile, _surface, opts),
-          { task } as ShotTask,
-          {
-            budget: perChild(innerTurns),
-            label: `rollout:${k}`,
-          },
-        )
-        if (res.ok) opened += 1
+        const child = createStrategyLeaf(`rollout:${k}`, 'shot', opts.workerProfile, _surface, opts)
+        if (startStep(scope, child, { task } as ShotTask, innerTurns, failedSteps)) opened += 1
       }
       if (opened === 0) return { kind: 'blocked', blockers: ['breadth: pool admitted no rollout'] }
       let best = -1
@@ -826,14 +869,17 @@ export function breadthStrategy(
       let completions = 0
       const progression: number[] = []
       for (let s = await scope.next(); s !== null; s = await scope.next()) {
-        if (s.kind === 'down') continue
-        const out = s.out as unknown as StrategyShotResult
+        const out = stepOutput<StrategyShotResult>(s, failedSteps)
+        if (!out) continue
         completions += out.completions
         if (out.score > best) best = out.score
         if (out.total > 0 && out.passes === out.total) bestResolved = true
         progression.push(best)
       }
-      if (best < 0) return { kind: 'blocked', blockers: ['breadth: every rollout went down'] }
+      if (best < 0) {
+        const reasons = failedSteps.map(({ step, reason }) => `${step}: ${reason}`)
+        return { kind: 'blocked', blockers: ['breadth: every rollout went down', ...reasons] }
+      }
       return {
         kind: 'done',
         deliverable: {
@@ -844,6 +890,7 @@ export function breadthStrategy(
           progression,
           shots: opened,
           scoring: 'final',
+          failedSteps,
         },
       }
     },
@@ -887,7 +934,7 @@ export async function runAgentic<Result extends StrategyResult = StrategyResult>
   const workerProfile = exactAgenticProfile(opts.workerProfile, 'runAgentic worker')
   requiredProfileModel(workerProfile, 'runAgentic worker')
   const analystProfile = exactAgenticProfile(
-    opts.analystProfile ?? workerProfile,
+    analystProfileOf({ ...opts, workerProfile }),
     'runAgentic analyst',
   )
   requiredProfileModel(analystProfile, 'runAgentic analyst')

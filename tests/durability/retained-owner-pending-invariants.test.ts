@@ -282,8 +282,8 @@ async function runProcess(world: World): Promise<'completed' | 'crashed'> {
   const controller = new AbortController()
   world.process = controller
   const signal = controller.signal
-  // The owner bookkeeping reads only the scope's identity and its cancellation signal.
-  const scope = { signal } as unknown as Scope<unknown>
+  // The owner bookkeeping reads only the scope's identity, its cancellation signal and its budget.
+  const scope = { signal, budget: {} } as unknown as Scope<unknown>
   registerScopeRetainedOwner(scope, {
     rootId: ROOT,
     nodeId: OWNER,

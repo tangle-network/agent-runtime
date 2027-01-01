@@ -30,21 +30,11 @@ import type { ProviderExecutorScope } from './provider-executor-state'
 /** How long the provider may take to stop a computer or to start it. */
 export const SWITCH_MS = 5 * 60_000
 
-/** The optional pair of an environment whose computer can stop and start again with its files. A
- *  later agent-interface than the pinned one declares it in `AgentEnvironment`. */
-export type SleepingEnvironment = AgentEnvironment & {
-  sleep?(options?: { signal?: AbortSignal }): Promise<{ filesystemId: string }>
-  wake?(options: {
-    filesystemId: string
-    signal?: AbortSignal
-  }): Promise<{ files: 'same' | 'restored'; filesystemId: string }>
-}
-
-type SleepingPair = Required<Pick<SleepingEnvironment, 'sleep' | 'wake'>>
+type SleepingPair = Required<Pick<AgentEnvironment, 'sleep' | 'wake'>>
 
 /** The environment, when it offers the whole pair. */
 export const sleepingPair = (
-  environment: SleepingEnvironment | undefined,
+  environment: AgentEnvironment | undefined,
 ): SleepingPair | undefined =>
   environment?.sleep === undefined || environment.wake === undefined
     ? undefined
@@ -84,7 +74,7 @@ export class KeptComputer {
   /** The running computer behind an environment, when it offers the whole pair. */
   static of(
     provider: string,
-    environment: SleepingEnvironment | undefined,
+    environment: AgentEnvironment | undefined,
     files?: ComputerFiles,
   ): KeptComputer | undefined {
     const pair = sleepingPair(environment)
@@ -102,7 +92,7 @@ export class KeptComputer {
     files: ComputerFiles,
     found: (environment: AgentEnvironment) => void,
   ): KeptComputer {
-    let known: SleepingEnvironment | undefined
+    let known: AgentEnvironment | undefined
     return new KeptComputer(
       { provider: name, environmentId },
       async (signal, fresh) => {

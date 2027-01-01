@@ -290,3 +290,19 @@ export async function persistProviderHarnessTranscript(
     throw error
   }
 }
+
+/** Save the copy that could not be saved. While that fails, the debt keeps the environment. */
+export async function saveTranscriptAgain(scope: ProviderExecutorScope): Promise<void> {
+  const { state } = scope
+  if (state.harnessTranscript.status === 'unavailable') return
+  state.transcriptRepair ??= persistProviderHarnessTranscript(
+    scope,
+    state.transcriptTask,
+    state.transcriptResult,
+  )
+    .catch(() => undefined)
+    .finally(() => {
+      state.transcriptRepair = undefined
+    })
+  await state.transcriptRepair
+}

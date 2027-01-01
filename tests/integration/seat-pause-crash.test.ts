@@ -50,8 +50,14 @@ it.each(['quiescent', 'overrun', 'unpriced'])(
       const context = createFileRunContext(join(directory, 'run'), { withDriver: true })
       const before = (await context.journal.loadTree('seat-crash'))!
       const prefix = before.findLast((event) => event.kind === 'reconciled')
+      // The floor holds the use of settled workers. A lead's own turns are metered instead, and so
+      // are those of the unpriced worker, which is a lead too.
+      const metered = before.flatMap((event) => (event.kind === 'metered' ? [event.spend] : []))
+      const turns = metered.reduce((sum, { iterations }) => sum + iterations, 0)
+      expect(turns).toBe(unpriced ? 2 : 1)
+      expect(metered.some(({ usdKnown }) => usdKnown === false)).toBe(unpriced)
       expect(prefix).toMatchObject({
-        spent: { iterations: unpriced ? 1 : 0 },
+        spent: { iterations: 0 },
         reservation: {
           maxTokens: overrun ? 60 : 0,
           // Beside the known dollar, the lead holds its whole limit: nobody can price the rest.

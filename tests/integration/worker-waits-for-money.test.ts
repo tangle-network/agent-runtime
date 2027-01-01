@@ -18,7 +18,6 @@ import {
   EnvironmentProviderError,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished } from 'vitest'
-import type { SleepingEnvironment } from '../../src/runtime/environment-provider/kept-computer'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { providerAsSandboxClient } from '../../src/runtime/environment-provider/provider-sandbox-adapter'
 import { RunCancellationReason } from '../../src/runtime/supervise/abortable'
@@ -122,7 +121,7 @@ async function service() {
     seen.mostAwake = Math.max(seen.mostAwake, awake.size)
   }
   const filesOf = (id: string): string => replaced.get(id) ?? `the first files of ${id}`
-  const pair = ({ id }: AgentEnvironment): Pick<SleepingEnvironment, 'sleep' | 'wake'> => ({
+  const pair = ({ id }: AgentEnvironment): Pick<AgentEnvironment, 'sleep' | 'wake'> => ({
     sleep: async () => {
       seen.switches.push('sleep')
       const stop = () => void awake.delete(id)

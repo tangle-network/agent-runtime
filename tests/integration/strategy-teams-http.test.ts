@@ -2,11 +2,13 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { uniform } from '@tangle-network/agent-eval/campaign'
+import { openFinalEvidenceLedger } from '@tangle-network/agent-eval/experiment'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import {
   type AgenticSurface,
   type AgenticTask,
+  type ArtifactHandle,
   adaptiveRefine,
   board,
   createVerifierEnvironment,
@@ -69,6 +71,14 @@ const unfinished = {
   audience: 'agent',
   confidence: 0.9,
 }
+
+/** One completion without tools: what an author's or a reviewer's own profile looks like. */
+const writer = (name: string) =>
+  ({
+    name,
+    harness: 'cli-base',
+    model: { provider: 'tangle-router', default: model, metadata: { stream: false } },
+  }) as AgentProfile
 
 /**
  * A loopback protocol fixture answers the worker and the analyst; fetch, the tool loop, the
@@ -138,12 +148,14 @@ async function serve(options: FixtureOptions = {}) {
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('HTTP fixture did not bind')
 
+  // A shot gets a frozen copy of the handle, so the live artifact is found by its id.
   const artifacts: Array<{ lines: number[]; closed: boolean }> = []
+  const live = ({ id }: ArtifactHandle) => artifacts[Number(id.split('-')[1]) - 1]!
   const surface: AgenticSurface = {
     name: 'lines',
     async open() {
       artifacts.push({ lines: [], closed: false })
-      return { id: `artifact-${artifacts.length}`, surface: 'lines', ctx: artifacts.at(-1) }
+      return { id: `artifact-${artifacts.length}`, surface: 'lines' }
     },
     async tools() {
       return [
@@ -151,13 +163,13 @@ async function serve(options: FixtureOptions = {}) {
       ]
     },
     async call(handle, _name, { line }) {
-      ;(handle.ctx as { lines: number[] }).lines.push(line as number)
+      live(handle).lines.push(line as number)
       return `appended ${line}`
     },
     async score({ id }, handle) {
       seen.checks += 1
       const total = options.needed ?? 10
-      const { lines, closed } = handle.ctx as { lines: number[]; closed: boolean }
+      const { lines, closed } = live(handle)
       if (closed) throw new Error('the artifact is closed')
       const { length } = lines
       const passes = Math.min(total, options.passes?.(length, seen.checks, id) ?? length)
@@ -165,7 +177,7 @@ async function serve(options: FixtureOptions = {}) {
       return { passes, total, errored: 0 }
     },
     async close(handle) {
-      ;(handle.ctx as { closed: boolean }).closed = true
+      live(handle).closed = true
     },
   }
   const worker = {
@@ -279,6 +291,56 @@ it('says when a reviewer ended the work with shots left', async () => {
   expect((await run(adaptiveRefine, 3, { needed: 1 })).result.shots).toBe(1)
 })
 
+it('reviews with the worker profile of a benchmark, whose models answer one question first', async () => {
+  // The worker's tools and turn limit belong to its shots: neither the question nor a review has them.
+  const { worker, surface, requests } = await serve()
+  const report = await runBenchmark({
+    environment: surface,
+    tasks: [task],
+    worker,
+    strategies: [refine],
+    budget: 2,
+  })
+  expect(requests[0]!.messages.at(-1)!.content).toBe('Reply OK.')
+  const cell = report.perTask[0]!.cells!.refine!
+  expect(cell).toMatchObject({ shots: 2, stopped: 'budget' })
+  expect(cell.failedSteps).toBeUndefined()
+})
+
+it('names the review, handoff or note that failed', async () => {
+  // A named analyst is used as it is, and one completion cannot use a limit of turns.
+  const analystProfile = { ...writer('analyst'), model: profile.model }
+  const { worker, surface } = await serve()
+  const strategies = [refine, adaptiveRefine, relay, board({ members: 2 })]
+  const report = await runBenchmark({
+    environment: surface,
+    tasks: [task],
+    worker: { ...worker, analystProfile },
+    strategies,
+    budget: 3,
+    modelPreflight: false,
+  })
+  const shots = { refine: 1, adaptiveRefine: 1, relay: 3, 'board-2': 3 }
+  for (const [name, count] of Object.entries(shots)) {
+    const cell = report.perTask[0]!.cells![name]!
+    expect(cell.shots, name).toBe(count)
+    expect(cell.failedSteps, name).toHaveLength(
+      name === 'refine' || name === 'adaptiveRefine' ? 1 : 2,
+    )
+    for (const { step, reason } of cell.failedSteps!) {
+      expect(step, name).toMatch(/^analyst:\d+$/)
+      expect(reason, name).toContain('maxTurns requires the router-tools backend')
+    }
+  }
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  onTestFinished(() => log.mockRestore())
+  printBenchmarkReport(report)
+  const printed = log.mock.calls.flat().join('\n')
+  for (const name of Object.keys(shots)) {
+    expect(printed).toContain(`${name}: 1/1 runs had a step that failed, first analyst:`)
+  }
+})
+
 /** Uses every shot on one artifact, and leaves it open or does not wait for it to close. */
 const peak = (name: string, leave: 'open' | 'closing') =>
   defineStrategy(name, async ({ surface, task: t, budget, shot }) => {
@@ -332,6 +394,8 @@ async function evolve(module: string) {
     module: `\`\`\`ts\n${module}\n\`\`\``,
     passes: (lines, _check, id) => [0, 6 - (Number(id.split('-')[1]) % 2), 8, 2][lines]!,
   })
+  const outDir = await moduleDir()
+  const executionRef = `sha256:${'0'.repeat(64)}` as const
   const tasks = (split: string, count: number) =>
     Array.from({ length: count }, (_, i) => ({ ...task, id: `${split}-${i}` }))
   return runStrategyEvolution({
@@ -347,10 +411,15 @@ async function evolve(module: string) {
       generalization: 'new-units',
       minimumEffect: 0.1,
     },
-    executionRef: `sha256:${'0'.repeat(64)}`,
+    finalEvidence: {
+      ledger: openFinalEvidenceLedger({ path: join(outDir, 'final-evidence.jsonl') }),
+      requestId: 'evolve',
+      evaluatorDigest: executionRef,
+    },
+    executionRef,
     worker,
     author: {
-      profile: { ...profile, name: 'strategy-author' },
+      profile: writer('strategy-author'),
       executor: {
         backend: 'router',
         routerBaseUrl: worker.routerBaseUrl,
@@ -359,7 +428,7 @@ async function evolve(module: string) {
     },
     maxExpansions: 1,
     allocation: uniform(),
-    outDir: await moduleDir(),
+    outDir,
     modelPreflight: false,
   })
 }

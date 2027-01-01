@@ -38,6 +38,7 @@ import {
 } from './retained-executor'
 import { ownerWorkspaceRetentionFailures } from './retained-owner-evidence'
 import type { ScopeArgs } from './scope'
+import { movedBySeat } from './scope-owner-materialization'
 import { detachedSnapshot, shareParsedStrings } from './snapshot'
 import { assertValidSpend } from './spend-validation'
 import { releasedChildPayload, terminalDownEvent } from './terminal-record'
@@ -712,14 +713,16 @@ async function assertRecordedResult(
   opts: ResumeStores,
 ): Promise<void> {
   const before = events.slice(0, events.indexOf(result))
-  const receipt = [...before]
+  const materialized = [...before]
     .reverse()
-    .find((event) => event.kind === 'materialized' || event.kind === 'seat-materialized')?.receipt
+    .find((event) => event.kind === 'materialized' || event.kind === 'seat-materialized')
+  const receipt = materialized?.receipt
   const binding = [...before].reverse().find((event) => event.kind === 'execution-bound')?.binding
   if (
     receipt?.status !== 'known' ||
     binding?.status !== 'known' ||
-    receipt.runtime !== node.runtime ||
+    (receipt.runtime !== node.runtime &&
+      !movedBySeat(before.slice(0, before.indexOf(materialized!)), receipt.runtime)) ||
     receipt.authoredProfileDigest !== node.identity?.profileDigest ||
     binding.materializationReceiptDigest !== canonicalCandidateDigest(receipt)
   ) {

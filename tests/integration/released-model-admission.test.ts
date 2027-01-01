@@ -166,7 +166,7 @@ async function managerFixture(
     const blobs = new FileResultBlobStore(join(directory, 'blobs'))
     const provider = selectingProvider(join(directory, 'provider.json'), dispatched, operator)
     const { signal } = new AbortController()
-    const scope = { signal } as unknown as Scope<unknown>
+    const scope = { signal, budget: {} } as unknown as Scope<unknown>
     let diesAt: string | undefined
     const durable: SpawnJournal = {
       loadTree: (root) => journal.loadTree(root),

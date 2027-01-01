@@ -116,7 +116,7 @@ export interface WorkerProgress {
    *  leads a team, the newest activity anywhere in that team counts, its own turns included. */
   readonly lastActivityAt: number
   readonly idleMs: number
-  /** Live, not waiting for a worker slot or a machine, and idle past `stallAfterMs`. */
+  /** Live, its work not ended, not waiting for a slot or a machine, and idle past `stallAfterMs`. */
   readonly stalled: boolean
   readonly stallAfterMs: number
   /** Metered iterations so far (the executor's own count when it reports one). */
@@ -190,6 +190,8 @@ export interface ScopeProgressInput {
   readonly machineWait?: MachineWait
   /** It waits for its payer's money, which no steer or cancel brings sooner. */
   readonly waitsForMoney?: boolean
+  /** Its agent is done, and Runtime saves and checks the work. */
+  readonly turnEnded?: boolean
   readonly startedAt: number
   readonly lastActivityAt: number
   readonly turns: number
@@ -232,12 +234,13 @@ export function readWorkerProgress(
     // Only a LIVE worker can stall; a settled one is simply finished, and a queued one has not
     // started: it waits for a worker slot, which no steer or cancel would free any sooner. One
     // without a machine cannot work either, nor can one without money: a lead woken for it would
-    // only be refused too.
+    // only be refused too. Nor does one stall whose agent is done: what is left is Runtime's work.
     stalled:
       live &&
       scope.status !== 'queued' &&
       scope.machineWait === undefined &&
       scope.waitsForMoney !== true &&
+      scope.turnEnded !== true &&
       idleMs > stallAfterMs,
     stallAfterMs,
     turns: executor?.turns ?? scope.turns,

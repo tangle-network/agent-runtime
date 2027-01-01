@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import type {
   AgentEnvironment,
   AgentEnvironmentEvent,
@@ -66,8 +67,6 @@ it.each([
     }
     const native = nativeSeatProvider(directory, { recordOutput: true })
     const made = new Set<string>()
-    // Runtime remembers an unproven close by provider and id, so no two cases may share an id.
-    const ownIds = basename(directory)
     const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
       ...environment,
       // Without retained control, the worker's turn streams and closes the machine at its end.
@@ -110,8 +109,9 @@ it.each([
         }
       },
       create: async (input) => {
-        // Runtime gives a streamed turn's create no key.
-        const idempotencyKey = input.idempotencyKey ?? `${ownIds}-${made.size}`
+        // Runtime gives a streamed turn's create no key. Runtime remembers by id, in this process,
+        // that a machine closed without proof, so no two cases may share an id, as no provider does.
+        const idempotencyKey = input.idempotencyKey ?? `streamed-${randomUUID()}`
         const environment = await native.create({ ...input, idempotencyKey })
         made.add(environment.id)
         pin(environment.id, input)

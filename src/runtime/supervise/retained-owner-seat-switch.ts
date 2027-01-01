@@ -16,6 +16,7 @@ import {
   reconcileScopeRetainedOwnerEnvironment,
 } from './retained-owner-environment-recovery'
 import {
+  environmentIdsAt,
   ownerWorkspaceRetentionFailures,
   reconcileOwnerWorkspaceBeforeReuse,
   unusableEnvironmentIds,
@@ -158,7 +159,8 @@ export async function releaseRetiredScopeOwnerEnvironments(
       event.kind === 'environment-teardown' && event.destroyed ? [event.environmentId] : [],
     ),
   )
-  const open = [...unusableEnvironmentIds(owned)].filter((id) => !gone.has(id))
+  const here = environmentIdsAt(owned, provider.name)
+  const open = [...unusableEnvironmentIds(owned)].filter((id) => here.has(id) && !gone.has(id))
   if (open.length === 0) return 'released'
   // An unanswered request may have made a snapshot that only its source can find and delete.
   const checkpoints = owned.filter(

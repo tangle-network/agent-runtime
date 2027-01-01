@@ -17,6 +17,7 @@ import {
   captureProviderHarnessTranscript,
   holdsUnsavedWholeTranscript,
   persistProviderHarnessTranscript,
+  saveTranscriptAgain,
 } from './provider-harness-transcript'
 
 /** The environment id the latest durable admission names, when creation got that far. */
@@ -46,6 +47,8 @@ export async function destroyExecutorEnvironment(
       detail: 'native stop unconfirmed; source preserved',
       permanent: true,
     }
+  // Before the cached refusal: a transcript that is saved now opens the way for the delete.
+  if (state.transcriptPersistenceFailed) await saveTranscriptAgain(scope)
   if (state.workspaceCleanupPromise !== undefined) return await state.workspaceCleanupPromise
   const cleanupPromise = attemptDestroy(scope, cleanupSignal)
   let cleanupReference!: Promise<TeardownAnswer>

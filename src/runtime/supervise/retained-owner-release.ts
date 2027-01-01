@@ -30,7 +30,11 @@ import {
   pendingCheckpoints,
   reconcileCheckpointRequests,
 } from './retained-owner-checkpoint-requests'
-import { ownerWorkspaceRetentionFailures, unusableEnvironmentIds } from './retained-owner-evidence'
+import {
+  environmentIdsAt,
+  ownerWorkspaceRetentionFailures,
+  unusableEnvironmentIds,
+} from './retained-owner-evidence'
 import { type OwnerState, owners, releaseTimeLeft } from './retained-owner-state'
 import { ownerDriveEnded, scopeRetainedOwnerTurnEnded } from './retained-owner-turn-lifecycle'
 import type { NodeId, Scope, SpawnEvent, UnconfirmedTeardown } from './types'
@@ -135,15 +139,9 @@ async function releaseOwnerEnvironment(
         : [],
     ),
   )
-  const environments = new Set(
-    events.flatMap((event) =>
-      event.id === args.nodeId &&
-      event.kind === 'execution-admitted' &&
-      event.admission.phase === 'environment'
-        ? [event.admission.environmentId]
-        : [],
-    ),
-  )
+  const own = events.filter((event) => event.id === args.nodeId)
+  const environments = environmentIdsAt(own, provider.name)
+  const elsewhere = leftElsewhere(own, provider.name)
   // An admitted process without a result can still be using its source. Establish native state
   // before releasing checkpoints or starting a destroy, including when the owner was reopened.
   const stopDetails = new Map<string, string>()
@@ -386,6 +384,7 @@ async function releaseOwnerEnvironment(
   ]
   return unconfirmed.length > 0 || preserved.length > 0
     ? [
+        ...elsewhere,
         {
           id: args.nodeId,
           label: 'scope owner',
@@ -412,7 +411,42 @@ async function releaseOwnerEnvironment(
         },
         ...checkpointTeardowns,
       ]
-    : checkpointTeardowns
+    : [...elsewhere, ...checkpointTeardowns]
+}
+
+/** What the journal does not show as gone at a provider that this owner moved away from. Only that
+ *  provider can delete it, and this release has another one, so the run's result names it. An
+ *  environment is named as kept: it can hold the only copy of its files, or a turn that runs. */
+function leftElsewhere(own: readonly SpawnEvent[], provider: string): UnconfirmedTeardown[] {
+  const environments = new Map<string, UnconfirmedTeardown>()
+  const checkpoints = new Map<string, UnconfirmedTeardown>()
+  for (const event of own) {
+    if (event.kind === 'execution-admitted' && event.admission.phase === 'environment') {
+      const { provider: at, environmentId } = event.admission
+      if (at !== provider)
+        environments.set(JSON.stringify([at, environmentId]), {
+          id: event.id,
+          label: 'scope owner',
+          runtime: at,
+          status: 'done',
+          kept: [{ provider: at, environmentId, keptFor: 'evidence' }],
+          detail: `its manager moved on to provider ${provider}`,
+        })
+    } else if (event.kind === 'environment-teardown' && event.destroyed)
+      environments.delete(JSON.stringify([event.provider, event.environmentId]))
+    else if (event.kind === 'workspace-checkpoint' && event.provider !== provider) {
+      const { checkpointId } = event.checkpoint
+      checkpoints.set(JSON.stringify([event.provider, event.environmentId, checkpointId]), {
+        id: event.id,
+        label: 'scope owner workspace checkpoint',
+        runtime: event.provider,
+        status: 'done',
+        detail: `checkpoint ${checkpointId} from ${event.environmentId} is left: its manager moved on to provider ${provider}`,
+      })
+    } else if (event.kind === 'workspace-checkpoint-cleanup' && event.confirmed)
+      checkpoints.delete(JSON.stringify([event.provider, event.environmentId, event.checkpointId]))
+  }
+  return [...environments.values(), ...checkpoints.values()]
 }
 
 /**
