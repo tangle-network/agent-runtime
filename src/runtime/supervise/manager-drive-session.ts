@@ -12,6 +12,7 @@ import {
   releaseScopeRetainedOwnerForSeatPause,
 } from './retained-owner-seat-switch'
 import {
+  bindScopeRetainedOwnerProvider,
   consumeScopeRetainedOwnerResult,
   prepareScopeRetainedOwnerSeatSwitch,
   reconcileScopeRetainedOwnerEnvironment,
@@ -243,6 +244,16 @@ export class ManagerDriveSession {
         if (!previous) return
         if (previous.seat === selection.seat) {
           if (resumedFromQuota && !selection.nativeTurnGrant) {
+            // A restarted run is still bound to its first provider. This seat can be at another.
+            if (
+              selection.backend.backend === 'provider' &&
+              providerName(selection.backend) !== this.providerName
+            ) {
+              const { provider, registry } = selection.backend
+              const there = resolveAgentEnvironmentProvider(provider, registry)
+              const place = scopeEnvironmentPlace(scope)
+              bindScopeRetainedOwnerProvider(scope, place?.provider(there) ?? there)
+            }
             const prior = await reconcileScopeRetainedOwnerEnvironment(scope, 'seat-reset')
             if (prior.state === 'lost' && prior.checkpointId)
               return { sourceEnvironmentId: prior.environmentId, checkpointId: prior.checkpointId }

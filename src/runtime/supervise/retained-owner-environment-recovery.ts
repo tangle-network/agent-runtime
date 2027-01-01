@@ -237,7 +237,13 @@ export async function reconcileScopeRetainedOwnerEnvironment(
     return { state: 'unknown', environmentId }
   }
   const released = releaseUnderWay(owned, environmentId)
-  if (!provider.get || (need === 'released' && !released)) return unknown()
+  // Another provider knows nothing of this environment: its `null` would read as a loss.
+  if (
+    !provider.get ||
+    continued.admission.provider !== provider.name ||
+    (need === 'released' && !released)
+  )
+    return unknown()
   let environment: Awaited<ReturnType<NonNullable<AgentEnvironmentProvider['get']>>>
   let terminalStatus: 'failed' | 'expired' | undefined
   let status: string | undefined

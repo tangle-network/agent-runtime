@@ -14,7 +14,9 @@ import { EarlierCredentialHeldError } from './coordination-credentials'
 import type { CoordinationMcpHandle } from './coordination-mcp'
 import { errMessage, errorHttpStatus, refusedOutright } from './error-message'
 import type { ExecutorConfig } from './runtime'
+import { recordScopeOwnerSecretLeft } from './scope-capabilities'
 import type { DriverSessionState } from './supervise-driver-session'
+import type { Scope } from './types'
 
 export const peerMailMcpAlias = 'agent-runtime-peer-mail'
 
@@ -56,13 +58,6 @@ export async function storeCoordinationSecret(
   }
   let revision: string | undefined,
     adopted = false
-  // A manager that moved renews only the secret of the provider it runs on now. Its end still
-  // deletes the other one.
-  for (const other of secrets.values()) {
-    if (other.provider === provider.name) continue
-    other.ready = false
-    await other.stop()
-  }
   const prior = secrets.get(name)
   if (prior?.binding === bind && prior.ready) return prior.policy
   // One that never became ready may have reached the store without an answer. The next offer has the
@@ -142,6 +137,27 @@ export async function storeCoordinationSecret(
       throw new AggregateError([cause, cleanup], 'coordination binding and cleanup failed')
     })
     throw cause
+  }
+}
+
+/**
+ * A manager that moved to `provider` gives up the secrets it stored elsewhere. Its last turn there is
+ * committed, and after a restart no process would know of them. One that the store does not delete is
+ * named as left, and the manager's end tries it again.
+ */
+export async function leaveOtherProviders(
+  scope: Scope<unknown>,
+  secrets: DriverSessionState['coordinationSecrets'],
+  provider: string,
+): Promise<void> {
+  for (const [name, secret] of [...(secrets ?? [])]) {
+    if (secret.provider === provider) continue
+    secret.ready = false
+    // Before the next provider's secret can be bound, and before it holds the bearer in use.
+    await secret.stop()
+    const detail = await deleteCoordinationSecret(secret.release, scope.rootDeadlineAtMs)
+    const row = { provider: secret.provider, name, ...(detail === undefined ? {} : { detail }) }
+    await recordScopeOwnerSecretLeft(scope, row).catch(() => undefined)
   }
 }
 
