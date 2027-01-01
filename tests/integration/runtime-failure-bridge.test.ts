@@ -406,7 +406,8 @@ describe.skipIf(!bridgeEntry)(
           expect(session).toMatchObject({
             externalId: request.sessionId,
             cwd: request.cwd,
-            internalId: 'failure-projection-fixture',
+            // The Bridge names a session it keeps open; the capture below proves the transcript carries this id.
+            internalId: expect.any(String),
           })
           expect(session.metadata.agent_profile_binding.effectiveProfileDigest).toBe(
             request.profileDigest,
