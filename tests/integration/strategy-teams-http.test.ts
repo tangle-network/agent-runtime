@@ -510,6 +510,7 @@ it.each(Object.entries(forgeries))('never ships a module for %s', async (_name, 
 
 it.each([
   ['is cut behind a space', 'no '.repeat(101), 'no '.repeat(100).trimEnd()],
+  ['is cut through an emoji', `${'no '.repeat(99)}no😀`, `${'no '.repeat(99)}no\uFFFD`],
   ['is empty', '', 'an error without a message'],
 ])('goes on when the error of a refused module %s', async (_case, message, refusal) => {
   const throws = `throw new Error(${JSON.stringify(message)})`
