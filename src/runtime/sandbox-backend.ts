@@ -78,7 +78,9 @@ export function buildBackendOptions(
     ...base,
     backend: {
       type: resolveBackendType(profile, overrideBackend),
-      profile,
+      // The Sandbox package lists fewer harnesses than agent-interface. One it cannot run was refused
+      // on the line above.
+      profile: profile as BackendOverride['profile'],
       model: {
         ...overrideBackend?.model,
         provider: profileProvider,

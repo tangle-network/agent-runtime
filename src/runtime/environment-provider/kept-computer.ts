@@ -33,7 +33,9 @@ export const SWITCH_MS = 5 * 60_000
 type SleepingPair = Required<Pick<AgentEnvironment, 'sleep' | 'wake'>>
 
 /** The environment, when it offers the whole pair. */
-export const sleepingPair = (environment: AgentEnvironment | undefined): SleepingPair | undefined =>
+export const sleepingPair = (
+  environment: AgentEnvironment | undefined,
+): SleepingPair | undefined =>
   environment?.sleep === undefined || environment.wake === undefined
     ? undefined
     : (environment as SleepingPair)
