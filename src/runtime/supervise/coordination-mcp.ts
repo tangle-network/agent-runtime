@@ -492,6 +492,10 @@ export async function serveCoordinationMcpForManager(
       active = false
       cancelTimer?.()
       await pending
+      // A manager that moves to another provider binds the secret of that one next.
+      if (stopCredentialBinding !== stop) return
+      stopCredentialBinding = undefined
+      refreshBoundCredential = undefined
     }
     stopCredentialBinding = stop
     const mayHoldEarlier = signing !== undefined && earlierWorks && credentials.acceptEarlier()

@@ -23,6 +23,8 @@ import type { Scope, SpawnEvent } from './types'
 export function restoreBefore(
   owned: readonly SpawnEvent[],
   inputIndex: number,
+  /** Only the provider that took a checkpoint can restore it. */
+  provider: string | undefined,
 ): CheckpointEvent | undefined {
   const unusable = unusableEnvironmentIds(owned)
   // Rotation and release delete superseded checkpoints; restore from the newest one whose delete
@@ -34,6 +36,7 @@ export function restoreBefore(
       .filter(
         (event): event is CheckpointEvent =>
           event.kind === 'workspace-checkpoint' &&
+          event.provider === provider &&
           unusable.has(event.environmentId) &&
           !deleted.has(event.checkpoint.checkpointId),
       ),
@@ -64,7 +67,7 @@ export async function scopeRetainedOwnerRestorePoint(scope: Scope<unknown>): Pro
   const state = owners.get(scope)
   if (state === undefined || !(await restoreCapable(state.provider))) return undefined
   const owned = await loadNodeEvents(state.args.journal, state.args.rootId, state.args.nodeId)
-  const latest = restoreBefore(owned, -1)
+  const latest = restoreBefore(owned, -1, state.provider?.name)
   return latest === undefined
     ? undefined
     : {
@@ -182,7 +185,7 @@ export async function reconcileScopeRetainedOwnerEnvironment(
   const lost = async (): Promise<RetainedOwnerEnvironmentState> => {
     if (seatReset) {
       const entries = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
-      const point = restoreBefore(entries, -1)
+      const point = restoreBefore(entries, -1, provider.name)
       if (
         !point ||
         point.environmentId !== environmentId ||

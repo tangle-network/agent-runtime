@@ -5,16 +5,19 @@ import {
   type AgenticTask,
   type AgenticTool,
   type ArtifactHandle,
+  analystProfileOf,
   createStrategyLeaf,
   drainOne,
-  perChild,
   profileTurnLimit,
   refine,
   type ShotTask,
+  type StrategyFailedStep,
   type StrategyMessage,
   type StrategyScoring,
   type StrategyShotResult,
   sample,
+  startStep,
+  stepOutput,
 } from './strategy'
 import type { Agent, Settled } from './supervise/types'
 /**
@@ -357,7 +360,8 @@ export interface StrategyCtx {
    *  used. Shots on separate artifacts may run at once: `Promise.all` gives each caller its own
    *  result. */
   shot(spec?: ShotSpec): Promise<StrategyShotResult | null>
-  /** The firewalled critic reads the trajectory → a steer string, or null on COMPLETE/down. */
+  /** The firewalled critic reads the trajectory → a steer string, or null on COMPLETE/down. The
+   *  result names every step that went down in `failedSteps`. */
   critique(messages: StrategyMessage[]): Promise<string | null>
   /** The RAW analyst channel: the firewalled critic answers `instruction` over the
    *  trajectory verbatim — no findings extraction, so verdict-shaped formats
@@ -426,6 +430,7 @@ export function defineStrategy<Result extends StrategyResult>(
         const steps: Array<Promise<void>> = []
         const closing: Array<Promise<void>> = []
         const failures: unknown[] = []
+        const failedSteps: StrategyFailedStep[] = []
         let opens = 0
         /** The body returned. A step its loose code still asks for does nothing. */
         let ended = false
@@ -496,17 +501,16 @@ export function defineStrategy<Result extends StrategyResult>(
           const child = createStrategyLeaf(
             `analyst:${seq}`,
             'analyst',
-            opts.analystProfile ?? opts.workerProfile,
+            analystProfileOf(opts),
             surface,
             opts,
           )
           seq += 1
           return during(undefined, async () => {
-            const res = scope.spawn(child, asked, { budget: perChild(1), label: child.name })
-            if (!res.ok) return null
+            const handle = startStep(scope, child, asked, 1, failedSteps)
+            if (!handle) return null
             completions += 1
-            const settled = await settlementOf(res.handle.id)
-            return settled.kind === 'down' ? null : (settled.out as unknown as string)
+            return stepOutput<string>(await settlementOf(handle.id), failedSteps) ?? null
           })
         }
         const { workerProfile, analystProfile } = opts
@@ -551,17 +555,14 @@ export function defineStrategy<Result extends StrategyResult>(
             const child = createStrategyLeaf(`shot:${seq}`, 'shot', profile, surface, opts)
             seq += 1
             return during(held, async () => {
-              const res = scope.spawn(
-                child,
-                { task, handle: held?.artifact, ...asked, profile } as ShotTask,
-                { budget: perChild(innerTurns), label: child.name },
-              )
-              if (!res.ok) return null
+              const spec = { task, handle: held?.artifact, ...asked, profile } as ShotTask
+              const started = startStep(scope, child, spec, innerTurns, failedSteps)
+              if (!started) return null
               const at = shotScores.push(undefined) - 1
               if (held) held.worked = true
-              const settled = await settlementOf(res.handle.id)
-              if (settled.kind === 'down') return null
-              const out = settled.out as unknown as StrategyShotResult
+              const settled = await settlementOf(started.id)
+              const out = stepOutput<StrategyShotResult>(settled, failedSteps)
+              if (!out) return null
               shotScores[at] = out.score
               completions += out.completions
               // A shot without a handle opened and closed its own artifact, so this check is final.
@@ -608,6 +609,7 @@ export function defineStrategy<Result extends StrategyResult>(
             score: verifiedScore,
             resolved: verifiedResolved,
             scoring,
+            failedSteps,
           },
         }
       },

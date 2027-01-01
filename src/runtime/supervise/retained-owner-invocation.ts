@@ -600,7 +600,9 @@ export async function prepareScopeRetainedOwnerTask(
             event.admission.controlRef.environmentId === restored.environmentId,
         )
     const point =
-      capable && state.priorSession === undefined ? restoreBefore(owned, inputIndex) : undefined
+      capable && state.priorSession === undefined
+        ? restoreBefore(owned, inputIndex, state.provider?.name)
+        : undefined
     if (
       required &&
       !consumed &&

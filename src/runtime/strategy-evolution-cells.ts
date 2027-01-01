@@ -137,7 +137,11 @@ async function runStrategyCell(
     outcome: {
       status: 'passed',
       score: run.score,
-      metrics: { resolved: run.resolved ? 1 : 0, shots: run.shots },
+      metrics: {
+        resolved: run.resolved ? 1 : 0,
+        shots: run.shots,
+        ...(run.failedSteps ? { failedSteps: run.failedSteps.length } : {}),
+      },
     },
   }
 }
