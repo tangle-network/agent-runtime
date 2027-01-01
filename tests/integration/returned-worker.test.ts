@@ -521,6 +521,7 @@ it.each<{
   named?: true
   first?: string
   after?: string
+  meanwhile?: 'its computer was deleted'
   kept?: string[]
   ended?: string
 }>([
@@ -567,6 +568,24 @@ it.each<{
     named: true,
     ended: 'It had not begun',
   },
+  // Its provider deleted the computer between the processes: before its start, or as it waited for
+  // money.
+  {
+    left: 'called-back',
+    meanwhile: 'its computer was deleted',
+    state: ['writer asleep'],
+    turns: ['Write it.'],
+    named: true,
+    ended: 'is gone at its provider',
+  },
+  {
+    left: 'refused',
+    meanwhile: 'its computer was deleted',
+    state: ['writer asleep'],
+    turns: ['Write it.'],
+    named: true,
+    ended: 'is gone at its provider',
+  },
   // Its turn was on the way, so the next process sends the same one, which tells of the rebuild.
   {
     left: 'rebuilt',
@@ -579,17 +598,19 @@ it.each<{
     named: true,
   },
 ])(
-  'a manager process that dies leaves no computer of its finished worker ($left) $after',
+  'a manager process that dies leaves no computer of its finished worker ($left) $after $meanwhile',
   { timeout: 90_000 },
-  async ({ left, state, turns, named, first, after = 'resume', kept = [], ended }) => {
+  async ({ left, state, turns, named, first, after = 'resume', meanwhile, kept = [], ended }) => {
     const directory = await freshDirectory()
     const died = await runProcess(directory, left)
     expect(died.signal, died.out).toBe('SIGKILL')
-    const { service, context } = sleepingComputers(directory)
+    const { service, provider, context } = sleepingComputers(directory)
     // What the test is about: the journal says finished, and its computer still stands.
     const before = (await context.journal.loadTree('root')) ?? []
     expect(before.map(({ kind }) => kind)).toContain('settled')
     expect(states(service)).toEqual(state)
+    if (meanwhile !== undefined)
+      for (const id of Object.keys(service.computers())) await (await provider.get!(id))!.destroy!()
 
     const next = await runProcess(directory, after)
     expect(next.code, next.out).toBe(0)
@@ -600,7 +621,9 @@ it.each<{
     >
     if (first !== undefined) expect(said.asked[0]).toBe(first)
     if (ended !== undefined)
-      expect(said.ended.find((line) => line.includes(' down for good: '))).toContain(ended)
+      expect(said.ended).toContainEqual(
+        expect.stringMatching(new RegExp(` down for good: [^]*${ended}`)),
+      )
     const sent = service.turns()
     expect(sent.map(({ prompt }) => prompt)).toEqual(turns)
     // The next process knows which files the computer has to come back with.

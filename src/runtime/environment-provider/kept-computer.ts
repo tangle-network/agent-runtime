@@ -30,8 +30,8 @@ import type { ProviderExecutorScope } from './provider-executor-state'
 /** How long the provider may take to stop a computer or to start it. */
 export const SWITCH_MS = 5 * 60_000
 
-/** The optional pair of an environment whose computer can stop and start again with its files, as
- *  `AgentEnvironment` declares it from agent-interface 5.11.0 on. No earlier release has it. */
+/** The optional pair of an environment whose computer can stop and start again with its files. A
+ *  later agent-interface than the pinned one declares it in `AgentEnvironment`. */
 export type SleepingEnvironment = AgentEnvironment & {
   sleep?(options?: { signal?: AbortSignal }): Promise<{ filesystemId: string }>
   wake?(options: {
@@ -107,7 +107,10 @@ export class KeptComputer {
       { provider: name, environmentId },
       async (signal, fresh) => {
         if (known === undefined || fresh) {
-          known = (await provider.get?.(environmentId, { signal })) ?? undefined
+          const environment = await provider.get?.(environmentId, { signal })
+          // Not the same as one without the pair, which runs all the time.
+          if (environment === null) throw new Error('its provider has it no longer')
+          known = environment
           if (known !== undefined) found(known)
         }
         return sleepingPair(known)
@@ -239,14 +242,17 @@ export function computerOf(
 const refusedToStart = (error: unknown): boolean =>
   unaffordableSignal(error) !== undefined || refusedForRoom(error)
 
-/** Why no later wake can succeed after this failure: the computer came back with other files than
- *  the last stop left, or its provider has it no longer. Any other failure can pass. */
+/** Why no later wake can succeed: the computer came back with other files than the last stop left,
+ *  or its provider has it no longer. */
+export type LostComputer = 'other files' | 'gone'
+
+/** Whether this failure to wake is for good. Any other failure can pass. */
 export async function lostComputer(
   provider: AgentEnvironmentProvider,
   { at, state }: KeptComputer,
   error: unknown,
   signal: AbortSignal,
-): Promise<'other files' | 'gone' | undefined> {
+): Promise<LostComputer | undefined> {
   if (isEnvironmentProviderError(error) && error.code === 'conflict') return 'other files'
   // A lookup could start a computer that sleeps.
   if (state === 'stopped') return undefined
