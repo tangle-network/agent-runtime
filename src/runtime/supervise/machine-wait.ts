@@ -23,10 +23,11 @@ export type MachineReport =
   /** The execution runs: on its machine, or in a process that needs none. */
   | { readonly state: 'ready' }
 
-/** A worker whose reachability changed: refused its first machine, or able to receive messages. */
+/** A worker whose reachability changed: refused its first machine, held until its model seat
+ *  reopens (the time is on its node), or able to receive messages. */
 export interface WorkerReach {
   readonly id: NodeId
-  readonly state: 'refused' | 'reachable'
+  readonly state: 'refused' | 'seat-paused' | 'reachable'
   /** The wait so far, or the one that just ended. Absent for a worker that never waited. */
   readonly wait?: MachineWait
 }

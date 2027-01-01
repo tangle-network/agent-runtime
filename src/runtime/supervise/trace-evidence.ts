@@ -18,6 +18,7 @@ import {
 } from '@tangle-network/agent-eval/traces'
 import { contentAddressInSlices } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
+import { evidenceStore } from './run-persistence'
 import { detachedCopy } from './snapshot'
 import type { TraceSource } from './trace-source'
 import type { ResultBlobStore, WorkerTraceEvidence } from './types'
@@ -94,7 +95,7 @@ export async function captureWorkerTraceEvidence(
     return unavailable('invalid-tool-spans')
   }
   try {
-    await blobs.put(traceRef, artifact)
+    await evidenceStore(blobs).put(traceRef, artifact)
   } catch {
     return unavailable('trace-persistence-failed')
   }

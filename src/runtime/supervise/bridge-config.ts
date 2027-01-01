@@ -80,7 +80,8 @@ export interface BridgeSeam {
    * `toolCallSpans: true` on the model's route (`GET /v1/capabilities?model=`): its stream reports
    * each tool call at start and end. Every turn on a route that does not is refused before
    * dispatch, since a long tool would read as silence.
-   * Absent, such a route takes the run's `model-silence-seconds` limit and any other route has none.
+   * Absent, such a route takes the run's `model-silence-seconds` limit, and any other route the
+   * longer `open-tool-silence-seconds`, because its silence may be a tool.
    */
   modelSilenceMs?: number
   /** Stable, caller-owned cli-bridge session id for harness-side resume. Defaults

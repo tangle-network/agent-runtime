@@ -23,6 +23,7 @@ import {
   resolveHarnessTranscriptCapture,
 } from './retained-harness-transcript'
 import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs, setLimitTimeout } from './runtime-limits'
+import { evidenceStore } from './supervise/run-persistence'
 import type { ExecutorNodeContext, ResultBlobStore } from './supervise/types'
 
 const {
@@ -668,7 +669,7 @@ export async function persistHarnessTranscript(
       : parseRetainedHarnessTranscript(capture.descriptor)
   const transcriptRef = contentAddress(artifact)
   try {
-    await blobs.put(transcriptRef, artifact)
+    await evidenceStore(blobs).put(transcriptRef, artifact)
   } catch {
     return unavailable('transcript-persistence-failed')
   }

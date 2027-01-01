@@ -412,6 +412,8 @@ export class EnvironmentPlace {
   private reserved = false
   /** Its run ended, and nothing asks for what is put here afterwards. */
   ended = false
+  /** The node that goes on in its environment. */
+  private heir: EnvironmentPlace | undefined
 
   constructor(
     private readonly state: AllocatorState,
@@ -553,6 +555,8 @@ export class EnvironmentPlace {
   /** This environment sleeps: it keeps its files, and gives its place to another. */
   sleep(at: EnvironmentRef): void {
     const entry = [...this.entries.values()].find((known) => sameEnvironment(known, at))
+    // A stop that this node asked for can be confirmed after another node took the environment.
+    if (entry === undefined) this.heir?.sleep(at)
     if (entry === undefined || entry.asleep) return
     entry.asleep = true
     this.state.held -= 1
@@ -623,6 +627,8 @@ export class EnvironmentPlace {
     for (const [key, entry] of this.entries) to.entries.set(key, entry)
     this.entries.clear()
     this.dropOffers()
+    this.heir = to
+    to.heir = undefined
   }
 
   private dropOffers(): void {

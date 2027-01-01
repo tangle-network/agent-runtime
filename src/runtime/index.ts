@@ -464,6 +464,7 @@ export {
   type RunAgenticOptions,
   refine,
   runAgentic,
+  type StrategyFailedStep,
   type StrategyMessage,
   type StrategyScoring,
   type StrategyShotResult,

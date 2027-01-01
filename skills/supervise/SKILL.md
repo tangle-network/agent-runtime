@@ -36,6 +36,7 @@ A research director also carries the [research authoring reference](../profile-a
    Record which finding changed an assignment, profile, claim, or check; give an evidence-backed reason for rejecting it.
 4. Inspect quiet or stalled workers with `observe_agent` before steering them.
    A worker with `waitingForMachine` has no machine and does no work yet. Wait, cancel it, ask for a smaller machine or do the work yourself; a message you send it is held until it starts.
+   A worker with `gate: "seat"` waits for a model account until `resumeAt` and reads nothing before then. With `willRunInThisRun: false` it will not run in this run: cancel it or do the work yourself, and do not steer it.
    Correct an observed wrong path, missing requirement, or new evidence.
 5. Check each returned artifact before using it.
    Preserve failed attempts and change the profile or assignment when evidence supports another attempt.

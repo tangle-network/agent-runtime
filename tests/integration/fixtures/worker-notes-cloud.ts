@@ -49,7 +49,6 @@ interface Run {
   /** The harness waits to repeat a failed model call: it takes no note, and its turn runs on. */
   retrying: boolean
   ended: boolean
-  done?: true
 }
 
 const scenario = process.argv[2] as NoteScenario
@@ -205,6 +204,11 @@ function end(name: string, error?: string): void {
   finish(run, error === undefined ? { text: `The ${name} is done.` } : { error })
 }
 const notes = (count: number) => until(() => state.steers.length >= count)
+/** A note with this text reached the lead's turn. */
+const told = (text: string) =>
+  until(() =>
+    state.steers.some(({ answer, message }) => answer === 'queued' && message.includes(text)),
+  )
 
 const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
   async ends(lead) {
@@ -280,12 +284,13 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
   async silent(lead) {
     lead.says('I divide the work.')
     await lead.spawn('hull')
-    await lead.runs('bash', () => notes(1))
+    await lead.runs('bash', () => told('no activity'))
     lead.says('I leave it.')
     await lead.runs('bash', async () => {
+      // Time enough to name the same silence again.
       await delay(3_000)
       end('hull')
-      await notes(2)
+      await told('finished')
     })
     lead.says('It ended after all.')
     await lead.submits()
@@ -311,9 +316,17 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
   async 'silent-worker'(lead) {
     lead.says('I divide the work.')
     await lead.spawn('hull')
-    await lead.runs('bash', () =>
-      until(() => runs.some((run) => nameOf(run) === 'hull' && run.done)),
-    )
+    // Its run ends before Runtime has settled it, and until then a submission is refused.
+    await lead.runs('bash', () => notes(1))
+    lead.says('The hull is done.')
+    await lead.submits()
+  },
+  async 'silent-start'(lead) {
+    // Its own subagent is open all the time, so only its worker can be cut.
+    await lead.runs('task', async () => {
+      await lead.spawn('hull')
+      await notes(1)
+    })
     lead.says('The hull is done.')
     await lead.submits()
   },
@@ -354,15 +367,15 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
 /** Several times the silence bound the test sets. */
 const QUIET_MS = 5_000
 
-/** A worker whose model works, goes silent, and finishes when its session is continued. */
+/** A worker whose model goes silent, after a tool call or before its first one, and finishes when its
+ *  session is continued. */
 async function silentWorker(worker: Lead): Promise<void> {
   if (worker.turn === 1) {
-    await worker.runs('bash', () => delay(QUIET_MS))
+    if (scenario === 'silent-worker') await worker.runs('bash', () => delay(QUIET_MS))
     worker.says('Next I will')
     await new Promise(() => undefined)
   }
   finish(worker.run, { text: 'The hull is done.' })
-  worker.run.done = true
 }
 
 /** Whether this note names the worker with this label or its id. */
@@ -430,7 +443,8 @@ function dispatch(box: Box, executionId: string, input: Fields, response: Server
       )
     }
   }
-  if (scenario === 'silent-worker' && nameOf(run) === 'hull' && run.frames.length === 1) {
+  const silent = scenario === 'silent-worker' || scenario === 'silent-start'
+  if (silent && nameOf(run) === 'hull' && run.frames.length === 1) {
     const turn = runs.filter((candidate) => nameOf(candidate) === 'hull').length
     void silentWorker(new Lead(run, turn))
   }
@@ -600,6 +614,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (!match || !box) return json(response, 503, { error: { message: 'not in this fixture' } })
   if (match[2] !== undefined) return runtime(box, match[2], url, request, response)
   if (request.method === 'DELETE') {
+    if (scenario === 'silent' && state.closingAt === undefined) {
+      // The worker has ended, and its box takes several times the silence bound to go.
+      state.closingAt = Date.now()
+      await delay(6_000)
+    }
     box.gone = true
     return json(response, 200, { id: box.id, outcome: 'destroyed', removal: 'complete' })
   }

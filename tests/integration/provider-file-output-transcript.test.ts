@@ -20,6 +20,7 @@ import { createFileRunContext, createSupervisor } from '../../src/runtime'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { RetainedExecutionPendingError } from '../../src/runtime/supervise/retained-executor'
 import { RELEASE_DESTROY_MS } from '../../src/runtime/supervise/retained-owner-release'
+import type { UsageEvent } from '../../src/runtime/supervise/types'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
@@ -163,7 +164,7 @@ it('keeps an accepted file turn pending when its transcript write fails', async 
       ended = resolve
     })
     const runId = 'native-file-output'
-    // Any failed store write seals this controller's persistence (guardRunPersistence), so the
+    // A failed write of this record seals the controller's persistence (guardRunPersistence), so the
     // run itself ends unavailable; the retained turn underneath must still end pending.
     const run = createSupervisor().run(
       {
@@ -389,19 +390,28 @@ it.each([true, false])(
   },
 )
 
-// The estimate is reported as the turn settles. The check that follows throws, and the accepted
-// file settles the same turn once more.
-it('counts a price estimate once when an accepted file outlives a check that throws', async () => {
+// The estimate is reported as the turn settles. The evidence write that follows fails, and the
+// accepted file settles the same turn once more.
+it('counts a price estimate once when an accepted file outlives a failed write', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'provider-file-output-estimate-'))
   try {
     const base = durableRetainedProvider(join(directory, 'provider.json'))
     let executor: ReturnType<ReturnType<typeof providerAsExecutor>> | undefined
+    let streamed!: () => void
+    const streamEnded = new Promise<void>((resolve) => {
+      streamed = resolve
+    })
     const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
       ...environment,
       session: (...args) => {
         const session = environment.session!(...args)
         return {
           ...session,
+          // The exact result ends the observation, so it follows the last frame.
+          result: async (options) => {
+            await streamEnded
+            return session.result(options)
+          },
           async *events(options) {
             await executor!.withFileOutput!({ summary: 'done' }, async (prepared, onAccepted) => {
               onAccepted()
@@ -413,6 +423,7 @@ it('counts a price estimate once when an accepted file outlives a check that thr
               data: { usageMode: 'delta', estimatedCostUsd: 0.25 },
               usage: { inputTokens: 3, outputTokens: 2 },
             }
+            streamed()
             yield { type: 'result', data: { finalText: 'report written', success: true } }
           },
         }
@@ -454,17 +465,23 @@ it('counts a price estimate once when an accepted file outlives a check that thr
         return environment && wrap(environment)
       },
     }
-    let checks = 0
-    const createExecutor = providerAsExecutor(provider, {
-      validator: {
-        validate: async () => {
-          checks += 1
-          throw new Error('the check broke')
-        },
-      },
-    })
+    const createExecutor = providerAsExecutor(provider, {})
     const context = createFileRunContext(join(directory, 'run'))
-    const result = await createSupervisor().run(
+    const put = context.blobs.put.bind(context.blobs)
+    let refused = 0
+    context.blobs.put = async (ref, value) => {
+      if (value !== null && typeof value === 'object' && 'content' in value && 'events' in value) {
+        refused += 1
+        throw new Error('evidence store unavailable')
+      }
+      return put(ref, value)
+    }
+    const costs: UsageEvent[] = []
+    let ended!: () => void
+    const turnEnded = new Promise<void>((resolve) => {
+      ended = resolve
+    })
+    const run = createSupervisor().run(
       {
         name: 'root',
         async act(_task, scope) {
@@ -477,14 +494,27 @@ it('counts a price estimate once when an accepted file outlives a check that thr
               }),
               harness: null,
               executorFactory: (...args: Parameters<typeof createExecutor>) => {
-                executor = createExecutor(...args)
-                return executor
+                const created = createExecutor(...args)
+                executor = created
+                return {
+                  ...created,
+                  async *execute(task: unknown, signal: AbortSignal) {
+                    try {
+                      for await (const event of created.execute(task, signal)) {
+                        if (event.kind === 'cost') costs.push(event)
+                        yield event
+                      }
+                    } finally {
+                      ended()
+                    }
+                  },
+                }
               },
             },
           }
           const budget = { maxIterations: 1, maxTokens: 100 }
           expect(scope.spawn(agent, 'write the report', { budget }).ok).toBe(true)
-          await scope.next()
+          await turnEnded
           return 'finished'
         },
       },
@@ -499,14 +529,11 @@ it('counts a price estimate once when an accepted file outlives a check that thr
         budget: { maxIterations: 2, maxTokens: 200 },
       },
     )
-    const events = (await context.journal.loadTree('estimate')) ?? []
-    const stored = events.flatMap((event) =>
-      event.kind === 'execution-result' ? [event.spent] : [],
-    )
-    const once = { usd: 0.25, usdEstimated: 0.25, usdKnown: false }
-    expect(checks).toBe(1)
-    expect(stored, 'the stored result').toMatchObject([once])
-    expect(result.spentTotal, 'the ledger').toMatchObject({ usd: 0.25 })
+    // A failed store write seals the run's record, so the run ends unavailable.
+    await expect(run).rejects.toBeInstanceOf(RuntimeRunStateError)
+    await turnEnded
+    expect(refused).toBe(1)
+    expect(costs).toMatchObject([{ usd: 0.25, usdEstimated: 0.25, usdKnown: false }])
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

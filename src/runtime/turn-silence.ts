@@ -51,18 +51,27 @@ export class OpenWork {
     this.asked = this.entries.length > 0
   }
 
-  /** `modelMs` bounds a turn with nothing open, `toolMs` one with only self-ending calls open. */
-  silence(modelMs: number, toolMs: number): TurnSilence {
+  /**
+   * `modelMs` bounds a turn with nothing open, `toolMs` one with only self-ending calls open. Until
+   * the stream shows a call when it starts, nothing open can still be a tool at work, so the turn
+   * gets the time of a tool.
+   */
+  silence(modelMs: number, toolMs: number, showsStarts: boolean): TurnSilence {
     if (this.entries.length === 0) {
-      const cause = `the model sent nothing for ${modelMs} ms with no tool call open`
-      return { ms: modelMs, cause }
+      const cause = showsStarts
+        ? `the model sent nothing for ${modelMs} ms with no tool call open`
+        : `the turn sent nothing for ${spokenTime(toolMs)}, and its stream has not shown whether a tool runs`
+      return { ms: showsStarts ? modelMs : toolMs, cause }
     }
     const tools = [...new Set(this.entries.map(({ tool }) => tool ?? ''))]
     const endsItself =
       !this.asked && tools.every((tool) => SELF_ENDING_TOOLS.has(tool.toLowerCase()))
     const ms = endsItself ? toolMs : Number.POSITIVE_INFINITY
-    const time = ms < 3_600_000 ? `${ms} ms` : `${Number((ms / 3_600_000).toFixed(2))} h`
-    const cause = `the turn sent nothing for ${time} with tool call ${tools.join(', ')} open`
+    const cause = `the turn sent nothing for ${spokenTime(ms)} with tool call ${tools.join(', ')} open`
     return { ms, cause }
   }
+}
+
+function spokenTime(ms: number): string {
+  return ms < 3_600_000 ? `${ms} ms` : `${Number((ms / 3_600_000).toFixed(2))} h`
 }

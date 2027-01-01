@@ -139,6 +139,72 @@ it('goes on in the same computer and conversation, which cost no place meanwhile
   expect(states(service)).toEqual([])
 })
 
+it('gives its place to another worker when it is called back before its computer stopped', async () => {
+  const { service, manage } = await manager()
+  const stop = Promise.withResolvers<void>()
+  service.beforeSleep = (name) => (name === 'writer' ? stop.promise : undefined)
+  await manage(
+    async (call, next) => {
+      const profile = workerProfile('writer')
+      const { workerId } = await call('spawn_worker', { profile, task: 'Write it.' })
+      await next()
+      // This one gets the only worker slot and waits for the only place, and the returned worker
+      // waits for that slot.
+      const otherProfile = workerProfile('other')
+      const other = await call('spawn_worker', { profile: otherProfile, task: 'Something else.' })
+      const back = await call('steer_agent', { workerId, instruction: 'Shorten it.' })
+      expect(back).toMatchObject({ resumed: 'continued' })
+      expect(states(service)).toEqual(['writer running'])
+      stop.resolve()
+      await expect
+        .poll(() => service.turns().map(({ name }) => name), { timeout: 10_000 })
+        .toContain('other')
+      expect(await next()).toMatchObject({ status: 'done', id: other.workerId })
+      expect(await next()).toMatchObject({ status: 'done', id: back.workerId })
+      return 'finished'
+    },
+    { environmentPlaces: 1, workerSlots: 1 },
+  )
+  expect(service.turns().map(({ name }) => name)).toEqual(['writer', 'other', 'writer'])
+  expect(service.mostRunning).toBe(1)
+  expect(states(service)).toEqual([])
+})
+
+it('calls no worker back under a key, which names work that is done once', async () => {
+  const { service, makeWorkerAgent, run } = sleepingComputers(await freshDirectory())
+  // What the run threw would only end it, so the answers are read after it.
+  let withKey: string[] = []
+  let sameKey: unknown
+  let withoutKey: unknown
+  await run(async (scope) => {
+    const writer = makeWorkerAgent(workerProfile('writer'))
+    const options = { budget: perWorker, label: 'writer', returnable: true, key: 'draft' }
+    const spawned = scope.spawn(writer, 'Write it.', options)
+    if (!spawned.ok) throw new Error(spawned.reason)
+    const { id } = spawned.handle
+    await scope.next()
+    await until(() => states(service)[0] === 'writer asleep')
+    withKey = ['draft', 'a new key'].map((key) => {
+      try {
+        const back = scope.spawn(writer, 'Shorten it.', { ...options, key, returnTo: id })
+        return back.ok ? `key '${key}' started another worker` : back.reason
+      } catch (error) {
+        return (error as Error).message
+      }
+    })
+    sameKey = scope.spawn(writer, 'Write it.', options)
+    withoutKey = scope.spawn(writer, 'Shorten it.', { ...options, key: undefined, returnTo: id })
+    await scope.next()
+    return 'finished'
+  })
+  const refused = expect.stringContaining('`returnTo` takes no `key`')
+  expect(withKey).toEqual([refused, refused])
+  // The key still answers with the result of its worker, which can still be called back.
+  expect(sameKey).toMatchObject({ ok: true, prior: { state: 'completed' } })
+  expect(withoutKey).toMatchObject({ ok: true, prior: { state: 'continued' } })
+  expect(service.turns().map(({ prompt }) => prompt)).toEqual(['Write it.', 'Shorten it.'])
+})
+
 it('takes the same path when a named node is spawned again to resume', async () => {
   const { service, manage } = await manager()
   let again: Reply | undefined
@@ -513,6 +579,7 @@ it.each<{
   named?: true
   first?: string
   after?: string
+  meanwhile?: 'its computer was deleted'
   kept?: string[]
   ended?: string
 }>([
@@ -532,12 +599,13 @@ it.each<{
     turns: ['Write it.', 'Shorten it.', 'Shorten it.'],
     first: 'wake writer',
   },
-  // It got more budget in the computer where it had ended over its first one.
+  // It got more budget in the computer where it had ended over its first one. That one never slept,
+  // so nobody starts it, and nobody stops it under the turn.
   {
     left: 'more-budget',
     state: ['writer running'],
     turns: ['Write it.', BUDGET_CONTINUATION_TASK, BUDGET_CONTINUATION_TASK],
-    first: 'wake writer',
+    first: 'destroy writer',
   },
   // The later worker ended with neither a start nor a delete, so nobody else deletes the computer.
   { left: 'stuck', state: ['writer asleep'], turns: ['Write it.'], named: true },
@@ -559,6 +627,24 @@ it.each<{
     named: true,
     ended: 'It had not begun',
   },
+  // Its provider deleted the computer between the processes: before its start, or as it waited for
+  // money.
+  {
+    left: 'called-back',
+    meanwhile: 'its computer was deleted',
+    state: ['writer asleep'],
+    turns: ['Write it.'],
+    named: true,
+    ended: 'is gone at its provider',
+  },
+  {
+    left: 'refused',
+    meanwhile: 'its computer was deleted',
+    state: ['writer asleep'],
+    turns: ['Write it.'],
+    named: true,
+    ended: 'is gone at its provider',
+  },
   // Its turn was on the way, so the next process sends the same one, which tells of the rebuild.
   {
     left: 'rebuilt',
@@ -571,17 +657,19 @@ it.each<{
     named: true,
   },
 ])(
-  'a manager process that dies leaves no computer of its finished worker ($left) $after',
+  'a manager process that dies leaves no computer of its finished worker ($left) $after $meanwhile',
   { timeout: 90_000 },
-  async ({ left, state, turns, named, first, after = 'resume', kept = [], ended }) => {
+  async ({ left, state, turns, named, first, after = 'resume', meanwhile, kept = [], ended }) => {
     const directory = await freshDirectory()
     const died = await runProcess(directory, left)
     expect(died.signal, died.out).toBe('SIGKILL')
-    const { service, context } = sleepingComputers(directory)
+    const { service, provider, context } = sleepingComputers(directory)
     // What the test is about: the journal says finished, and its computer still stands.
     const before = (await context.journal.loadTree('root')) ?? []
     expect(before.map(({ kind }) => kind)).toContain('settled')
     expect(states(service)).toEqual(state)
+    if (meanwhile !== undefined)
+      for (const id of Object.keys(service.computers())) await (await provider.get!(id))!.destroy!()
 
     const next = await runProcess(directory, after)
     expect(next.code, next.out).toBe(0)
@@ -592,7 +680,9 @@ it.each<{
     >
     if (first !== undefined) expect(said.asked[0]).toBe(first)
     if (ended !== undefined)
-      expect(said.ended.find((line) => line.includes(' down for good: '))).toContain(ended)
+      expect(said.ended).toContainEqual(
+        expect.stringMatching(new RegExp(` down for good: [^]*${ended}`)),
+      )
     const sent = service.turns()
     expect(sent.map(({ prompt }) => prompt)).toEqual(turns)
     // The next process knows which files the computer has to come back with.

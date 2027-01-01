@@ -9,6 +9,16 @@ export function abortedByStorageFailure(signal: AbortSignal): boolean {
   return signal.reason instanceof Error && storageFailures.has(signal.reason)
 }
 
+const evidenceStores = new WeakMap<object, Pick<ResultBlobStore, 'put'>>()
+
+/**
+ * Where a transcript or a tool trace is saved. Its receipt says when it could not be, so a failed
+ * save is told to the caller and ends no run, as a failed save of the run's own state does.
+ */
+export function evidenceStore(blobs: Pick<ResultBlobStore, 'put'>): Pick<ResultBlobStore, 'put'> {
+  return evidenceStores.get(blobs) ?? blobs
+}
+
 /** One failed store operation revokes this controller's writes, never its retained executions. */
 export function guardRunPersistence(
   journal: SpawnJournal,
@@ -17,12 +27,13 @@ export function guardRunPersistence(
 ) {
   let failure: Error | undefined
   const pending = new Set<Promise<unknown>>()
-  const operation = <T>(perform: () => Promise<T>): Promise<T> => {
+  const operation = <T>(perform: () => Promise<T>, evidence = false): Promise<T> => {
     const result = Promise.resolve().then(async () => {
       if (failure !== undefined) throw failure
       try {
         return await perform()
       } catch (cause) {
+        if (evidence) throw cause
         if (failure === undefined) {
           failure = new RuntimeRunStateError(
             `supervisor: durable state unavailable; restore storage and resume the same run (${cause instanceof Error ? cause.message : String(cause)})`,
@@ -41,6 +52,14 @@ export function guardRunPersistence(
     )
     return result
   }
+  const guardedBlobs = {
+    get: (ref) => operation(() => blobs.get(ref)),
+    put: (ref, artifact) => operation(() => blobs.put(ref, artifact)),
+    ...(blobs.openList === undefined ? {} : { openList: <T>() => blobs.openList!<T>() }),
+  } satisfies ResultBlobStore
+  evidenceStores.set(guardedBlobs, {
+    put: (ref, artifact) => operation(() => blobs.put(ref, artifact), true),
+  })
   return {
     journal: {
       loadTree: (root, hint) => operation(() => journal.loadTree(root, hint)),
@@ -52,11 +71,7 @@ export function guardRunPersistence(
             appendEvents: (root, events) => operation(() => journal.appendEvents!(root, events)),
           }),
     } satisfies SpawnJournal,
-    blobs: {
-      get: (ref) => operation(() => blobs.get(ref)),
-      put: (ref, artifact) => operation(() => blobs.put(ref, artifact)),
-      ...(blobs.openList === undefined ? {} : { openList: <T>() => blobs.openList!<T>() }),
-    } satisfies ResultBlobStore,
+    blobs: guardedBlobs,
     get failed() {
       return failure !== undefined
     },

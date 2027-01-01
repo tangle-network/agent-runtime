@@ -225,12 +225,14 @@ export function budgetUsdKnown(spend: Spend): boolean {
   )
 }
 
-/** Whether a report may state this spend's dollars as measured: no bill is missing, and no turn failed
- *  without reporting its use. */
+/** Whether a report may state this spend's dollars as measured: no bill is missing, and no turn
+ *  failed or finished without reporting any use. */
 export function usdReported(spend: Spend): boolean {
   return (
     spend.usdKnown !== false &&
-    !(spend.subscriptionTurns ?? []).some((turn) => turn.failed === true)
+    !(spend.subscriptionTurns ?? []).some(
+      (turn) => turn.failed === true || turn.unreported === 'turn',
+    )
   )
 }
 

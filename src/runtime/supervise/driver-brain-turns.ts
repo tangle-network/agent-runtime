@@ -1,6 +1,7 @@
 import { RuntimeRunStateError, ValidationError } from '../../errors'
 import { takeToolAdvisory } from '../../mcp/tool-advisory'
 import type { ToolSpec } from '../router-request-body'
+import { askPastSilence, requestPastSilence } from '../router-silence'
 import type {
   ToolLoopCallContext,
   ToolLoopChat,
@@ -31,6 +32,7 @@ import { readWindows } from './retained-owner-state'
 import type { RouterTranscript } from './router-transcript'
 import { awaitRootWake } from './run-parking'
 import { meterRuntimeOwnedProviderAttempt } from './scope'
+import { scopeOwnerMeter } from './scope-capabilities'
 import { createProgressTracker, progressStop } from './stop-rules'
 import type { Scope, Spend } from './types'
 import { composeWakeInput, deadlineWarningAt, resolveWakePolicy } from './wake'
@@ -103,12 +105,12 @@ function driverTurnSpend(res: BrainReply): Spend {
 
 // Calling the brain is the provider-attempt boundary: a later rejection carries no trusted served
 // identity, so an empty attempt is preserved for root settlement.
-async function meterFailedBrainCall(
+async function recordFailedBrainCall(
   opts: DriverAgentOptions,
   scope: Scope<unknown>,
   { call, context, detail }: DriverBrainCall,
   error: unknown,
-): Promise<never> {
+): Promise<void> {
   opts.onProviderModel?.(undefined)
   try {
     await meterRuntimeOwnedProviderAttempt(
@@ -131,7 +133,6 @@ async function meterFailedBrainCall(
       { cause: error },
     )
   }
-  throw error
 }
 
 // Meter the driver's OWN inference on EVERY turn into the conserved pool: the largest token
@@ -151,13 +152,25 @@ async function meterDriverBrainCall(
   // the turn added, so an observer journal holds the conversation while the run is live.
   conversationTurn?: (reply: BrainReply) => unknown,
 ): Promise<BrainReply> {
-  const { call, context, detail } = brainCall
-  let res: BrainReply
-  try {
-    res = await opts.brain(messages, tools, context)
-  } catch (error) {
-    return meterFailedBrainCall(opts, scope, brainCall, error)
-  }
+  const { call, detail } = brainCall
+  let { context } = brainCall
+  const res = await askPastSilence({
+    model: opts.expectedModel,
+    underDollarLimit: () => scopeOwnerMeter(scope).underDollarLimit(),
+    ask: async (silent) => {
+      context = Object.freeze(requestPastSilence(brainCall.context, silent))
+      try {
+        return await opts.brain(messages, tools, context)
+      } catch (error) {
+        await recordFailedBrainCall(opts, scope, { call, context, detail }, error)
+        throw error
+      }
+    },
+    onSilent: (error) => {
+      // Its unknown cost can close a dollar limit, and then this manager takes no more turns.
+      if (scope.budget.usdStop !== undefined) throw error
+    },
+  })
   opts.onProviderModel?.(res.model)
   const evidenceError = driverBrainEvidenceError(res, opts.expectedModel)
   await meterRuntimeOwnedProviderAttempt(

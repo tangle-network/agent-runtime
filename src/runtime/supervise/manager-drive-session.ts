@@ -12,6 +12,7 @@ import {
   releaseScopeRetainedOwnerForSeatPause,
 } from './retained-owner-seat-switch'
 import {
+  bindScopeRetainedOwnerProvider,
   consumeScopeRetainedOwnerResult,
   prepareScopeRetainedOwnerSeatSwitch,
   reconcileScopeRetainedOwnerEnvironment,
@@ -103,6 +104,11 @@ export function committedTranscriptDigest(artifact: ExecutorResult<unknown> | un
   ].join('\n')
 }
 
+const providerName = (backend: ExecutorConfig): string | undefined =>
+  backend.backend === 'provider'
+    ? resolveAgentEnvironmentProvider(backend.provider, backend.registry).name
+    : undefined
+
 /**
  * One harness-brained manager across its drives: the backend it is bound to, the seat it runs on,
  * what its harness has been doing, and the newest capture of its own session.
@@ -141,10 +147,12 @@ export class ManagerDriveSession {
     this.state.boundBackend = backend
     this.baseFactory = createExecutor(backend)
     this.ownerRuntime =
-      backend.backend === 'provider'
-        ? (backend.runtime ??
-          resolveAgentEnvironmentProvider(backend.provider, backend.registry).name)
-        : 'cli'
+      backend.backend === 'provider' ? (backend.runtime ?? providerName(backend)!) : 'cli'
+  }
+
+  /** The environment provider it runs on now. */
+  get providerName(): string | undefined {
+    return providerName(this.state.boundBackend)
   }
 
   readonly noteDriveProgress = (event: ExecutorProgressEvent): void => {
@@ -236,6 +244,16 @@ export class ManagerDriveSession {
         if (!previous) return
         if (previous.seat === selection.seat) {
           if (resumedFromQuota && !selection.nativeTurnGrant) {
+            // A restarted run is still bound to its first provider. This seat can be at another.
+            if (
+              selection.backend.backend === 'provider' &&
+              providerName(selection.backend) !== this.providerName
+            ) {
+              const { provider, registry } = selection.backend
+              const there = resolveAgentEnvironmentProvider(provider, registry)
+              const place = scopeEnvironmentPlace(scope)
+              bindScopeRetainedOwnerProvider(scope, place?.provider(there) ?? there)
+            }
             const prior = await reconcileScopeRetainedOwnerEnvironment(scope, 'seat-reset')
             if (prior.state === 'lost' && prior.checkpointId)
               return { sourceEnvironmentId: prior.environmentId, checkpointId: prior.checkpointId }
@@ -260,7 +278,9 @@ export class ManagerDriveSession {
             scope,
             sameEnvironment ? 'same-environment' : 'replace-environment',
           )
-          if (!sameEnvironment) this.switchedProviderCheckpointAt = checkpointAt
+          // Another environment provider cannot restore it: the manager is told its files are gone.
+          if (!sameEnvironment && providerName(selection.backend) === this.providerName)
+            this.switchedProviderCheckpointAt = checkpointAt
         } catch (error) {
           scope.signal.throwIfAborted()
           // A seat switch never ends a run; zro-game-20261104b ended 11 h in when its box refused

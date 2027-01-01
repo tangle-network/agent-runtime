@@ -51,6 +51,8 @@ async function rootRun(
   options: {
     readable: boolean
     native?: NativeCopies
+    /** The store refuses every transcript. */
+    unsaved?: boolean
     harnessTranscript?: ProviderExecutorOptions['harnessTranscript']
   },
 ) {
@@ -59,7 +61,16 @@ async function rootRun(
   const proxy = await coordinationProxy()
   proxies.push(proxy)
   const context = createFileRunContext(join(directory, 'run'))
+  if (options.unsaved) {
+    const put = context.blobs.put.bind(context.blobs)
+    context.blobs.put = async (ref, value) => {
+      if (typeof value === 'object' && value !== null && 'harness' in value && 'files' in value)
+        throw new Error('transcript store is full')
+      await put(ref, value)
+    }
+  }
   let port = 0
+  let turns = 0
   let token = ''
   const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
     ...environment,
@@ -77,6 +88,7 @@ async function rootRun(
       }
     },
     dispatch: async (turn) => {
+      turns += 1
       const dispatched = await environment.dispatch!(turn)
       const response = await fetch(`http://127.0.0.1:${port}/manager`, {
         method: 'POST',
@@ -171,7 +183,7 @@ async function rootRun(
       },
     },
   ).finally(() => clearTimeout(timer))
-  return { result, blobs: context.blobs, journal: context.journal }
+  return { result, blobs: context.blobs, journal: context.journal, turns }
 }
 
 describe("the root's harness session", () => {
@@ -291,6 +303,32 @@ describe("the root's harness session", () => {
     })
     const artifact = await harnessTranscriptArtifact(result.rootHarnessTranscript!, blobs)
     expect(artifact?.files[0]?.content).toBe(SESSION.content)
+  })
+
+  it('finishes a lead whose transcript could not be saved, and its record names the gap', async () => {
+    const { result, blobs, journal, turns } = await rootRun('root-transcript-unsaved', {
+      readable: true,
+      unsaved: true,
+    })
+    const gap = { status: 'unavailable', reason: 'transcript-persistence-failed' }
+    expect(result).toMatchObject({ kind: 'winner', rootHarnessTranscript: gap })
+    const events = (await journal.loadTree('root-transcript-unsaved')) ?? []
+    // The turn itself did not fail, and no second one was paid for.
+    const failures = events.flatMap((event) =>
+      event.kind === 'driver-attempt' && event.record.error !== undefined
+        ? [event.record.error]
+        : [],
+    )
+    expect(failures).toEqual([])
+    expect(turns).toBe(1)
+    const evidence = await Promise.all(
+      events.flatMap((event) =>
+        event.kind === 'execution-evidence' ? [blobs.get(event.outRef)] : [],
+      ),
+    )
+    expect(evidence).toContainEqual(
+      expect.objectContaining({ kind: 'harness-transcript', harnessTranscript: gap }),
+    )
   })
 
   it('records incomplete evidence when native session reads fail', async () => {

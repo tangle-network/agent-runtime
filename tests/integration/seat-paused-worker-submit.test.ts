@@ -1,12 +1,14 @@
 /**
  * A finished manager was refused `submit_result` because a worker that waited for its model seat
  * counted as "still running", with no word on the seat or on when it reopens (agent-runtime#3215).
+ * Another sent such workers 7 steers, was told of no gate, and was not woken for one.
  */
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { expect, it, onTestFinished } from 'vitest'
+import type { ManagerWake } from '../../src/mcp/tools/coordination-events'
 import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
 import { createFileRunContext, createSupervisor } from '../../src/runtime'
 import { driverChild } from '../../src/runtime/supervise/driver-executor'
@@ -47,7 +49,8 @@ it.each<[string, Case]>([
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const context = createFileRunContext(directory, { withDriver: true })
   const provider = durableRetainedProvider(join(directory, 'provider.json'))
-  const resumeAt = new Date(Date.now() + reopensInMs).toISOString()
+  // Counted from the worker's first ask, however late a busy host lets it ask.
+  let resumeAt: string | undefined
   const seat = { harness: 'opencode', provider: 'fixture', model: 'fixture/model' } as const
   const profile = testAgentProfile('seat-worker', {
     harness: 'opencode',
@@ -56,6 +59,8 @@ it.each<[string, Case]>([
   })
   const paused = Promise.withResolvers<void>()
   const worked = Promise.withResolvers<number>()
+  /** The manager has read what it is told of a worker whose seat is closed. */
+  const checked = Promise.withResolvers<void>()
   const worker = driverChild(
     profile,
     {
@@ -78,7 +83,10 @@ it.each<[string, Case]>([
               journal: context.journal,
               rootId: 'root',
               select: async () => {
-                if (!works || Date.now() < Date.parse(resumeAt)) throw new SeatPauseError(resumeAt)
+                const first = resumeAt === undefined
+                resumeAt ??= new Date(Date.now() + reopensInMs).toISOString()
+                if (first || !works) throw new SeatPauseError(resumeAt)
+                await checked.promise
                 return { seat: 'local-seat', backend: { backend: 'provider', provider } }
               },
               onPause: async (_id, _at, phase) => {
@@ -100,11 +108,13 @@ it.each<[string, Case]>([
   let observed = false
   let workerId = ''
   let submitted: unknown
+  let steered: unknown
+  let wake: ManagerWake | undefined
   const result = await createSupervisor().run(
     {
       name: 'root',
       async act(_task, scope) {
-        const { tools } = createCoordinationTools({
+        const { tools, awaitWake } = createCoordinationTools({
           scope,
           blobs: context.blobs,
           makeWorkerAgent: () => worker,
@@ -122,7 +132,14 @@ it.each<[string, Case]>([
         expect(spawned).toMatchObject({ workerId: expect.any(String) })
         workerId = (spawned as { workerId: string }).workerId
         await paused.promise
-        submitted = await call('submit_result', { result: 'done' })
+        // Runtime's note about the worker is unread here, and holds up no submission.
+        try {
+          submitted = await call('submit_result', { result: 'done' })
+          steered = await call('steer_agent', { workerId, instruction: 'go on without it' })
+          wake = await awaitWake({ signal: scope.signal, heartbeatMs: 300, debounceMs: 0 })
+        } finally {
+          checked.resolve()
+        }
         if (!works) {
           // The advice in the refusal is a way out.
           expect(await call('cancel_worker', { workerId })).not.toHaveProperty('error')
@@ -149,10 +166,28 @@ it.each<[string, Case]>([
     },
   )
   expect(observed, JSON.stringify(result)).toBe(true)
+  expect(steered).toMatchObject({
+    delivered: true,
+    gate: 'seat',
+    resumeAt,
+    willRunInThisRun: open,
+    ...(open ? {} : { waitNote: expect.stringContaining('will not run in this run') }),
+  })
   if (!open) {
     expect(submitted).toMatchObject({ accepted: true })
+    expect(wake).toMatchObject({
+      reason: 'events',
+      events: [
+        {
+          fromWorker: workerId,
+          findings: { state: 'waiting-for-seat', gate: 'seat', resumeAt, willRunInThisRun: false },
+        },
+      ],
+    })
     return
   }
+  // A worker that goes on by itself costs its manager no wake.
+  expect(wake).toMatchObject({ events: [] })
   expect(submitted).toMatchObject({
     accepted: false,
     error: 'open-work',

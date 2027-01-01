@@ -137,10 +137,21 @@ async function workerOn(
       budget: { maxIterations: 2, maxTokens: 200 },
     },
   )
-  const closed = ((await context.journal.loadTree('unknown-ending')) ?? []).flatMap((event) =>
+  const events = (await context.journal.loadTree('unknown-ending')) ?? []
+  const closed = events.flatMap((event) =>
     event.kind === 'settled' ? [event.harnessTranscript] : [],
   )
+  const saved = await Promise.all(
+    events.flatMap((event) =>
+      event.kind === 'execution-evidence' ? [context.blobs.get(event.outRef)] : [],
+    ),
+  )
   return {
+    settled,
+    saved: saved.flatMap((record) => {
+      const { kind, harnessTranscript } = record as { kind?: unknown; harnessTranscript?: unknown }
+      return kind === 'harness-transcript' ? [harnessTranscript] : []
+    }),
     receipt: settled?.harnessTranscript,
     closed,
     requests,
@@ -237,9 +248,9 @@ it('keeps the environment after a proven ending when the host says that the agen
   expect(kept).toBe(true)
 })
 
-it('saves a whole copy again instead of replacing it with a later incomplete one', async () => {
+it('finishes a worker whose transcript could not be saved, and saves the same copy again', async () => {
   let reads = 0
-  const { receipt, closed, kept } = await workerOn(
+  const { settled, receipt, saved, kept } = await workerOn(
     'completed',
     async (request) => {
       const copy = await nativeCopy(request)
@@ -250,8 +261,14 @@ it('saves a whole copy again instead of replacing it with a later incomplete one
     },
     { saveFails: true },
   )
+  // The transcript is only evidence: its lead gets a finished worker, and pays for no other.
+  expect(settled).toMatchObject({ kind: 'done' })
   expect(receipt).toMatchObject({ status: 'unavailable', reason: 'transcript-persistence-failed' })
-  expect(closed.at(-1)).toMatchObject({ status: 'available', coverageComplete: true, missing: [] })
+  // Its environment was kept until the release had saved the copy. A later read was incomplete.
+  expect(saved).toEqual([
+    receipt,
+    expect.objectContaining({ status: 'available', coverageComplete: true, missing: [] }),
+  ])
   expect(reads).toBe(1)
   expect(kept).toBe(false)
 })

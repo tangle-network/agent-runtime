@@ -17,8 +17,9 @@ export class BridgeTurnSignals {
   private silenceTimer: ReturnType<typeof setTimeout> | undefined
   private readonly clearTimer: (() => void) | undefined
   private modelMs: number
-  /** Unbounded until the route has said that its stream reports a call when it starts. */
+  /** Unbounded until the route has answered. */
   private toolMs = Number.POSITIVE_INFINITY
+  private showsStarts = true
 
   constructor(
     private readonly external: AbortSignal,
@@ -44,9 +45,10 @@ export class BridgeTurnSignals {
     this.listen()
   }
 
-  /** The run's bounds, once the route has said that it reports calls. The caller's own bound on a
-   *  silent model stands. */
-  boundSilence(): void {
+  /** The run's bounds, once the route has said whether its stream reports a call when it starts. The
+   *  caller's own bound on a silent model stands. */
+  boundSilence(showsStarts: boolean): void {
+    this.showsStarts = showsStarts
     this.modelMs = this.seam.modelSilenceMs ?? runtimeLimitMs('model-silence-seconds')
     this.toolMs = runtimeLimitMs('open-tool-silence-seconds')
     this.listen()
@@ -55,11 +57,11 @@ export class BridgeTurnSignals {
   readonly abortTurn = (): void => this.controller.abort()
 
   // Silence is no stream event. A call the bridge reported and has not answered gives the turn the
-  // longer bound of its tool, or none.
+  // longer bound of its tool, or none. So does a route that does not report a call when it starts.
   private listen(): void {
     if (this.silenceTimer !== undefined) clearTimeout(this.silenceTimer)
     this.silenceTimer = undefined
-    const { ms, cause } = this.open.silence(this.modelMs, this.toolMs)
+    const { ms, cause } = this.open.silence(this.modelMs, this.toolMs, this.showsStarts)
     if (!Number.isFinite(ms)) return
     this.silenceTimer = setTimeout(() => {
       this.silence = cause

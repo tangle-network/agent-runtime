@@ -10,6 +10,7 @@ export type NoteScenario =
   | 'parked'
   | 'silent-worker'
   | 'silent-lead'
+  | 'silent-start'
 
 export interface CloudState {
   /** The input of each turn the lead was given. */
@@ -30,6 +31,8 @@ export interface CloudState {
     readonly at: number
   }>
   readonly endedAt: Record<string, number>
+  /** When the coordinator first asked for a box to be deleted, in the scenario that holds it. */
+  closingAt?: number
   /** What the lead itself saw, for the scenario's own check. */
   seen: Record<string, unknown>
   /** How often a coordinator process announced its address. */
@@ -55,4 +58,5 @@ export interface CoordinatorInput {
   readonly heartbeatMs?: number
   readonly stallAfterMs?: number
   readonly modelSilenceSeconds?: number
+  readonly openToolSilenceSeconds?: number
 }

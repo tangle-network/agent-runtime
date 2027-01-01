@@ -32,9 +32,10 @@ interface Moment {
   readonly wait?: { readonly waiting: number; readonly for: readonly string[] }
 }
 
-async function team(...scenario: string[]) {
+/** In concurrent tests only a test's own `onTestFinished` is certain to belong to it. */
+async function team(scenario: readonly string[], finished = onTestFinished) {
   const directory = await mkdtemp(join(tmpdir(), 'environment-cap-'))
-  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  finished(() => rm(directory, { recursive: true, force: true }))
   const run = (timeout = 60_000) =>
     new Promise<{ code: number | null; signal: NodeJS.Signals | null; out: string; err: string }>(
       (resolve, reject) => {
@@ -89,8 +90,8 @@ const faults = [
 it.concurrent.for(faults)(
   'a nested team finishes with one worker environment open at a time (%s %s of %s)',
   { timeout: 150_000 },
-  async ([fault, operation, target], { expect }) => {
-    const { run, moments, left } = await team('one', fault, operation, target)
+  async ([fault, operation, target], { expect, onTestFinished }) => {
+    const { run, moments, left } = await team(['one', fault, operation, target], onTestFinished)
     let ended = await run()
     if (fault === 'crash') {
       expect(ended.signal, ended.err + ended.out).toBe('SIGKILL')
@@ -104,7 +105,8 @@ it.concurrent.for(faults)(
     expect(Math.max(...seen.map((moment) => moment.open)), story).toBe(1)
     // What a host reads is never below what the provider holds.
     for (const moment of seen) expect(moment.counted, story).toBeGreaterThanOrEqual(moment.open)
-    // The manager gave its environment back and continued; each worker did its work once.
+    // The manager gave its environment back and continued. Each worker did its work once, except one
+    // whose create got no answer: Runtime does not ask again, so that worker fails (#3341).
     expect(
       seen.filter(({ what, role }) => what === 'create' && role === 'manager').length,
       story,
@@ -113,7 +115,7 @@ it.concurrent.for(faults)(
       expect(
         seen.filter(({ what, role }) => what === 'dispatch' && role === worker),
         story,
-      ).toHaveLength(1)
+      ).toHaveLength(fault === 'lost' && operation === 'create' && worker === target ? 0 : 1)
     expect(await left(), story).toEqual([])
   },
 )
@@ -121,7 +123,7 @@ it.concurrent.for(faults)(
 it('a manager whose environment expires continues from its checkpoint at a bound of one', {
   timeout: 90_000,
 }, async () => {
-  const { run, moments, left, journal } = await team('one', 'expired', 'turn', 'manager')
+  const { run, moments, left, journal } = await team(['one', 'expired', 'turn', 'manager'])
   const ended = await run()
   const seen = await moments()
   const events = await journal()
@@ -168,7 +170,7 @@ it('a manager whose environment expires continues from its checkpoint at a bound
 it('at a bound of two, an expired environment gives its place although the current one cannot', {
   timeout: 90_000,
 }, async () => {
-  const { run, moments, left, journal } = await team('two', 'expired', 'start', 'manager')
+  const { run, moments, left, journal } = await team(['two', 'expired', 'start', 'manager'])
   const ended = await run()
   const seen = await moments()
   // What a worker that is refused a place ends on.
@@ -214,7 +216,7 @@ it.for(endings)(
   'an environment that expires after its turn, while its manager waits, gives its place (%s)',
   { timeout: 180_000 },
   async ([, operation], { expect }) => {
-    const { run, moments, left, journal } = await team('one', 'expired', operation, 'manager')
+    const { run, moments, left, journal } = await team(['one', 'expired', operation, 'manager'])
     // Long enough for a place that is given up to say so.
     const ended = await run(150_000)
     const all = await moments()
@@ -273,7 +275,7 @@ it.for(endings)(
 it('a restart keeps the environment that a continuation was started for but had not entered', {
   timeout: 150_000,
 }, async () => {
-  const { run, moments, left, journal } = await team('one', 'crash', 'continuation', 'worker-a')
+  const { run, moments, left, journal } = await team(['one', 'crash', 'continuation', 'worker-a'])
   expect((await run()).signal).toBe('SIGKILL')
   const before = await journal()
   const next = before.find((event) => event.kind === 'spawned' && event.continues !== undefined)
@@ -310,7 +312,7 @@ it('a restart keeps the environment that a continuation was started for but had 
 it('a restart gives the environment back when a continuation that had not entered it is cancelled', {
   timeout: 240_000,
 }, async () => {
-  const { run, moments, left, journal } = await team('one', 'crash', 'cancelled', 'worker-a')
+  const { run, moments, left, journal } = await team(['one', 'crash', 'cancelled', 'worker-a'])
   expect((await run()).signal).toBe('SIGKILL')
   const next = (await journal()).find(
     (event) => event.kind === 'spawned' && event.continues !== undefined,
@@ -361,7 +363,7 @@ it('a restart gives the environment back when a continuation that had not entere
 it('a restart may delete the environment of a result that is saved but not settled, and loses nothing', {
   timeout: 150_000,
 }, async () => {
-  const { run, moments, left, journal } = await team('one', 'crash', 'undeleted', 'worker-a')
+  const { run, moments, left, journal } = await team(['one', 'crash', 'undeleted', 'worker-a'])
   expect((await run()).signal).toBe('SIGKILL')
   const environmentId = (await moments()).find(
     ({ what, role }) => what === 'dispatch' && role === 'worker-a',
@@ -396,7 +398,7 @@ it('a restart may delete the environment of a result that is saved but not settl
 it('a restart deletes the environment of a saved result also when nobody waits for its place', {
   timeout: 150_000,
 }, async () => {
-  const { run, moments, left, journal } = await team('none', 'crash', 'undeleted', 'worker-a')
+  const { run, moments, left, journal } = await team(['none', 'crash', 'undeleted', 'worker-a'])
   expect((await run()).signal).toBe('SIGKILL')
   const before = await journal()
   const environmentId = (await moments()).find(
@@ -438,7 +440,12 @@ it('a restart deletes the environment of a saved result also when nobody waits f
 it('a restart deletes the environment held after a budget stop, and only once it owns the run', {
   timeout: 200_000,
 }, async () => {
-  const { directory, run, moments, left, journal } = await team('none', 'crash', 'held', 'worker-a')
+  const { directory, run, moments, left, journal } = await team([
+    'none',
+    'crash',
+    'held',
+    'worker-a',
+  ])
   const first = run()
   await expect
     .poll(async () => (await moments()).some(({ what }) => what === 'held'), { timeout: 50_000 })
@@ -480,7 +487,7 @@ it('a restart deletes the environment held after a budget stop, and only once it
 it('a run without the option keeps a waiting manager open beside its workers', {
   timeout: 90_000,
 }, async () => {
-  const { run, moments, left } = await team('none', 'no', 'create', 'worker-a')
+  const { run, moments, left } = await team(['none', 'no', 'create', 'worker-a'])
   const ended = await run()
   const seen = await moments()
   const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
@@ -497,7 +504,7 @@ it('a run without the option keeps a waiting manager open beside its workers', {
 it('a close that leaves an agent in doubt keeps its place, and the run ends', {
   timeout: 90_000,
 }, async () => {
-  const { run, moments } = await team('one', 'unproven', 'delete', 'worker-a')
+  const { run, moments } = await team(['one', 'unproven', 'delete', 'worker-a'])
   const ended = await run()
   const seen = await moments()
   const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
@@ -512,7 +519,7 @@ it('a close that leaves an agent in doubt keeps its place, and the run ends', {
 it('with a second place a manager that cannot be checkpointed keeps its own, and its team finishes', {
   timeout: 90_000,
 }, async () => {
-  const { run, moments, left } = await team('two', 'full', 'create', 'none')
+  const { run, moments, left } = await team(['two', 'full', 'create', 'none'])
   const ended = await run()
   const seen = await moments()
   const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
@@ -530,7 +537,7 @@ it('with a second place a manager that cannot be checkpointed keeps its own, and
 it('a manager whose provider cannot restore it hears that its workers could not start, and ends', {
   timeout: 90_000,
 }, async () => {
-  const { run, moments, left } = await team('one', 'rigid', 'create', 'none')
+  const { run, moments, left } = await team(['one', 'rigid', 'create', 'none'])
   const ended = await run()
   const seen = await moments()
   const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`

@@ -73,7 +73,11 @@ export function promptOptionsFromAgentTurnInput(input: AgentTurnInput): PromptOp
   }
   const backend = {
     ...(providerBackend ?? {}),
-    ...(input.profile === undefined ? {} : { profile: input.profile }),
+    // The Sandbox package lists fewer harnesses than agent-interface. The service refuses one it
+    // does not run.
+    ...(input.profile === undefined
+      ? {}
+      : { profile: input.profile as NonNullable<PromptOptions['backend']>['profile'] }),
     ...(input.interactions === undefined ? {} : { interactions: input.interactions }),
   }
   const runControlRef =
