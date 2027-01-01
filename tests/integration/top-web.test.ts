@@ -38,7 +38,7 @@ test('web and HTTP snapshots reconcile a real workflow journal, reconnect, and c
   await writeFile(join(assets, 'styles.css'), 'body { color: black; }')
   await writeFile(
     join(workspace, 'root-stream.jsonl'),
-    JSON.stringify({
+    `${JSON.stringify({
       at: new Date().toISOString(),
       event: {
         kind: 'tool_call',
@@ -46,7 +46,7 @@ test('web and HTTP snapshots reconcile a real workflow journal, reconnect, and c
         toolName: 'read',
         args: { path: 'recorded.txt' },
       },
-    }) + '\n',
+    })}\n`,
   )
   const web = await serveTopWeb({ roots: [run, workspace], assets })
   const controller = new AbortController()
@@ -93,17 +93,17 @@ test('web and HTTP snapshots reconcile a real workflow journal, reconnect, and c
     const at = new Date().toISOString()
     await writeFile(
       join(run, 'agent-one.jsonl'),
-      JSON.stringify({
+      `${JSON.stringify({
         type: 'assistant',
         timestamp: at,
         message: { role: 'assistant', content: 'Inspecting the work' },
-      }) + '\n',
+      })}\n`,
     )
     await appendFile(
       join(run, 'agent-one.jsonl'),
-      Array.from({ length: 12 }, () => JSON.stringify({ type: 'attachment', timestamp: at })).join(
-        '\n',
-      ) + '\n',
+      `${Array.from({ length: 12 }, () =>
+        JSON.stringify({ type: 'attachment', timestamp: at }),
+      ).join('\n')}\n`,
     )
     await appendFile(
       join(run, 'journal.jsonl'),
@@ -319,7 +319,7 @@ test('only the selected agent can serve its retained file, and only while it mat
   const journal = join(root, 'spawn-journal.jsonl')
   const lines = (await readFile(journal, 'utf8')).trimEnd().split('\n')
   const settle = lines.pop()!
-  await writeFile(journal, lines.join('\n') + '\n')
+  await writeFile(journal, `${lines.join('\n')}\n`)
   const { outRef } = JSON.parse(settle).event
   let content = await readFile(join(root, 'blobs', `${outRef.replace(':', '-')}.json`), 'utf8')
   const entry = {
@@ -353,7 +353,7 @@ test('only the selected agent can serve its retained file, and only while it mat
       transcript += new TextDecoder().decode(value)
     }
     expect(transcript).not.toContain('recorded-result')
-    await appendFile(journal, settle + '\n')
+    await appendFile(journal, `${settle}\n`)
     for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read())
       transcript += new TextDecoder().decode(chunk.value)
     expect(transcript.match(/recorded-result/g)).toHaveLength(1)

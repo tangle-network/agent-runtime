@@ -150,8 +150,7 @@ async function ownerAttemptHasCapture(
     const publication = AgentRetainedFilePublicationSchema.safeParse(output?.publication)
     const node = owner === undefined ? undefined : ownerCaptureIdentity(attempt, owner).node
     if (
-      !output ||
-      output.kind !== 'retained-file-output' ||
+      output?.kind !== 'retained-file-output' ||
       output.version !== 1 ||
       output.invocationId !== attempt.executionId ||
       output.policyDigest !== attempt.outputFilePolicyDigest ||

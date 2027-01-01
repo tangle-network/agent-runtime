@@ -39,9 +39,11 @@ class BinClient {
     child.stdout.on('data', (chunk: string) => {
       this.buffer += chunk
       let newline: number
-      while ((newline = this.buffer.indexOf('\n')) >= 0) {
+      newline = this.buffer.indexOf('\n')
+      while (newline >= 0) {
         const line = this.buffer.slice(0, newline).trim()
         this.buffer = this.buffer.slice(newline + 1)
+        newline = this.buffer.indexOf('\n')
         if (!line) continue
         const message = JSON.parse(line) as RpcResponse
         if (message.id !== null && message.id !== undefined) {

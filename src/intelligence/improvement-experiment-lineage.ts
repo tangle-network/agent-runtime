@@ -29,5 +29,5 @@ export function assertReleaseScenariosAreFresh(
         ')',
     )
   if (reused.length > 0)
-    throw new Error('release benchmark reuses optimizer scenario(s): [' + reused.join(', ') + ']')
+    throw new Error(`release benchmark reuses optimizer scenario(s): [${reused.join(', ')}]`)
 }

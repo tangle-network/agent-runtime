@@ -53,7 +53,7 @@ export function openSql(path: string, boundary?: SqlBoundary) {
 
 // The worker owns one node:sqlite connection with the same pragmas as openSql. Plain JS, so it
 // loads in an eval worker with no TypeScript loader.
-const WORKER_SOURCE = String.raw`
+const WORKER_SOURCE = `
 const { parentPort, workerData } = require('node:worker_threads')
 const { DatabaseSync } = require('node:sqlite')
 const database = new DatabaseSync(workerData.path)

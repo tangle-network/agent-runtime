@@ -72,7 +72,7 @@ describe('public committed spawn journal reads', () => {
     ])
     const opening = await readFile(path)
     await appendFile(path, corrupt)
-    await appendFile(path, line(good) + '{"torn":')
+    await appendFile(path, `${line(good)}{"torn":`)
     const bytes = await readFile(path)
     await expect(readSpawnJournal(runDir)).rejects.toThrow('malformed JSONL')
     const tolerant = { invalid: 'skip' } as const

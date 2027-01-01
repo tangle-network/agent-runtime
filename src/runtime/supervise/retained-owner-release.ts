@@ -244,7 +244,8 @@ async function releaseOwnerEnvironment(
   }
   const forksUnresolved = await settleCaptureForks(state, captures.signal)
   for (const { event } of checkpointFailures) pendingSources.add(event.environmentId)
-  const held = (state.held ??= new Map())
+  state.held ??= new Map()
+  const held = state.held
   const asking = [...environments].filter(
     (id) =>
       !released.has(id) &&
@@ -518,7 +519,10 @@ export async function stopOwnerRun(
   const { now } = state.args
   const stop = await stopRetainedNativeExecution({ provider, controlRef, signal, now })
   const confirmed = stop.effect === 'cancelled' || stop.effect === 'not_live'
-  if (confirmed && stop.environmentMissing !== true) (state.stops ??= new Map()).set(run, stop)
+  if (confirmed && stop.environmentMissing !== true) {
+    state.stops ??= new Map()
+    state.stops.set(run, stop)
+  }
   return stop
 }
 
@@ -537,7 +541,8 @@ function ownerEnvironmentDestroy(
   provider: AgentEnvironmentProvider,
   environmentId: string,
 ): Promise<void> {
-  const destroys = (state.destroys ??= new Map())
+  state.destroys ??= new Map()
+  const destroys = state.destroys
   const joined = destroys.get(environmentId)
   if (joined !== undefined && Date.now() - joined.since < RELEASE_DESTROY_ABANDONED_MS)
     return joined.destroy
@@ -564,11 +569,13 @@ function ownerEnvironmentDestroy(
     if (destroys.get(environmentId) === entry) destroys.delete(environmentId)
     // The provider keeps the box for its own retention: evidence, not a leak. Another ask only
     // reconnects to it, and a refused box is stopped, so the reconnect would wake it.
-    if (retentionHoldRefusal(error))
-      (state.held ??= new Map()).set(
+    if (retentionHoldRefusal(error)) {
+      state.held ??= new Map()
+      state.held.set(
         environmentId,
         `environment kept: its provider refuses deletion under a retention hold (${errMessage(error).slice(0, 500)})`,
       )
+    }
   })
   return destroy
 }
