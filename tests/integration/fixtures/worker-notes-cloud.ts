@@ -317,6 +317,14 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
     lead.says('The hull is done.')
     await lead.submits()
   },
+  async 'silent-start'(lead) {
+    // Its own subagent is open all the time, so only its worker can be cut.
+    await lead.runs('task', async () => {
+      await lead.spawn('hull')
+      await until(() => runs.some((run) => nameOf(run) === 'hull' && run.done))
+    })
+    await lead.submits()
+  },
   async 'silent-lead'(lead) {
     if (lead.turn === 2) {
       // This stream reports a call once it has ended, so the silence after it may be another call.
@@ -354,10 +362,11 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
 /** Several times the silence bound the test sets. */
 const QUIET_MS = 5_000
 
-/** A worker whose model works, goes silent, and finishes when its session is continued. */
+/** A worker whose model goes silent, after a tool call or before its first one, and finishes when its
+ *  session is continued. */
 async function silentWorker(worker: Lead): Promise<void> {
   if (worker.turn === 1) {
-    await worker.runs('bash', () => delay(QUIET_MS))
+    if (scenario === 'silent-worker') await worker.runs('bash', () => delay(QUIET_MS))
     worker.says('Next I will')
     await new Promise(() => undefined)
   }
@@ -430,7 +439,8 @@ function dispatch(box: Box, executionId: string, input: Fields, response: Server
       )
     }
   }
-  if (scenario === 'silent-worker' && nameOf(run) === 'hull' && run.frames.length === 1) {
+  const silent = scenario === 'silent-worker' || scenario === 'silent-start'
+  if (silent && nameOf(run) === 'hull' && run.frames.length === 1) {
     const turn = runs.filter((candidate) => nameOf(candidate) === 'hull').length
     void silentWorker(new Lead(run, turn))
   }

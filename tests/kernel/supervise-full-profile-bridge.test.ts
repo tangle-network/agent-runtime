@@ -1719,6 +1719,44 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     expect(cancels).toEqual(turns === 2 ? [chats[0]?.run_id] : [])
   })
 
+  it('continues a silent worker on a route that does not report a call when it starts', {
+    timeout: 15_000,
+  }, async () => {
+    const chats: BridgeRequest[] = []
+    const cancels: string[] = []
+    server = createBridgeServer(async (req, res) => {
+      const cancelled = cancelledRunId(req.url)
+      if (cancelled !== undefined) {
+        cancels.push(cancelled)
+        respondWithTerminalCancellation(res, cancelled)
+        return
+      }
+      const body = await readJson(req)
+      chats.push(body)
+      if (chats.length > 1) return respondWithBridgeStream(res, body, successStream('done after'))
+      startBridgeStream(res, body, { content: 'I think about' })
+    })
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    const { signal } = new AbortController()
+    const executor = createExecutor({
+      backend: 'bridge',
+      bridgeUrl: `http://127.0.0.1:${port}`,
+      bridgeBearer: 'test-token',
+    })({ profile: codexTestProfile('worker'), harness: null }, { signal })
+    // The silence may be a tool that this route hides, so the model's own limit cannot cut it.
+    const limits = { 'model-silence-seconds': 0.1, 'open-tool-silence-seconds': 1 }
+    const startedAt = Date.now()
+    await withRuntimeLimits(limits, async () => {
+      const events = executor.execute('Do the work.', signal) as AsyncIterable<unknown>
+      for await (const _event of events);
+    })
+    expect(Date.now() - startedAt).toBeGreaterThan(900)
+    expect(chats).toHaveLength(2)
+    expect(chats[1]?.session_id).toBe(chats[0]?.session_id)
+    expect(cancels).toEqual([chats[0]?.run_id])
+  })
+
   it('refuses modelSilenceMs on an opencode route that does not declare toolCallSpans', async () => {
     // cli-bridge's opencode backend reports a tool call only once it has finished: on
     // magnetar-rust-20261018b a 32-minute tool left no event for 32.4 minutes.

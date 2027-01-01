@@ -16,6 +16,8 @@ import {
 } from '../router-http-transport'
 import type { ToolSpec } from '../router-request-body'
 import type { PromptCacheUsage } from '../router-response'
+import { ModelSilentError } from '../router-sse-chunks'
+import { runtimeLimitCount } from '../runtime-limits'
 import { addTokenUsage, cloneTokenUsage, promptCacheTokenClasses, zeroTokenUsage } from '../util'
 import { linkAbort } from './abortable'
 import { type ExecutorObservation, observeModelRequest } from './executor-observation'
@@ -73,6 +75,8 @@ interface LoopState {
   billedUsd: number
   usdKnown: boolean
   turns: number
+  /** Requests in a row whose model went silent. */
+  silent: number
   resources: Spend['resources']
   transportAttempts: number
   observedModel: string | undefined
@@ -149,7 +153,7 @@ export async function runRouterToolLoop(
       const pending = unknownSpendFloor(loopSpend(state, started))
       env.recordSpend({ ...pending, iterations: state.turns + 1 })
       const res = await requestModelTurn(env, state, actions, turn, signal, t)
-      if (res === undefined) continue // a forceful interrupt aborted it: re-plan with the steer
+      if (res === undefined) continue // interrupted or silent: ask again, with the steer
       recordModelReceipt(env, state, res, t)
       env.recordSpend(loopSpend(state, started))
       const toolCalls = res.toolCalls
@@ -195,6 +199,7 @@ function newLoopState(messages: Message[]): LoopState {
     billedUsd: 0,
     usdKnown: true,
     turns: 0,
+    silent: 0,
     resources: undefined,
     transportAttempts: 0,
     observedModel: undefined,
@@ -325,7 +330,8 @@ function buildActionSpace(
   }
 }
 
-/** One request to the router; `undefined` means a forceful interrupt aborted it and the loop re-plans. */
+/** One request to the router; `undefined` means a forceful interrupt aborted it, or its model went
+ *  silent, and the loop asks again. */
 async function requestModelTurn(
   env: RouterToolLoopEnv,
   state: LoopState,
@@ -373,7 +379,12 @@ async function requestModelTurn(
       turn.interrupt.aborted &&
       !signal.aborted &&
       !env.controller.signal.aborted
-    if (!interruptAbort) throwRouterTransportFailure('routerToolsInlineExecutor', e)
+    // No tool of this turn ran, so the next request repeats no work.
+    const asksAgain =
+      e instanceof ModelSilentError &&
+      ++state.silent < runtimeLimitCount('same-cause-attempts') &&
+      (env.maxTurns === 0 || t + 1 < env.maxTurns)
+    if (!interruptAbort && !asksAgain) throwRouterTransportFailure('routerToolsInlineExecutor', e)
     recordInterruptedTurn(state, e)
     return undefined
   }
@@ -406,6 +417,7 @@ function recordModelReceipt(
     for (const message of lease.messages) lease.commit(`${env.attemptId}#turn-${t}`, message.id)
   }
   state.turns += 1
+  state.silent = 0
   env.transcript.reply({ content: res.content, toolCalls: res.toolCalls })
   const priorResources = state.resources
   state.resources = addResourceSpend(state.resources, res.resources).resources

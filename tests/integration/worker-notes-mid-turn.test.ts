@@ -210,7 +210,23 @@ it('continues a worker whose model went silent, in its session, and waits for it
   expect(prompts).toHaveLength(1)
 })
 
-it('drives a lead again when its model went silent, and never cuts a stream that hides its tools', {
+it('continues a worker whose model went silent before its first tool call', {
+  timeout,
+}, async () => {
+  const { cancels, runs, prompts, runDir } = await run('silent-start', {
+    openToolSilenceSeconds: 2,
+  })
+  const hull = runs.filter(({ name }) => name === 'hull')
+  // Nothing has shown that this stream reports a tool when it starts, so it got the time of a tool.
+  expect(cancels).toEqual(['hull'])
+  expect(hull).toEqual([hull[0], hull[0]])
+  expect(prompts).toHaveLength(1)
+  expect(await readFile(join(runDir, 'spawn-journal.jsonl'), 'utf8')).toContain(
+    'the turn sent nothing for 2000 ms, and its stream has not shown whether a tool runs',
+  )
+})
+
+it('drives a lead again when its model went silent, and takes no hidden tool for a silent model', {
   timeout,
 }, async () => {
   const { cancels, runs, prompts, runDir } = await run('silent-lead', { modelSilenceSeconds: 1.5 })

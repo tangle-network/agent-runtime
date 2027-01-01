@@ -232,7 +232,7 @@ async function preflightBridgeTurn(
       preflightSignal,
       args.runtimeAttachments !== undefined,
     )
-    if (route.toolCallSpans) signals.boundSilence()
+    signals.boundSilence(route.toolCallSpans)
     if (preflightSignal.aborted) {
       throw new DOMException('bridgeExecutor: aborted before bridge dispatch', 'AbortError')
     }

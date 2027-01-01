@@ -15,11 +15,12 @@ import { OpenWork } from '../turn-silence'
  * the same session. An execution that had already ended by itself is not a silent turn: its result
  * decides, and nothing it did is asked for again.
  *
- * A quiet tool is not a silent model. Both bounds run only once this worker's streams have shown
- * that they report a tool call when the call starts. A stream that reports a call only once it has
- * ended, as OpenCode's does in an older Sandbox, is never cut. While a call is open,
- * `open-tool-silence-seconds` bounds the turn instead, and only where the call ends by its own work
- * ({@link OpenWork}): such a tool can hang inside a living harness, and nothing else ends the turn.
+ * A quiet tool is not a silent model. While a call is open, `open-tool-silence-seconds` bounds the
+ * turn instead, and only where the call ends by its own work ({@link OpenWork}): such a tool can hang
+ * inside a living harness, and nothing else ends the turn. That longer bound also holds until this
+ * worker's streams have shown that they report a call when it starts, because the silence may be a
+ * tool: before the first call of a worker, and for a stream that reports a call only once it has
+ * ended, as OpenCode's does in an older Sandbox.
  */
 export class ProviderModelSilence {
   private readonly modelMs = runtimeLimitMs('model-silence-seconds')
@@ -100,15 +101,14 @@ export class ProviderModelSilence {
 
   private listen(): void {
     this.clear()
-    const { ms, cause } = this.open.silence(this.modelMs, this.toolMs)
+    const showsStarts = this.reports.starts && this.reports.endsOnly.size === 0
+    const { ms, cause } = this.open.silence(this.modelMs, this.toolMs, showsStarts)
     if (
       this.stop === undefined ||
       this.stopping !== undefined ||
       this.ended ||
       !Number.isFinite(ms) ||
-      !this.reports.starts ||
-      this.asked ||
-      this.reports.endsOnly.size > 0
+      this.asked
     )
       return
     this.clear = armDeadlineTimer(Math.max(0, this.heardAt + ms - Date.now()), () => {

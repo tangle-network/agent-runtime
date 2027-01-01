@@ -1,7 +1,27 @@
 /** SSE framing and response-body ownership for Router completion chunks. */
 
+import { ValidationError } from '../errors'
 import { throwRouterFailureWithAttempts } from './router-http-transport'
 import type { RawUsage } from './router-response'
+import { runtimeLimitMs } from './runtime-limits'
+import { armSilenceTimer } from './supervise/deadline'
+
+/**
+ * The model of a streamed completion stopped answering before its answer was whole. Nothing acted on
+ * the part that came: a tool runs only after the whole answer. So the request can be sent again.
+ */
+export class ModelSilentError extends ValidationError {}
+
+/** The Router's own code for a stream it closed because its upstream went silent. */
+const ROUTER_SILENCE_CODE = 'stream_idle_timeout'
+
+/** The error a stream carried in a frame of its own. */
+export function streamedError(error: NonNullable<ChatCompletionChunk['error']>): ValidationError {
+  const message = `router stream error: ${error.message ?? error.type ?? 'unknown'}`
+  return error.code === ROUTER_SILENCE_CODE
+    ? new ModelSilentError(message)
+    : new ValidationError(message)
+}
 
 // ── Streamed tool-calling transport ──────────────────────────────────────────
 
@@ -27,7 +47,7 @@ interface ChatCompletionChunk {
     }
   }>
   usage?: RawUsage
-  error?: { message?: string; type?: string }
+  error?: { message?: string; type?: string; code?: unknown }
 }
 
 /**
@@ -44,6 +64,9 @@ interface ChatCompletionChunk {
  * at `[DONE]`, or because the consumer threw — leaves the HTTP response only partly read, so the
  * body is CANCELLED rather than merely unlocked: releasing the lock alone leaves the connection
  * held open until the socket times out, which under a connection pool starves later turns.
+ *
+ * Comments keep the connection open and say nothing about the model, so only a chunk restarts the
+ * `model-silence-seconds` clock. Without it a stream that sends nothing but comments never ends.
  */
 async function* readChatCompletionChunks(
   body: ReadableStream<Uint8Array>,
@@ -62,10 +85,29 @@ async function* readChatCompletionChunks(
     reader.cancel(signal?.reason).catch(() => undefined)
   }
   signal?.addEventListener('abort', onAbort, { once: true })
+  let heardAt: number | undefined
+  let finished = false
+  let silence: ModelSilentError | undefined
+  const silenceMs = runtimeLimitMs('model-silence-seconds')
+  const clearSilence = armSilenceTimer(
+    silenceMs,
+    () => heardAt,
+    () => {
+      silence = new ModelSilentError(
+        `the model sent nothing for ${silenceMs} ms and its stream was closed`,
+      )
+      reader.cancel(silence).catch(() => undefined)
+    },
+  )
   try {
     for (;;) {
       const { done, value } = await reader.read()
       signal?.throwIfAborted()
+      if (silence) {
+        // The answer is whole and only its bill is missing. Asking again would pay for it twice.
+        if (finished) return
+        throw silence
+      }
       buf = normalizeSseLineEndings(
         done ? buf : buf + decoder.decode(value, { stream: true }),
         // While the stream is live a trailing `\r` is ambiguous; at EOF it is a terminator.
@@ -76,7 +118,11 @@ async function* readChatCompletionChunks(
         const frame = parseChunkFrame(buf.slice(0, sep))
         buf = buf.slice(sep + 2)
         if (frame === 'done') return
-        if (frame) yield frame
+        if (frame) {
+          heardAt = Date.now()
+          finished ||= typeof frame.choices?.[0]?.finish_reason === 'string'
+          yield frame
+        }
         sep = buf.indexOf('\n\n')
       }
       if (done) break
@@ -85,6 +131,7 @@ async function* readChatCompletionChunks(
     const tail = parseChunkFrame(buf)
     if (tail && tail !== 'done') yield tail
   } finally {
+    clearSilence()
     signal?.removeEventListener('abort', onAbort)
     if (!drained) {
       // `cancel()` REJECTS when the body is already errored (a dead socket). That is cleanup on a
@@ -105,7 +152,13 @@ export async function* readChatCompletionChunksWithAttempts(
   try {
     yield* readChatCompletionChunks(body, signal)
   } catch (error) {
-    throwRouterFailureWithAttempts(error, attempts)
+    // Node closes a body by itself when no byte came for five minutes, a comment included.
+    const cause: unknown = error instanceof Error ? error.cause : undefined
+    const sentNothing = (cause as { code?: unknown } | undefined)?.code === 'UND_ERR_BODY_TIMEOUT'
+    throwRouterFailureWithAttempts(
+      sentNothing ? new ModelSilentError('the model stream sent nothing and timed out') : error,
+      attempts,
+    )
   }
 }
 
