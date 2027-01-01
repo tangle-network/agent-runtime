@@ -343,7 +343,7 @@ function rootSupervisorAgent(
   const { spawnResourceRoot, observeNodeEvent, spawnPreflight, profileTable, analysts } = setup
   const authorizeRootMessage = setup.authorizeDownFor(canonicalProfile, 1)
   const rootPeerAudit = setup.peerAuditFor('')
-  const composeSpawnProfile = setup.composeSpawnProfileFor(canonicalProfile)
+  const composeSpawnProfile = setup.composeSpawnProfileFor(canonicalProfile, setup.rootDriveHarness)
   const agentDeps = {
     ...(rootPeerAudit ? { peerAudit: rootPeerAudit } : {}),
     blobs: setup.blobs,

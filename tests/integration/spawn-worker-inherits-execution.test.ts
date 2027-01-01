@@ -28,6 +28,8 @@ async function callTool(url: string, name: string, args: unknown) {
 // knew: their own harness, provider, model and effort. Through the real tool server, a lead that
 // leaves them out gets a worker on its own stage and a reply that says what was copied and
 // whether the worker can lead; a lead that names another stage gets exactly what it named.
+// Who pays belongs to the stage: a profile without a credential source reads as `router`, so a
+// subscription lead's worker that got the other fields without it moved to paid Router use.
 it('fills what a lead left out from its own stage, says what it copied and whether the worker can lead', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'spawn-inherits-'))
   // Every profile the provider is asked to create a worker for.
@@ -51,7 +53,12 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
     await supervise(
       testAgentProfile('root', {
         harness: 'codex',
-        model: { provider: 'offline', default: 'offline-test-model', reasoningEffort: 'high' },
+        model: {
+          provider: 'offline',
+          default: 'offline-test-model',
+          reasoningEffort: 'high',
+          metadata: { credentialSource: 'subscription' },
+        },
         tools: runtimeToolDeclarations('spawn_worker', 'stop'),
       }),
       'delegate',
@@ -96,6 +103,7 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
       'model.provider': 'offline',
       'model.default': 'offline-test-model',
       'model.reasoningEffort': 'high',
+      'model.metadata.credentialSource': 'subscription',
     },
     canLead: false,
   })
@@ -107,25 +115,40 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
       harness: 'codex',
       'model.provider': 'offline',
       'model.default': 'offline-test-model',
+      'model.metadata.credentialSource': 'subscription',
     },
   })
   expect(replies.lower?.inherited).not.toHaveProperty(['model.reasoningEffort'])
   expect(replies.other).toHaveProperty('workerId')
   expect(replies.other).not.toHaveProperty('inherited')
+  // The Router pays for it, as the contract says, and the lead reads so.
+  expect(replies.other?.payerNote).toContain('"subscription"')
+  expect(replies.bare).not.toHaveProperty('payerNote')
 
   // Each worker was created on exactly what its reply reported.
   expect(created, JSON.stringify(created.map((profile) => profile.name))).toHaveLength(3)
   expect(ran('bare')).toMatchObject({
     harness: 'codex',
-    model: { provider: 'offline', default: 'offline-test-model', reasoningEffort: 'high' },
+    model: {
+      provider: 'offline',
+      default: 'offline-test-model',
+      reasoningEffort: 'high',
+      metadata: { credentialSource: 'subscription' },
+    },
   })
   expect(ran('lower')).toMatchObject({
     harness: 'codex',
-    model: { provider: 'offline', default: 'offline-test-model', reasoningEffort: 'low' },
+    model: {
+      provider: 'offline',
+      default: 'offline-test-model',
+      reasoningEffort: 'low',
+      metadata: { credentialSource: 'subscription' },
+    },
   })
   expect(ran('other')).toMatchObject({
     harness: 'opencode',
     model: { provider: 'offline', default: 'offline-other-model' },
   })
   expect(ran('other')?.model).not.toHaveProperty('reasoningEffort')
+  expect(ran('other')?.model).not.toHaveProperty('metadata')
 })

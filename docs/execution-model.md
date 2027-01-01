@@ -71,6 +71,10 @@ New backends still implement the existing `Executor` contract.
 ### Environment-provider credential identity
 
 An environment-provider executor passes the exact profile's `model.metadata.credentialSource` to the provider unchanged.
+A profile without one reads as `router`: the Tangle provider then uses the Router, or a static key it was configured with.
+So a child that `spawn_worker` starts on its manager's own harness, provider and model also gets the manager's credential source, and the reply lists it under `inherited`.
+A child on another stage gets nothing; when its manager runs on a credential of its own, the reply says so in `payerNote`.
+A manager with `seats` hands on the seat it runs on at that moment. A child keeps the stage it was first started with: while it waits, and when its key is used again after the manager moved or restarted.
 
 An authored profile selects file output with `AgentProfile.outputFile`, relative to the managed workspace root.
 Provider executor construction and manager harness resolution select file mode for that profile; other profiles retain the backend's JSON/text default.

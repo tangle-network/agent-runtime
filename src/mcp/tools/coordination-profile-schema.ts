@@ -85,7 +85,9 @@ const spawnProfileFields: readonly PublishedProfileField[] = [
     description:
       'Model routing: `default` model id, optional `small` for cheap sub-calls, `provider`, and ' +
       '`reasoningEffort`. Leave out what should match yours: an omitted `provider`, `default` ' +
-      'or `reasoningEffort` is copied from you when the fields you do name match yours. Set ' +
+      'or `reasoningEffort`, and who pays (`metadata.credentialSource`), is copied from you when ' +
+      'the fields you do name match yours. On another harness, provider or model the Router pays ' +
+      'unless you name `metadata.credentialSource`. Set ' +
       '`reasoningEffort` to change effort on your own model: raise it for a hard reasoning task, ' +
       'lower it for bulk mechanical work.',
   },

@@ -457,6 +457,9 @@ export class SeatChain {
   }
 }
 
+/** The seat each manager that Runtime drives through `selectSeat` runs on now, by its drive. */
+export const driveSeats = new WeakMap<object, () => SeatStage | undefined>()
+
 /** Preserve the authored profile for identity; only the provider-facing copy changes stages. */
 export function seatExecutionProfile(profile: AgentProfile, stage: SeatStage): AgentProfile {
   const { seats: _seats, ...withoutSeats } = profile as AgentProfile & { seats?: unknown }

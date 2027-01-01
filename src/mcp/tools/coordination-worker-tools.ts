@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { agentProfileSchema } from '@tangle-network/agent-interface'
-import { inheritedExecutionFields } from '../../runtime/supervise/inherited-execution'
+import {
+  inheritedExecutionFields,
+  managerStages,
+} from '../../runtime/supervise/inherited-execution'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { runtimeGraphMetadataKey } from '../../runtime/supervise/provider-visible-profile'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
@@ -83,7 +86,8 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       '`queued`: how many of your workers wait for a slot. Parallel workers finish the run ' +
       'sooner than one at a time. A worker runs `harness`, `model.provider`, a concrete ' +
       '`model.default` and `model.reasoningEffort`. Leave them out to run it on your own ' +
-      'harness, provider, model and effort: the result lists what was copied as `inherited`. ' +
+      'harness, provider, model and effort, paid as you are: the result lists what was copied as ' +
+      '`inherited`. ' +
       'Copying happens only when every one of harness, provider and model you do name matches ' +
       'yours; to run another model, name the harness and provider for it too, and one refusal ' +
       'names every field still missing. The result also says whether the worker can start ' +
@@ -294,7 +298,6 @@ async function resolveSpawnedProfile({ opts, profileTable }: WorkerToolsCtx, raw
     profile,
     authored: parsedProfile.data,
     resolved: resourcePaths.resolved,
-    inherited: inheritedExecutionFields(parsedProfile.data, profile),
   }
 }
 
@@ -313,13 +316,16 @@ function successorRefusal({ opts, spawn, workers }: WorkerToolsCtx, successorOf:
   return undefined
 }
 
+const isKeyConflict = (reply: unknown): boolean =>
+  (reply as { error?: unknown } | undefined)?.error === 'key-conflict'
+
 async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<unknown> {
-  const { spawn, workers } = ctx
+  const { opts, spawn, workers } = ctx
   const a = obj(raw)
   const key = a.key === undefined ? undefined : str(a.key, 'key')
   const resolvedProfile = await resolveSpawnedProfile(ctx, a.profile)
   if ('refusal' in resolvedProfile) return resolvedProfile.refusal
-  const { profile, authored, resolved, inherited } = resolvedProfile
+  const { profile, authored, resolved } = resolvedProfile
   // Continuity resolves BEFORE any assignment is minted or budget reserved, so a refused
   // resume touches nothing — same fail-closed discipline as the fences above.
   const continuity = spawn.resolveContinuity(parseContinuity(a.continuity), profile.name, key)
@@ -336,20 +342,36 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
     const refusal = successorRefusal(ctx, successorOf)
     if (refusal !== undefined) return refusal
   }
-  return spawn.admitSpawn({
-    profile,
-    args: a,
-    task: a.task,
-    key,
-    continuity,
-    successorOf,
-    resourcesFromPath: resolved,
-    // magnetar-rust-20261018b's 13 workers were all labelled 'worker', so no view showed a role.
-    defaultLabel:
-      typeof profile.name === 'string' && profile.name.length > 0 ? profile.name : 'worker',
-    authored,
-    ...(Object.keys(inherited).length === 0 ? {} : { accepted: { inherited } }),
-  })
+  const stages = opts.composeSpawnProfile && managerStages.get(opts.composeSpawnProfile)
+  const admit = (child: typeof profile) => {
+    const inherited = inheritedExecutionFields(authored, child)
+    const payerNote = stages?.payerNote(child)
+    return spawn.admitSpawn({
+      profile: child,
+      args: a,
+      task: a.task,
+      key,
+      continuity,
+      successorOf,
+      resourcesFromPath: resolved,
+      // magnetar-rust-20261018b's 13 workers were all labelled 'worker', so no view showed a role.
+      defaultLabel: typeof child.name === 'string' && child.name.length > 0 ? child.name : 'worker',
+      authored,
+      accepted: {
+        ...(Object.keys(inherited).length === 0 ? {} : { inherited }),
+        ...(payerNote === undefined ? {} : { payerNote }),
+      },
+    })
+  }
+  const reply = await admit(profile)
+  if (key === undefined || !isKeyConflict(reply)) return reply
+  // A key names its first spawn for good. A manager that has moved to another seat since then, also
+  // over a restart, writes the same child and would be refused its own worker, or its result.
+  for (const child of stages?.onEachSeat(authored) ?? []) {
+    const earlier = await admit(detachedFrozen(agentProfileSchema.parse(child)))
+    if (!isKeyConflict(earlier)) return earlier
+  }
+  return reply
 }
 
 function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {

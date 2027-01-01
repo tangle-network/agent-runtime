@@ -31,7 +31,7 @@ import type { RootStreamSink } from './root-stream'
 import { abortedByStorageFailure } from './run-persistence'
 import type { ExecutorConfig } from './runtime'
 import { reportScopeOwnerMachine } from './scope-owner-materialization'
-import { executionSeatStages } from './seat-chain'
+import { driveSeats, executionSeatStages } from './seat-chain'
 import { executeDriverAttempt } from './supervise-driver-attempt'
 import type { DriveHarness } from './supervisor-agent'
 import type { Executor, ExecutorResult, Scope } from './types'
@@ -134,6 +134,7 @@ export function driveHarnessFromBackend(
     })
   }
   if (backend.backend === 'provider') machineBoundDrives.add(drive)
+  driveSeats.set(drive, () => manager.activeSeat?.stage)
   drive.resultArtifact = () => state.managerArtifact
   if (backend.backend === 'provider' && backend.outputFile !== undefined) {
     drive.withFileOutput = (submission, accept) => {

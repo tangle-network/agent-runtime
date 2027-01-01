@@ -1,0 +1,3 @@
+type: patch
+---
+A worker that `spawn_worker` starts on its lead's own harness, provider and model is now also paid for as the lead is, and the reply lists `model.metadata.credentialSource` under `inherited`. Before, Runtime copied those three fields without it, and a profile without it reads as `router`, so the workers of a lead on a subscription moved to paid Router use. Write `credentialSource: "router"` to have the Router pay. A worker on another harness, provider or model still gets nothing from its lead, and the reply now says in `payerNote` when the Router pays for it. A lead with `seats` that moved to its next seat, for example after a usage limit, hands on the seat it runs on, not its first; a `key` it used before the move still finds its worker.
