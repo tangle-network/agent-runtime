@@ -94,7 +94,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   )
   const { releaseHeld, heldReleases } = createHeldChildRelease(args, now)
   const reachListeners = new Set<(reach: WorkerReach) => void>()
-  const { spawn, recordKeyedSettlement, counts } = createScopeSpawner<Out>({
+  const { spawn, recordKeyedSettlement, holdsKey, counts } = createScopeSpawner<Out>({
     args,
     children,
     slotGroup,
@@ -178,6 +178,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       return available()
     },
     root: args.parentId,
+    holdsKey,
     get childCount() {
       return children.size
     },

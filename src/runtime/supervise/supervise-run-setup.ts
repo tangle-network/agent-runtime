@@ -21,7 +21,13 @@ import type {
 import type { ToolLoopChat } from '../tool-loop'
 import type { BusRecord } from './event-bus'
 import { isRuntimeFlowBrain } from './flow-brain'
-import { inheritOmittedExecution } from './inherited-execution'
+import {
+  inheritOmittedExecution,
+  managerStages,
+  otherPayerNote,
+  runsOnManagerStage,
+  withManagerPayer,
+} from './inherited-execution'
 import { runtimeOwnedScopeOwnerRuntime } from './materialization'
 import {
   assertExecutableAgentProfile,
@@ -31,7 +37,7 @@ import {
 import { createRootStreamSink } from './root-stream'
 import { createFileRunContext, createInMemoryRunContext } from './run-context'
 import { assertRecursiveReservationPolicy } from './scope'
-import { executionSeatStages } from './seat-chain'
+import { driveStages, executionSeatStages, seatExecutionProfile } from './seat-chain'
 import { assertValidBudget } from './spend-validation'
 import {
   assertPerWorkerAdmittable,
@@ -546,14 +552,10 @@ function managerDriverPlan(
   // its mount and receives the profile unchanged.
   const agentPreflight = composeSpawnPreflights(
     async (profile, context) => {
-      const external = isExternalSupervisor(profile)
-      const manager =
-        declaredRuntimeToolNames(profile).length > 0 ||
-        (external && executionSeatStages(profile, options.useProfilePrimarySeat) !== undefined)
-      const custom = manager
-        ? external && hasCustomDriveHarness
-        : options.makeLeafAgent !== undefined
-      const backend = manager ? (external ? managerBackend : undefined) : options.backend
+      const { custom, backend } = childBackend(profile, options, {
+        managerBackend,
+        hasCustomDriveHarness,
+      })
       return modelSettingsSpawnPreflight(
         options.makeWorkerAgent === undefined && !custom,
         backend?.backend === 'provider' ? 'provider' : 'router',
@@ -617,10 +619,35 @@ function managerDriverPlan(
   }
 }
 
+/** The backend that runs a child: the managers' own for a child Runtime drives as a manager, none
+ *  for a manager on the Router, and the workers' for every other child. `custom` when the caller's
+ *  own harness or leaf runs it instead. */
+function childBackend(
+  profile: AgentProfile,
+  options: SuperviseOptions,
+  driver: Pick<ManagerDriverPlan, 'managerBackend' | 'hasCustomDriveHarness'>,
+) {
+  const external = isExternalSupervisor(profile)
+  const manager =
+    declaredRuntimeToolNames(profile).length > 0 ||
+    (external && executionSeatStages(profile, options.useProfilePrimarySeat) !== undefined)
+  return manager
+    ? {
+        custom: external && driver.hasCustomDriveHarness,
+        backend: external ? driver.managerBackend : undefined,
+      }
+    : { custom: options.makeLeafAgent !== undefined, backend: options.backend }
+}
+
 /**
  * A child the default worker seam runs takes the harness, provider, model and reasoning effort its
  * manager left out from the manager's own stage (`inheritOmittedExecution`), so a launch the engine
- * can complete is not refused for a field the engine already knows.
+ * can complete is not refused for a field the engine already knows. On that stage it also takes who
+ * pays (`withManagerPayer`), when it runs on the provider its manager runs on now. Another provider
+ * may hold no such credential and would refuse the child only at create, after the launch reply.
+ *
+ * A manager with seats fills from the seat it runs on when it spawns. The child's profile is its
+ * recorded identity, so a child that is already waiting keeps the seat it was filled from.
  *
  * Every child this run can drive as a manager inherits its manager's coordination grants, so depth
  * is the director's choice; explicit profile grants win and a child with no driver for its harness
@@ -632,7 +659,10 @@ function spawnProfileComposer(
   driver: ManagerDriverPlan,
   childrenCanSubmit: boolean,
   composeSpawnProfile: ((profile: AgentProfile) => AgentProfile) | undefined,
-): (parent: AgentProfile) => ((profile: AgentProfile) => AgentProfile) | undefined {
+): (
+  parent: AgentProfile,
+  drive: object | undefined,
+) => ((profile: AgentProfile) => AgentProfile) | undefined {
   const externalManagersAvailable = driver.hasCustomDriveHarness || driver.automaticDriver
   const canLead = (child: AgentProfile): boolean =>
     isExternalSupervisor(child) ? externalManagersAvailable : options.router !== undefined
@@ -651,19 +681,50 @@ function spawnProfileComposer(
     options.makeLeafAgent === undefined &&
     options.backend !== undefined &&
     backendRunsHarness(options.backend)
-  return (parent) => (authored) => {
-    const composed = composeSpawnProfile ? composeSpawnProfile(authored) : authored
-    const filled = isCheckNode(composed)
-      ? undefined
-      : inheritOmittedExecution(parent, composed, { harness })
-    const executable =
-      filled === undefined || Object.keys(filled.inherited).length === 0
-        ? composed
-        : agentProfileSchema.parse(filled.profile)
-    // A seat chain is an explicit execution policy. Inheriting manager grants would turn a
-    // seat-bearing leaf into a manager and change the authored profile before selection.
-    return !inheritRights || executable.seats || !canLead(executable)
-      ? executable
-      : withInheritedSpawnRights(parent, executable)
+  // The provider whose environment reads who pays from the child's own profile.
+  const payingProvider = (child: AgentProfile) => {
+    const { custom, backend } = childBackend(child, options, driver)
+    return backend?.backend === 'provider' && !custom && !isCheckNode(child) ? backend : undefined
+  }
+  return (parent, drive) => {
+    const runsOn = drive && driveStages.get(drive)
+    const fillFrom = (
+      stage: AgentProfile,
+      authored: AgentProfile,
+      managerPays: (provider: unknown) => boolean,
+    ): AgentProfile => {
+      const composed = composeSpawnProfile ? composeSpawnProfile(authored) : authored
+      const fills = !isCheckNode(composed) && runsOnManagerStage(stage, composed)
+      const filled = fills ? inheritOmittedExecution(stage, composed, { harness }) : composed
+      const executable = filled === composed ? composed : agentProfileSchema.parse(filled)
+      // A seat chain is an explicit execution policy. Inheriting manager grants would turn a
+      // seat-bearing leaf into a manager and change the authored profile before selection.
+      const child =
+        !inheritRights || executable.seats || !canLead(executable)
+          ? executable
+          : withInheritedSpawnRights(parent, executable)
+      const backend = fills ? payingProvider(child) : undefined
+      return backend && managerPays(backend.provider)
+        ? withManagerPayer(stage, child, { sharedBox: backend.shared !== undefined })
+        : child
+    }
+    const stageNow = (): AgentProfile => {
+      const seat = runsOn?.().seat
+      return seat === undefined ? parent : seatExecutionProfile(parent, seat)
+    }
+    const compose = (authored: AgentProfile): AgentProfile =>
+      fillFrom(stageNow(), authored, (provider) => provider === runsOn?.().provider)
+    managerStages.set(compose, {
+      payerNote: (child) => (payingProvider(child) ? otherPayerNote(stageNow(), child) : undefined),
+      onEachStage: (authored) => {
+        const stages = parent.seats?.map((seat) => seatExecutionProfile(parent, seat)) ?? [parent]
+        return stages.flatMap((stage) =>
+          [true, false].map((pays) => fillFrom(stage, authored, () => pays)),
+        )
+      },
+      seatPending: () =>
+        parent.seats !== undefined && runsOn !== undefined && runsOn().seat === undefined,
+    })
+    return compose
   }
 }

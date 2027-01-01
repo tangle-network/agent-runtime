@@ -163,7 +163,7 @@ export function mountGraphsTools({
           successorOf: undefined,
           resourcesFromPath: resolved,
           defaultLabel: `graph:${prepared.root}`,
-          accepted: { graph: { root: prepared.root, nodes: prepared.nodes } },
+          accepted: () => ({ graph: { root: prepared.root, nodes: prepared.nodes } }),
         })
       },
     })

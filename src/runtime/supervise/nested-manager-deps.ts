@@ -152,7 +152,9 @@ function nestedSettlementPolicy(child: ManagedChild): Partial<SupervisorAgentDep
           : pinned
       }
     : runResolveSpawnProfile
-  const compose = subtreeGraph ? composeSpawnProfile : composeSpawnProfileFor(admitted.authorized)
+  const compose = subtreeGraph
+    ? composeSpawnProfile
+    : composeSpawnProfileFor(admitted.authorized, child.driveHarness)
   const observe: typeof observeNodeEvent = subtreeGraph
     ? async (context, event, record) => {
         await observeNodeEvent?.(context, event, record)
