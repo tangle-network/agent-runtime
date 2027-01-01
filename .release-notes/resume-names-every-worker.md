@@ -1,3 +1,0 @@
-type: patch
----
-A lead that goes on in a new process after its Runtime stopped is now told of every worker that had not finished, by id and label. Before, a worker hired without a `key` was named nowhere in the resume message, so the lead could hire it again and the work was paid for twice. The message says which workers are attached again and will report, which may still run although they could not be attached, and which ended with the old process. A lead that runs in a coding harness is told the same about workers that are not attached. Before, it was told to replace every one of them, also one that might still be running. A lead that runs on Router keeps the workers that may still run beside its task, so it still knows them after its history was shortened.

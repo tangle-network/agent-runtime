@@ -16,8 +16,8 @@
     "agentKnowledge": {
       "name": "@tangle-network/agent-knowledge",
       "repository": "tangle-network/agent-knowledge",
-      "version": "23.0.9",
-      "ref": "93acc97cf19b2d9b3be6e45b2cc3957617e10770"
+      "version": "23.0.20",
+      "ref": "e7d4fc5319bbe37725790ab30b4bf0ebf6cc057a"
     }
   },
   "registryCutoff": "2027-01-01T12:00:00Z"
