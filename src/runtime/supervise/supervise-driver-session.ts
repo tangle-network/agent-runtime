@@ -182,15 +182,21 @@ export function driveHarnessFromBackend(
     const results = await Promise.allSettled([
       manager.closeSeatSegment(reason),
       ...[...(state.coordinationSecrets ?? [])].map(async ([name, secret]) => {
-        if (keep) return await secret.stop()
+        const row = { provider: manager.ownerRuntime, name }
+        // An earlier end may have named this secret as left. Once it is gone, or in use in a kept
+        // environment, that is taken back. Where this fails, the run only names it once more.
+        const takeBack = async () => {
+          if (ownScope) await recordScopeOwnerSecretLeft(ownScope, row).catch(() => undefined)
+        }
+        if (keep) {
+          const inUse = secret.ready
+          await secret.stop()
+          return inUse ? await takeBack() : undefined
+        }
         const detail = await deleteCoordinationSecret(secret.release, ownScope?.rootDeadlineAtMs)
+        if (detail === undefined) return await takeBack()
         // The manager's answer stands. What is left is named in the run's result.
-        if (detail !== undefined && ownScope !== undefined)
-          await recordScopeOwnerSecretLeft(ownScope, {
-            provider: manager.ownerRuntime,
-            name,
-            detail,
-          })
+        if (ownScope) await recordScopeOwnerSecretLeft(ownScope, { ...row, detail })
       }),
     ])
     const failures = results.flatMap((result) =>

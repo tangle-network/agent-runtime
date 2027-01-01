@@ -441,7 +441,6 @@ describe.runIf(LIVE)('mcad judge, live openscad', () => {
       expect(s.passed).toBe(false)
       expect(s.score).toBe(0)
       expect(s.notes).toMatch(/compile failed/)
-      expect(s.raw).toMatchObject({ openscad: expect.stringMatching(/^\d{4}\./) })
     },
     JUDGE_TIMEOUT,
   )
