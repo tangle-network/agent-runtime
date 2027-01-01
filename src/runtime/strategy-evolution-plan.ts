@@ -21,7 +21,7 @@ import {
 import { canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
 import { canonicalCandidateDigest, immutableCandidateValue } from '../candidate-execution/digest'
 import { ConfigError } from '../errors'
-import { type AgenticTask, refine } from './strategy'
+import { type AgenticTask, analystProfileOf, refine } from './strategy'
 import { type Strategy, strategyAuthorContract } from './strategy-author'
 import type { StrategyEvolutionConfig } from './strategy-evolution'
 import { concreteModelId } from './supervise/model-policy'
@@ -108,7 +108,7 @@ export function planStrategyEvolution(cfg: StrategyEvolutionConfig): EvolutionPl
   }
 
   const workerProfile = cfg.worker.workerProfile
-  const analystProfile = cfg.worker.analystProfile ?? workerProfile
+  const analystProfile = analystProfileOf(cfg.worker)
   const workerModel = concreteModelId(workerProfile.model?.default)
   if (!workerModel) {
     throw new ConfigError('evolution: worker AgentProfile.model.default must name an exact model')

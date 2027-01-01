@@ -72,6 +72,14 @@ const unfinished = {
   confidence: 0.9,
 }
 
+/** One completion without tools: what an author's or a reviewer's own profile looks like. */
+const writer = (name: string) =>
+  ({
+    name,
+    harness: 'cli-base',
+    model: { provider: 'tangle-router', default: model, metadata: { stream: false } },
+  }) as AgentProfile
+
 /**
  * A loopback protocol fixture answers the worker and the analyst; fetch, the tool loop, the
  * artifacts, the scorer and the Supervisor run normally.
@@ -283,6 +291,56 @@ it('says when a reviewer ended the work with shots left', async () => {
   expect((await run(adaptiveRefine, 3, { needed: 1 })).result.shots).toBe(1)
 })
 
+it('reviews with the worker profile of a benchmark, whose models answer one question first', async () => {
+  // The worker's tools and turn limit belong to its shots: neither the question nor a review has them.
+  const { worker, surface, requests } = await serve()
+  const report = await runBenchmark({
+    environment: surface,
+    tasks: [task],
+    worker,
+    strategies: [refine],
+    budget: 2,
+  })
+  expect(requests[0]!.messages.at(-1)!.content).toBe('Reply OK.')
+  const cell = report.perTask[0]!.cells!.refine!
+  expect(cell).toMatchObject({ shots: 2, stopped: 'budget' })
+  expect(cell.failedSteps).toBeUndefined()
+})
+
+it('names the review, handoff or note that failed', async () => {
+  // A named analyst is used as it is, and one completion cannot use a limit of turns.
+  const analystProfile = { ...writer('analyst'), model: profile.model }
+  const { worker, surface } = await serve()
+  const strategies = [refine, adaptiveRefine, relay, board({ members: 2 })]
+  const report = await runBenchmark({
+    environment: surface,
+    tasks: [task],
+    worker: { ...worker, analystProfile },
+    strategies,
+    budget: 3,
+    modelPreflight: false,
+  })
+  const shots = { refine: 1, adaptiveRefine: 1, relay: 3, 'board-2': 3 }
+  for (const [name, count] of Object.entries(shots)) {
+    const cell = report.perTask[0]!.cells![name]!
+    expect(cell.shots, name).toBe(count)
+    expect(cell.failedSteps, name).toHaveLength(
+      name === 'refine' || name === 'adaptiveRefine' ? 1 : 2,
+    )
+    for (const { step, reason } of cell.failedSteps!) {
+      expect(step, name).toMatch(/^analyst:\d+$/)
+      expect(reason, name).toContain('maxTurns requires the router-tools backend')
+    }
+  }
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  onTestFinished(() => log.mockRestore())
+  printBenchmarkReport(report)
+  const printed = log.mock.calls.flat().join('\n')
+  for (const name of Object.keys(shots)) {
+    expect(printed).toContain(`${name}: 1/1 runs had a step that failed, first analyst:`)
+  }
+})
+
 /** Uses every shot on one artifact, and leaves it open or does not wait for it to close. */
 const peak = (name: string, leave: 'open' | 'closing') =>
   defineStrategy(name, async ({ surface, task: t, budget, shot }) => {
@@ -361,7 +419,7 @@ async function evolve(module: string) {
     executionRef,
     worker,
     author: {
-      profile: { ...profile, name: 'strategy-author' },
+      profile: writer('strategy-author'),
       executor: {
         backend: 'router',
         routerBaseUrl: worker.routerBaseUrl,

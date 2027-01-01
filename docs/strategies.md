@@ -85,9 +85,15 @@ That is fair when the question is what a strategy does with up to N shots, becau
 It is not equal spending: the unused shots are neither worked nor given to anyone, and a reviewer that is satisfied too early costs score.
 `stopped: 'reviewer'` marks such a run, `shots` and `tokens` say what it used, and `printBenchmarkReport` counts them.
 
+## Who reviews and writes notes
+
+`analystProfile` does, in one completion without tools. Leave `tools` and `model.metadata.maxTurns` out of it: a direct completion refuses them.
+Without an `analystProfile`, the worker's profile does, with the same model and instructions and without its tools and turn limit.
+
 ## Limits of every comparison here
 
 - A handoff or note is written from the first 7,000 characters it covers: one leg of `relay`, or what a member of `board` did since its last note. Work past that length in one leg or round is not reported.
 - The reviewer of `refine` reads the first 1,200 characters of the whole conversation, so after a long first shot it does not see the later ones.
 - Models and checks vary. Repeat each task, and compare the strategies task by task.
 - A failed worker call lowers a strategy's score. `errors` in the report shows only runs that failed as a whole.
+- A review, handoff or note that failed changes the strategy: `refine` ends, `relay` and `board` go on without it. `failedSteps` in the result and in the benchmark cell names each failed step and its reason, and `printBenchmarkReport` warns. Repair the cause before you compare such a run.
