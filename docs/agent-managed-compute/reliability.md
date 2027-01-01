@@ -150,6 +150,8 @@ If the provider rebuilt the computer from a backup, the new worker's task begins
 The computer is deleted when the manager ends, on `cancel_worker`, after `returned-worker-seconds` (a day), and at once when the provider does not confirm the stop or the run has no budget left for another round.
 Where the provider has no such pair, the environment is deleted when the worker finishes.
 Only leaf workers of the running manager process can be called back: not one that holds Runtime tools, such as a manager, not the items of a map or the nodes of a route, and none that finished before a restart.
+A worker holds Runtime tools only when its profile names them, or when the run sets `inheritSpawnRights: true`.
+At a public address, such a worker's computer gets the address of its own tools, and the secret that opens them, when it is created. Both end with the worker, and Runtime does not put others into a computer that exists.
 A manager that moved to another seat still gets the same worker back: the worker goes on with the profile it ran, on the earlier seat.
 A finished worker on a Bridge keeps no computer in Runtime, so no message reaches it. `spawn_worker` with the same profile and `continuity: 'resume'` goes on in its conversation, and the refused `steer_agent` says so.
 The first confirmed stop names the files of the computer (`filesystemId`), and `files` in every later row of the wait keeps that name for the next `wake`.

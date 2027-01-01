@@ -24544,7 +24544,7 @@ Resolve the completion check for one exact authorized backend-derived child. The
 after spawn authorization and receives a detached immutable context. It may return `undefined`
 to use the run-wide `deliverable`, or `null` to omit this child's assignment check and continuation.
 Null does not turn completion into acceptance or erase existing backend/descendant verdicts.
-An unchecked child must declare compatible tools: disable inherited spawn rights and author its
+An unchecked child must declare compatible tools: leave `inheritSpawnRights` off and author its
 coordination grants without `submit_result` or `read_continuation`. Explicit incompatible
 grants remain refused; the authorized profile is never rewritten after this callback.
 
@@ -30700,7 +30700,7 @@ Resolve the completion check for one exact authorized backend-derived child. The
 after spawn authorization and receives a detached immutable context. It may return `undefined`
 to use the run-wide `deliverable`, or `null` to omit this child's assignment check and continuation.
 Null does not turn completion into acceptance or erase existing backend/descendant verdicts.
-An unchecked child must declare compatible tools: disable inherited spawn rights and author its
+An unchecked child must declare compatible tools: leave `inheritSpawnRights` off and author its
 coordination grants without `submit_result` or `read_continuation`. Explicit incompatible
 grants remain refused; the authorized profile is never rewritten after this callback.
 
@@ -30974,13 +30974,16 @@ OPT-IN standing guidance from the profile knowledge base
 Whether a spawned profile that declares no Runtime coordination tool receives its manager's
  coordination grants (`spawn_worker`, `observe_agent`, and the rest, plus `submit_result` so it
  can still deliver work it does itself), so every child can lead children of its own. Default
- `true`. A child whose author wrote any coordination entry, true or false, keeps what was
- written (a `false` entry is dropped once it has kept the child a leaf). A child this run
- cannot drive as a manager (no driver for its harness, or no `router` for a harness-less one)
- stays a leaf, and so does every child of a run with no completion check (`deliverable` or
- `resolveDeliverable`), since a manager delivers its own work only through `submit_result`.
- `false` runs every authored profile exactly as written. Applies to backend-derived workers;
- a caller-owned `makeWorkerAgent` decides its own children.
+ `false`: every authored profile runs exactly as written, so a child leads only when its author
+ grants it `spawn_worker`. A child without Runtime tools answers with its last message, which the
+ run's completion check judges, and only such a child can get its work back in the same computer
+ once it has finished (`steer_agent`). Under `true`, a child whose author wrote any coordination
+ entry, true or false, keeps what was written (a `false` entry is dropped once it has kept the
+ child a leaf). A child this run cannot drive as a manager (no driver for its harness, or no
+ `router` for a harness-less one) stays a leaf, and so does every child of a run with no
+ completion check (`deliverable` or `resolveDeliverable`), since a manager delivers its own work
+ only through `submit_result`. Applies to backend-derived workers; a caller-owned
+ `makeWorkerAgent` decides its own children.
 
 ##### graphRegistry?
 

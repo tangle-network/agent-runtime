@@ -50,8 +50,8 @@ Start from an admitted profile that already ran. Change `name`, `description` an
 - Every other part has its own field: a procedure is a skill in `resources.skills`, named for when to use it (Codex shows the agent only a skill's name and path), a helper is an entry in `subagents`. [Write an AgentProfile](https://github.com/tangle-network/agent-sdk/blob/main/packages/agent-interface/docs/agent-profile.md) has a whole example and how to ask what a harness takes. Runtime refuses `hooks`, MCP servers and connections on an agent you hire unless the run's owner allowed them.
 - `resources`: `failOnError: true`; hand each file by path and let Runtime read the bytes, never retype it into `content`.
 
-Write coordination keys on every child: one that names none, under a parent that can spawn, inherits spawn rights but no product verbs.
-A leaf gets the product verbs it uses, `submit_result` and `report_blocked`.
+Write coordination keys only on a child that calls them: one that names none gets none, unless the run sets `inheritSpawnRights: true`. Its last message is its result, which the run's check judges, and `steer_agent` gives it its finished work back in the same computer where the provider can stop and start one. A child that holds any Runtime tool cannot get its work back.
+A leaf gets the product verbs it uses; with them, or when it must read the check's answer inside its own turn, also `submit_result` and `report_blocked`.
 A manager adds `agent_runtime_coordination_spawn_worker: true`, only the observation and steering verbs it uses, and carries this skill byte for byte as an inline resource with `resources.failOnError: true`.
 Use Runtime spawn when a child needs its own record, budget or check; a harness's native subagent has none of them.
 Before a large run, compare the materialization receipt and served tool list with what you wrote.

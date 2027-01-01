@@ -343,6 +343,8 @@ it.each(['lead', 'hand'])(
       budget: { maxIterations: 100, maxTokens: 10_000, maxUsd: 5, deadlineMs: 40_000 },
       perWorker: { maxIterations: 5, maxTokens: 500, maxUsd: 1 },
       maxDepth: dropped === 'lead' ? 3 : 1,
+      // The hand is a manager here too: its failed turn is asked again, like the lead's.
+      inheritSpawnRights: true,
       backend: {
         backend: 'provider',
         provider: {

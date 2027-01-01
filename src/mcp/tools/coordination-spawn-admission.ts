@@ -508,10 +508,10 @@ function recordSpawnedWorker(
  * Whether a started worker can start workers of its own, and why not when it cannot.
  *
  * The rule: a worker leads when the profile that runs grants `spawn_worker` and it starts above
- * the run's deepest level. A child whose author wrote no Runtime tool takes its manager's
- * coordination grants; a child whose author wrote any Runtime tool keeps exactly the ones written,
- * because that list is the author's grant and adding `spawn_worker` would hand it budget and depth
- * its author did not give. Until now the second case was silent, so the reply names it.
+ * the run's deepest level. A child whose author wrote any Runtime tool keeps exactly the ones
+ * written, because that list is the author's grant and adding `spawn_worker` would hand it budget and
+ * depth its author did not give. A child whose author wrote none has none, unless the run hands every
+ * child its manager's (`inheritSpawnRights`). The reply names the reason and the way to change it.
  */
 function leadReport(
   opts: CoordinationToolsOptions,
@@ -551,7 +551,7 @@ function leadReport(
   }
   return {
     canLead: false,
-    leadNote: 'this run does not give it launch rights, so it works without a team of its own',
+    leadNote: `its profile names no Runtime tools and this run does not add launch rights, so it works without a team of its own; if its work needs one, ${add}`,
   }
 }
 

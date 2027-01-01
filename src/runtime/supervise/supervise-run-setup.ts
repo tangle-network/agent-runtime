@@ -649,10 +649,10 @@ function childBackend(
  * A manager with seats fills from the seat it runs on when it spawns. The child's profile is its
  * recorded identity, so a child that is already waiting keeps the seat it was filled from.
  *
- * Every child this run can drive as a manager inherits its manager's coordination grants, so depth
- * is the director's choice; explicit profile grants win and a child with no driver for its harness
- * stays a leaf. A manager delivers its own work only through `submit_result`, which exists only
- * under a completion check (`childrenCanSubmit`).
+ * A child leads only when its profile grants it. Under `inheritSpawnRights: true` every child this
+ * run can drive as a manager takes its manager's coordination grants instead; explicit profile grants
+ * win and a child with no driver for its harness stays a leaf. A manager delivers its own work only
+ * through `submit_result`, which exists only under a completion check (`childrenCanSubmit`).
  */
 function spawnProfileComposer(
   options: SuperviseOptions,
@@ -668,7 +668,7 @@ function spawnProfileComposer(
     isExternalSupervisor(child) ? externalManagersAvailable : options.router !== undefined
   // A custom worker seam may accept a profile of another shape, so Runtime fills nothing for it.
   if (options.makeWorkerAgent !== undefined) return () => composeSpawnProfile
-  const inheritRights = options.inheritSpawnRights !== false && childrenCanSubmit
+  const inheritRights = options.inheritSpawnRights === true && childrenCanSubmit
   // A check node's `{ name }` profile names no harness or model because its command runs instead.
   const checkNames = new Set([
     ...(options.checkNodes?.names ?? []),

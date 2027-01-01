@@ -92,7 +92,9 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'Copying happens only when every one of harness, provider and model you do name matches ' +
       'yours; to run another model, name the harness and provider for it too, and one refusal ' +
       'names every field still missing. The result also says whether the worker can start ' +
-      'workers of its own (`canLead`), and when it cannot, `leadNote` says why.' +
+      'workers of its own (`canLead`), and when it cannot, `leadNote` says why. Name Runtime ' +
+      'tools only for a worker whose work needs them: one without any can get its work back in ' +
+      'the same computer once it has finished (steer_agent), and one that holds them cannot.' +
       (profileTable === undefined
         ? ''
         : " This run has a profiles table: pass `profile` as one of the table's names to run " +
