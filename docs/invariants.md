@@ -58,9 +58,11 @@ Scenario coverage lives in `tests/kernel/supervise-retained-owner-pending.test.t
   names the cause; it never runs on without its coordination tools.
 - The end of a manager deletes its stored secret. A delete that fails never changes the manager's
   answer: it is tried again for at most 5 seconds, then the result names the secret in
-  `secretsLeft`, without its value. That value opens nothing, because only the manager's own
-  coordinator accepted it and that one is closed. A signed bearer is accepted again only by a
-  coordinator that resumes the same manager with the same keys, and only until its expiry.
+  `secretsLeft`, without its value. A later opening of the run names it too, until an end of the
+  same manager deleted it or left it to an environment that uses it. That value opens nothing,
+  because only the manager's own coordinator accepted it and that one is closed. A signed bearer is
+  accepted again only by a coordinator that resumes the same manager with the same keys, and only
+  until its expiry.
 
 Scenario coverage lives in `tests/integration/runtime-secret-bindings.test.ts` (`renewal`,
 `stale-holder`, `renewal-refused`, `file-turns`, `restart-unacknowledged`, `restart-refused` and

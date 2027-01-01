@@ -1,10 +1,11 @@
 import { contentAddress } from '../../durable/content-address'
 import type { HarnessTranscriptEvidence } from '../harness-transcript'
 import { executorEvidenceWriter } from './retained-executor'
+import { storedOutput } from './retained-owner-evidence'
 import { detachedSnapshot } from './snapshot'
 import { captureWorkerTraceEvidence } from './trace-evidence'
 import type { TraceSource } from './trace-source'
-import type { ExecutorNodeContext, ResultBlobStore, SpawnJournal } from './types'
+import type { ExecutorNodeContext, ResultBlobStore, SpawnEvent, SpawnJournal } from './types'
 
 /**
  * Bind one capture to the input and output of the exact attempt that produced it. The record holds
@@ -52,4 +53,20 @@ export async function recordHarnessTranscriptEvidence(args: {
       now: args.now,
     })(evidence)
   }
+}
+
+/** Whether one of these rows names a saved transcript, not only the reason why there is none. */
+export async function holdsHarnessTranscript(
+  events: readonly SpawnEvent[],
+  blobs: ResultBlobStore,
+): Promise<boolean> {
+  for (const event of events) {
+    if (event.kind !== 'execution-evidence') continue
+    const record = (await storedOutput(blobs, event.outRef)) as
+      | { kind?: unknown; harnessTranscript?: { status?: unknown } }
+      | undefined
+    if (record?.kind !== 'harness-transcript') continue
+    if (record.harnessTranscript?.status === 'available') return true
+  }
+  return false
 }

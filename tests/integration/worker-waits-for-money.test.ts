@@ -81,6 +81,8 @@ async function service() {
     beforeSleep: (_stop: () => void, _id: string): unknown => undefined,
     /** What the provider does when it is asked to delete a computer. */
     beforeDestroy: (): unknown => undefined,
+    /** The harness session in every computer, where its files can be read. */
+    transcript: undefined as { path: string; content: string } | undefined,
     /** What the provider answers to a lookup, which starts no computer here. */
     beforeGet: (_id: string): unknown => undefined,
     /** What happens before the provider takes a turn of the worker of this name. */
@@ -135,6 +137,14 @@ async function service() {
       throw new EnvironmentProviderError('conflict', `it came back with an ${files}`)
     },
   })
+  /** The two calls that list and read a harness session. */
+  const filesWith = ({ path, content }: { path: string; content: string }) => ({
+    exec: async (command: string) =>
+      command.includes('opencode export')
+        ? { stdout: 'done\n', exitCode: 0 }
+        : { stdout: `${content.length}\t${path}\n`, exitCode: 0 },
+    read: async () => content,
+  })
   /** A session in which the operator chose a model for its next turn. */
   const modelChange = (model: string) => ({
     async modelChangeCapability(run: AgentExactRunControlRef, options?: { signal?: AbortSignal }) {
@@ -149,6 +159,7 @@ async function service() {
   const wrap = (environment: AgentEnvironment) => ({
     ...environment,
     ...(seen.pair ? pair(environment) : {}),
+    ...(seen.transcript && filesWith(seen.transcript)),
     ...(seen.chosen && {
       capabilities: {
         ...declared,
@@ -1139,4 +1150,37 @@ it('a wait ends at its own time while the provider still owes an answer', async 
   )
   expect(steps).toEqual(['cancelled', 'its own time'])
   expect(asks).toBe(1)
+})
+
+it.each([
+  { before: 'could not be read', readable: false, statuses: ['unavailable', 'available'] },
+  { before: 'was saved', readable: true, statuses: ['available'] },
+])('a release saves a transcript that is missing: it $before', async ({ readable, statuses }) => {
+  const transcript = {
+    path: '/home/agent/.local/share/opencode/storage/session/ses_worker.json',
+    content: '{"id":"ses_worker","parts":["the work of the finished worker"]}',
+  }
+  const host = await service()
+  const { seen, run, factory, standing } = host
+  if (readable) seen.transcript = transcript
+  const { runDir, spawned } = await diedInRelease(host)
+  const recorded = async () => {
+    const { journal, blobs } = createFileRunContext(runDir)
+    const rows = ((await journal.loadTree('root')) ?? []).filter(({ id }) => id === spawned.id)
+    const evidence = rows.flatMap((row) => (row.kind === 'execution-evidence' ? [row.outRef] : []))
+    const records = (await Promise.all(evidence.map((ref) => blobs.get(ref)))) as Array<{
+      harnessTranscript: { status: string; transcriptRef?: string }
+    }>
+    return records.map(({ harnessTranscript }) => harnessTranscript)
+  }
+  expect((await recorded()).map(({ status }) => status)).toEqual(statuses.slice(0, 1))
+  seen.transcript = transcript
+  seen.beforeDestroy = () => undefined
+  await run(async () => 'finished', { resume: true, recoverExecutor: factory }, runDir)
+  // The environment is gone, so what this row names is all that is left of the session.
+  expect(await standing()).toEqual([])
+  const after = await recorded()
+  expect(after.map(({ status }) => status)).toEqual(statuses)
+  const saved = await createFileRunContext(runDir).blobs.get(after.at(-1)!.transcriptRef!)
+  expect(JSON.stringify(saved)).toContain('ses_worker')
 })

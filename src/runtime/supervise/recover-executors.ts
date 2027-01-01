@@ -26,6 +26,7 @@ import {
   createBudgetPool,
 } from './budget'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
+import { holdsHarnessTranscript } from './harness-transcript-evidence'
 import { notJudgedBeforeSettlement } from './judgement'
 import { afterRebuild, COMPUTER_STARTED, LEAF_CONTINUATION_TASK } from './leaf-continuation'
 import { addResourceSpend, withBudgetResources } from './resources'
@@ -533,9 +534,7 @@ async function finishedWorker(
     admissions,
     outRef: recorded.outRef,
     environment: { provider, environmentId },
-    transcribed: current
-      .slice(current.indexOf(recorded))
-      .some((event) => event.kind === 'execution-evidence'),
+    transcribed: () => holdsHarnessTranscript(current.slice(current.indexOf(recorded)), blobs),
     prepare: async () => {
       const tasks = events.flatMap((event) =>
         event.id === node.id && event.kind === 'execution-input' ? [event.taskRef] : [],

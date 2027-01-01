@@ -120,16 +120,18 @@ export async function terminalAccounting(
   }
 }
 
-/** The secrets no manager's end could delete, less those that a later drive took over again. */
+/** The secrets no manager's end could delete. An attempt that failed before it stored one again
+ *  says nothing about the one left before, so only a later row of the same name ends it. */
 function leftoverSecrets({ events }: SpawnForest): LeftoverSecret[] {
-  let left: LeftoverSecret[] = []
+  const left = new Map<string, LeftoverSecret>()
   for (const { event } of events) {
-    if (event.kind === 'driver-attempt') left = left.filter(({ id }) => id !== event.id)
     if (event.kind !== 'secret-left') continue
     const { id, provider, name, detail } = event
-    left.push({ id, provider, name, detail })
+    const key = `${id} ${name}`
+    left.delete(key)
+    if (detail !== undefined) left.set(key, { id, provider, name, detail })
   }
-  return left
+  return [...left.values()]
 }
 
 /** `spent` is a subtree; `ownSpent` drops the direct children's, so its sum counts each node once

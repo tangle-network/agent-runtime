@@ -715,8 +715,9 @@ export interface RetainedChildRecovery {
 export interface FinishedWorker extends Pick<RetainedChildRecovery, 'spawned' | 'admissions'> {
   readonly outRef: string
   readonly environment: { readonly provider: string; readonly environmentId: string }
-  /** Whether the transcript was recorded too. A worker records it right after its result. */
-  readonly transcribed: boolean
+  /** Whether a transcript was saved too. A worker records it right after its result, or why it
+   *  could not read one: then the release, which reads it once more, saves what it finds. */
+  readonly transcribed: () => Promise<boolean>
   /** Read what builds its executor again. A failure leaves the environment named, and the resume
    *  goes on: the worker's result needs none of this. */
   readonly prepare: () => Promise<Pick<RetainedChildRecovery, 'task' | 'spec' | 'factory'>>
