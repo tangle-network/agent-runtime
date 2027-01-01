@@ -38,6 +38,7 @@ import {
 } from './retained-executor'
 import { ownerWorkspaceRetentionFailures } from './retained-owner-evidence'
 import type { ScopeArgs } from './scope'
+import { ranOnSeat } from './scope-owner-materialization'
 import { detachedSnapshot, shareParsedStrings } from './snapshot'
 import { assertValidSpend } from './spend-validation'
 import { releasedChildPayload, terminalDownEvent } from './terminal-record'
@@ -719,7 +720,7 @@ async function assertRecordedResult(
   if (
     receipt?.status !== 'known' ||
     binding?.status !== 'known' ||
-    receipt.runtime !== node.runtime ||
+    (receipt.runtime !== node.runtime && !ranOnSeat(before)) ||
     receipt.authoredProfileDigest !== node.identity?.profileDigest ||
     binding.materializationReceiptDigest !== canonicalCandidateDigest(receipt)
   ) {

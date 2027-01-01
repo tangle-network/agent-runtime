@@ -188,7 +188,8 @@ export function driveHarnessFromBackend(
         const takeBack = async () => {
           if (ownScope) await recordScopeOwnerSecretLeft(ownScope, row).catch(() => undefined)
         }
-        if (keep) {
+        // No kept environment holds the secret of a provider that the manager moved away from.
+        if (keep && secret.provider === manager.providerName) {
           const inUse = secret.ready
           await secret.stop()
           return inUse ? await takeBack() : undefined

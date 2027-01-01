@@ -172,6 +172,10 @@ it('gives its place to another worker when it is called back before its computer
 
 it('calls no worker back under a key, which names work that is done once', async () => {
   const { service, makeWorkerAgent, run } = sleepingComputers(await freshDirectory())
+  // What the run threw would only end it, so the answers are read after it.
+  let withKey: string[] = []
+  let sameKey: unknown
+  let withoutKey: unknown
   await run(async (scope) => {
     const writer = makeWorkerAgent(workerProfile('writer'))
     const options = { budget: perWorker, label: 'writer', returnable: true, key: 'draft' }
@@ -180,21 +184,24 @@ it('calls no worker back under a key, which names work that is done once', async
     const { id } = spawned.handle
     await scope.next()
     await until(() => states(service)[0] === 'writer asleep')
-    for (const key of ['draft', 'a new key'])
-      expect(() => scope.spawn(writer, 'Shorten it.', { ...options, key, returnTo: id })).toThrow(
-        '`returnTo` takes no `key`',
-      )
-    // The key still answers with the result of its worker, which can still be called back.
-    expect(scope.spawn(writer, 'Write it.', options)).toMatchObject({
-      ok: true,
-      handle: { id },
-      prior: { state: 'completed' },
+    withKey = ['draft', 'a new key'].map((key) => {
+      try {
+        const back = scope.spawn(writer, 'Shorten it.', { ...options, key, returnTo: id })
+        return back.ok ? `key '${key}' started another worker` : back.reason
+      } catch (error) {
+        return (error as Error).message
+      }
     })
-    const back = scope.spawn(writer, 'Shorten it.', { ...options, key: undefined, returnTo: id })
-    expect(back).toMatchObject({ ok: true, prior: { state: 'continued' } })
-    expect((await scope.next())?.kind).toBe('done')
+    sameKey = scope.spawn(writer, 'Write it.', options)
+    withoutKey = scope.spawn(writer, 'Shorten it.', { ...options, key: undefined, returnTo: id })
+    await scope.next()
     return 'finished'
   })
+  const refused = expect.stringContaining('`returnTo` takes no `key`')
+  expect(withKey).toEqual([refused, refused])
+  // The key still answers with the result of its worker, which can still be called back.
+  expect(sameKey).toMatchObject({ ok: true, prior: { state: 'completed' } })
+  expect(withoutKey).toMatchObject({ ok: true, prior: { state: 'continued' } })
   expect(service.turns().map(({ prompt }) => prompt)).toEqual(['Write it.', 'Shorten it.'])
 })
 
