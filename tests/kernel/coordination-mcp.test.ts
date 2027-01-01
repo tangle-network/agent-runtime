@@ -1417,6 +1417,34 @@ describe('coordination credential continuity', () => {
     }
   })
 
+  it.each([
+    { rotated: false, status: 200 },
+    { rotated: true, status: 401 },
+  ])('binds a holder after a restart: rotated=$rotated', async ({ rotated, status }) => {
+    const signingKeys = { activeKeyId: 'run', keys: { run: 'k'.repeat(48) } }
+    const proxy = await publicProxy()
+    const publicUrl = ({ port }: { port: number }) => {
+      proxy.forwardTo(port)
+      return `${proxy.url}/holder`
+    }
+    let original: Readonly<Record<string, string>> = {}
+    await withBoundHttp({ authentication: { signingKeys }, publicUrl }, async (mcp) => {
+      original = mcp.headers
+    })
+    await withBoundHttp({ authentication: { signingKeys }, publicUrl }, async (mcp) => {
+      if (rotated) mcp.rotateCredential()
+      else await mcp.rotateManagerCredential!()
+      expect((await postHttp(mcp, original)).status).toBe(401)
+      const stop = await mcp.bindCredential!(async () => {})
+      try {
+        expect((await postHttp(mcp, original)).status).toBe(status)
+        expect((await postHttp(mcp, mcp.headers)).status).toBe(200)
+      } finally {
+        await stop()
+      }
+    })
+  })
+
   it('accepts an original credential only for its exact restarted authority and retained verification key', async () => {
     const signingKeys = { activeKeyId: 'original', keys: { original: 'a'.repeat(48) } }
     const proxy = await publicProxy()

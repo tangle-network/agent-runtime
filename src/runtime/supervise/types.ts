@@ -37,6 +37,7 @@ export type {
 
 export type {
   Agent,
+  LeftoverSecret,
   ReenteredWorkers,
   ResumedKeyState,
   ResumedWork,

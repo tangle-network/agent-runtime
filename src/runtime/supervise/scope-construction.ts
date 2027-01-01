@@ -12,6 +12,7 @@ import {
   sameEnvironment,
 } from './environment-places'
 import { errorText } from './error-message'
+import { createFinishedWorkerRelease } from './finished-worker-release'
 import { type WorkerReach, workerReachListeners } from './machine-wait'
 import { isTerminalNodeStatus } from './node-status'
 import { recordedOrder } from './recorded-order'
@@ -24,6 +25,7 @@ import {
   childDrains,
   driverAttemptRecorders,
   driverHistoryReaders,
+  finishedWorkerReleases,
   heldEnvironmentsOf,
   heldReleasers,
   liveTeamReaders,
@@ -35,6 +37,7 @@ import {
   retainedReleasers,
   retryUnconfirmedTeardowns,
   runtimeOwnedProviderMeters,
+  secretLeftRecorders,
   subtreeReaders,
   unconfirmedTeardownOf,
   waitForScopeChildren,
@@ -93,6 +96,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     () => ownerMaterializationStates.get(scope)?.attemptId,
   )
   const { releaseHeld, heldReleases } = createHeldChildRelease(args, now)
+  const finishedWorkers = createFinishedWorkerRelease(args, now)
   const reachListeners = new Set<(reach: WorkerReach) => void>()
   const { spawn, recordKeyedSettlement, holdsKey, counts } = createScopeSpawner<Out>({
     args,
@@ -160,11 +164,12 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
           ? {}
           : { environments: args.environmentPlaces.places }),
         // Settled nodes whose teardown was never acknowledged, each scope naming its OWN children.
-        unconfirmed: Object.freeze(
-          [...children.values()]
+        unconfirmed: Object.freeze([
+          ...[...children.values()]
             .filter((child) => isTerminalNodeStatus(child.status) && !child.cleanupConfirmed)
             .map((child) => unconfirmedTeardownOf(child, releasingScopes.has(scope))),
-        ),
+          ...finishedWorkers.unconfirmed(),
+        ]),
       }
     },
   }
@@ -218,8 +223,12 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     admissionClosed = true
     dollarLimit ??= args.pool.readout().usdStop
   })
+  finishedWorkerReleases.set(scope, finishedWorkers)
   heldReleasers.set(scope, async () => {
-    await Promise.all([...children.values()].map((child) => releaseHeld(child, 'scope-join')))
+    await Promise.all([
+      finishedWorkers.settled(),
+      ...[...children.values()].map((child) => releaseHeld(child, 'scope-join')),
+    ])
     await Promise.allSettled([...heldReleases])
   })
   subtreeReaders.set(scope as Scope<unknown>, () => summarizeTeam(children.values(), dollarLimit))
@@ -381,6 +390,16 @@ function bindOwnerJournalRecorders(scope: Scope<unknown>, args: ScopeArgs, now: 
       id: args.parentId,
       ...pause,
       seq: pauseSeq++,
+      at: new Date(now()).toISOString(),
+    })
+  })
+  secretLeftRecorders.set(scope, async (secret) => {
+    const events = await loadNodeEvents(args.journal, args.root, args.parentId)
+    await args.journal.appendEvent(args.root, {
+      kind: 'secret-left',
+      id: args.parentId,
+      ...secret,
+      seq: events.filter((event) => event.kind === 'secret-left').length,
       at: new Date(now()).toISOString(),
     })
   })

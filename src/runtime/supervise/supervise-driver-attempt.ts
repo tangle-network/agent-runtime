@@ -109,17 +109,19 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
   }
   const turnStop = turnCap > 0 ? new AbortController() : undefined
   const budgetStop = new AbortController()
-  const stopSignal = AbortSignal.any(
-    [input.stopSignal, turnStop?.signal, budgetStop.signal].filter(
-      (signal): signal is AbortSignal => signal !== undefined,
-    ),
-  )
   const peerMailAttachment = peerMailRuntimeAttachment(input.authoredProfile, state.boundBackend, {
     peerMailUrl: input.peerMailUrl,
   })
   const factory =
     reusedAttemptFactory(input) ??
     (await providerAttemptFactory(input, identity.providerProfile.harness))
+  const secrets = [...(state.coordinationSecrets?.values() ?? [])]
+  const credentialLost = AbortSignal.any(secrets.map(({ lost }) => lost.signal))
+  const stopSignal = AbortSignal.any(
+    [input.stopSignal, turnStop?.signal, budgetStop.signal, credentialLost].filter(
+      (signal): signal is AbortSignal => signal !== undefined,
+    ),
+  )
   const observation = scopeOwnerExecutionObservation(scope, (event) => {
     input.rootStream?.append(event)
     input.noteDriveProgress(event)
@@ -202,6 +204,8 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
       releaseTranscriptHold()
     }
   }
+  // Its turn had no coordination tools. The cause decides the retry, as if the turn never started.
+  if (credentialLost.aborted) throw credentialLost.reason
   if (attempt.failed) throw attempt.failure
   state.managerArtifact = attempt.terminalArtifact
   if (attempt.turnFailure !== undefined) throw attempt.turnFailure

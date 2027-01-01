@@ -34,7 +34,10 @@ import type {
 } from '../../mcp/tools/coordination-questions'
 import type { SpawnResourceReader } from '../../mcp/tools/spawn-resource-paths'
 import { runAbortable } from './abortable'
-import { createCoordinationCredentials } from './coordination-credentials'
+import {
+  createCoordinationCredentials,
+  EarlierCredentialHeldError,
+} from './coordination-credentials'
 import { type CoordinationHttpOptions, coordinationHttpLimits } from './coordination-http'
 import {
   type CoordinationListenerContext,
@@ -44,7 +47,7 @@ import {
 import { bindServedTools, coordinationToolOptions } from './coordination-mcp-tools'
 import { preflightPublicCoordination } from './coordination-preflight'
 import { armDeadlineTimer } from './deadline'
-import { errMessage } from './error-message'
+import { errMessage, refusedOutright } from './error-message'
 import { scopeRetainedOwnerResourceReader } from './retained-scope-owner'
 
 export type {
@@ -71,12 +74,15 @@ export interface CoordinationMcpHandle {
   readonly credentialExpiresAt: number | undefined
   readonly credentialSigned?: boolean
   rotateCredential(): void
-  /** Revoke the preceding file producer's manager bearer and await its trusted holder's install.
+  /** Revoke the preceding file producer's manager bearer. A bound holder keeps the one it has: its
+   * store gives every invocation the same bearer, and only a renewal replaces it.
    * Independent read/operator capabilities survive this invocation boundary. */
   rotateManagerCredential?(): Promise<void>
-  /** Bind a trusted holder; renewal stops and drains before its release. */
+  /** Bind a trusted holder; renewal stops and drains before its release. `onLost` gets the cause
+   * when the holder has only a bearer that is refused here: the binding is over, bind again. */
   bindCredential?(
     install: (headers: Readonly<Record<string, string>>) => Promise<void>,
+    onLost?: (cause: unknown) => void,
   ): Promise<() => Promise<void>>
   /** @internal Only the active manager can lease its own pending messages for a fresh input. */
   reserveManagerInput?: ReturnType<typeof createCoordinationToolsForManager>['reserveManagerInput']
@@ -367,6 +373,10 @@ export async function serveCoordinationMcpForManager(
   const state = openCoordinationListenerState()
   // While a renewal is open, a bearer that outlived its lease is refused and the re-key can still land.
   let renewing = false
+  // What a holder answered that refused the open renewal, not merely failed to acknowledge it.
+  let renewalRefused: string | undefined
+  // Set while a holder works with the bearer of an earlier process: what to do when it is refused.
+  let earlierRefused: (() => void) | undefined
   const stopUnreachable = (reason: string) => {
     state.closed = true
     try {
@@ -382,9 +392,14 @@ export async function serveCoordinationMcpForManager(
     lifetimeExpiresAt: opts.scope.rootDeadlineAtMs,
     isClosed: () => state.closed,
     onExpiredBearer: () => {
-      if (!renewing)
+      if (renewalRefused !== undefined)
+        stopUnreachable(
+          `coordination credential ran out and its holder refused a new one: ${renewalRefused}`,
+        )
+      else if (!renewing)
         stopUnreachable('coordination credential expired in its holder: no renewal reached it')
     },
+    onRefusedBearer: () => earlierRefused?.(),
   })
   const ctx: CoordinationListenerContext = {
     opts,
@@ -461,10 +476,14 @@ export async function serveCoordinationMcpForManager(
 
   let stopCredentialBinding: (() => Promise<void>) | undefined
   let refreshBoundCredential: (() => void) | undefined
-  let rotateManagerCredential = async () => {
-    credentials.rotate(true)
+  let earlierWorks = true
+  const rotateManagerCredential = async () => {
+    if (stopCredentialBinding === undefined) credentials.rotate(true)
   }
-  const bindCredential: NonNullable<CoordinationMcpHandle['bindCredential']> = async (install) => {
+  const bindCredential: NonNullable<CoordinationMcpHandle['bindCredential']> = async (
+    install,
+    onLost,
+  ) => {
     if (stopCredentialBinding) throw new ConfigError('coordination already has a credential holder')
     let active = true,
       cancelTimer: (() => void) | undefined
@@ -475,10 +494,15 @@ export async function serveCoordinationMcpForManager(
       await pending
     }
     stopCredentialBinding = stop
+    const mayHoldEarlier = signing !== undefined && earlierWorks && credentials.acceptEarlier()
     let failures = 0
+    let refusals = 0
     const schedule = () => {
       failures = 0
+      refusals = 0
       renewing = false
+      renewalRefused = undefined
+      earlierRefused = undefined
       const expiry = credentials.expiresAt!
       if (
         !active ||
@@ -494,6 +518,9 @@ export async function serveCoordinationMcpForManager(
     // The token in force stays valid to its expiry, and a re-key can land after it, so a failed renewal never stops the run.
     const retry = (error: unknown) => {
       if (stopped()) return
+      // One refusal can be about a revision that a lost answer moved; the next offer names the new one.
+      refusals = refusedOutright(error) ? refusals + 1 : 0
+      renewalRefused = refusals > 1 ? errMessage(error) : undefined
       const paced = (error as { retryAfterMs?: number }).retryAfterMs ?? 1000 * 2 ** failures++
       console.warn(`[coordination] credential renewal retries: ${errMessage(error)}`)
       cancelTimer = armDeadlineTimer(Math.min(paced, RENEWAL_RETRY_MAX_MS), renew)
@@ -507,26 +534,35 @@ export async function serveCoordinationMcpForManager(
       cancelTimer?.()
       renew()
     }
-    rotateManagerCredential = async () => {
-      cancelTimer?.()
-      await pending
-      cancelTimer?.()
-      if (stopped()) throw new ConfigError('coordination credential holder stopped')
-      credentials.rotate(true)
-      pending = credentials.replace(install)
-      await pending
-      schedule()
-    }
     try {
       pending = credentials.replace(install)
       await pending
       schedule()
     } catch (error) {
+      // The signature proves the earlier process's bearer here too, so the manager works with it
+      // until it presents one that is refused: without tools its turn is worth nothing.
+      if (error instanceof EarlierCredentialHeldError && mayHoldEarlier) {
+        renewing = true
+        pending = Promise.resolve()
+        earlierRefused = () => {
+          earlierRefused = undefined
+          earlierWorks = false
+          // The next invocation binds again, and starts only once its holder has the new bearer.
+          const unbind = () => {
+            stopCredentialBinding = undefined
+            refreshBoundCredential = undefined
+          }
+          void stop().then(unbind)
+          onLost?.(error.cause)
+        }
+        retry(error.cause)
+        return stop
+      }
       active = false
       cancelTimer?.()
       stopCredentialBinding = undefined
       refreshBoundCredential = undefined
-      throw error
+      throw error instanceof EarlierCredentialHeldError ? error.cause : error
     }
     return stop
   }

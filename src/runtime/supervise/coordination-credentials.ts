@@ -11,11 +11,25 @@ export const coordinationControlToolNames = Object.freeze([
 ] as const)
 
 type Headers = Readonly<Record<string, string>>
+
+/** The first installation of a restarted process is not acknowledged, and its holder still has the
+ *  bearer an earlier process signed. `cause` is what the holder answered. */
+export class EarlierCredentialHeldError extends Error {
+  constructor(cause: unknown) {
+    super('the holder keeps the coordination credential of an earlier process', { cause })
+    this.name = 'EarlierCredentialHeldError'
+  }
+}
+
 export interface CoordinationCredentials {
   rotate(managerOnly?: boolean): void
   /** Both bearers remain valid until the trusted holder acknowledges installation. A failed install may have reached its holder, so it is offered again until it lapses. */
   replace(install: (headers: Headers) => Promise<void>): Promise<void>
   setAudience(audience: string): void
+  /** Accept what an earlier process of this actor signed, also after `rotate(true)`: a bound holder
+   *  has its one bearer replaced in place, for every invocation it serves. False when it stays
+   *  refused, because `rotate()` ended every bearer before it. */
+  acceptEarlier(): boolean
   refused(supplied: Buffer): 'scope-stopped' | 'credential-refused' | undefined
   readerRefused(supplied: Buffer): boolean
   controllerRefused(supplied: Buffer): 'scope-stopped' | 'credential-refused' | undefined
@@ -41,6 +55,8 @@ export function createCoordinationCredentials(input: {
   readonly isClosed: () => boolean
   /** This actor's signed bearer arrived expired: no renewal reached its holder. */
   readonly onExpiredBearer?: () => void
+  /** A refused bearer names this actor. Whether this actor signed it is not proven. */
+  readonly onRefusedBearer?: () => void
 }): CoordinationCredentials {
   const auth = typeof input.authentication === 'object' ? input.authentication : undefined
   const signingKeys = auth?.signingKeys
@@ -54,7 +70,8 @@ export function createCoordinationCredentials(input: {
   let current: ReturnType<typeof issue> | undefined,
     staged: ReturnType<typeof issue> | undefined,
     prior: ReturnType<typeof issue> | undefined
-  let allowLegacy = true
+  let allowLegacy = true,
+    rotated = false
   const revoked = new Map<string, number>()
   const grants = createHash('sha256')
     .update(JSON.stringify([...input.toolNames].sort()))
@@ -103,6 +120,8 @@ export function createCoordinationCredentials(input: {
   const rotate = (managerOnly = false) => {
     if (installing) throw new ConfigError('coordination credential replacement is pending')
     if (staged) revoked.set(staged.token.toString(), staged.expiresAt)
+    // The first one issues the bearer this process starts with.
+    if (!managerOnly && current) rotated = true
     commit(issue())
     if (!managerOnly) {
       readerToken = randomToken()
@@ -158,6 +177,15 @@ export function createCoordinationCredentials(input: {
       return false
     }
   }
+  const namesActor = (supplied: Buffer): boolean => {
+    try {
+      const payload = supplied.toString().split('.')[0]!
+      const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+      return claims?.run === run && claims.actor === actor
+    } catch {
+      return false
+    }
+  }
   const capabilityRefused = (supplied: Buffer, expected: Buffer) =>
     input.isClosed() ||
     !matches(supplied, expected) ||
@@ -169,9 +197,15 @@ export function createCoordinationCredentials(input: {
     setAudience: (next) => {
       audience = next
     },
+    acceptEarlier: () => {
+      if (!rotated) allowLegacy = true
+      return !rotated
+    },
     refused(supplied) {
       if (input.scopeSignal.aborted) return 'scope-stopped'
-      return valid(supplied) ? undefined : 'credential-refused'
+      if (valid(supplied)) return undefined
+      if (namesActor(supplied)) input.onRefusedBearer?.()
+      return 'credential-refused'
     },
     readerRefused: (supplied) => stopped() || capabilityRefused(supplied, readerToken),
     controllerRefused(supplied) {

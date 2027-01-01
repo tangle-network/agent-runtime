@@ -6,7 +6,7 @@ import { sleep } from '../util'
 import { writeAtomicDurableFile } from './durable-file'
 import { isLiveNodeStatus } from './node-status'
 import { owners, scopeOwnerLiabilities } from './retained-owner-state'
-import { closeScopeAdmission } from './scope-capabilities'
+import { closeScopeAdmission, finishedWorkerReleases } from './scope-capabilities'
 import type { Scope, SpawnEvent, SpawnJournal } from './types'
 
 /** Release a durable coordinator after it has only waited this long. The caller's keeper owns wakeup. */
@@ -281,6 +281,10 @@ export async function sleepScopeWait(
         continue
       }
       if (context.now() - idleSince < context.afterMs) continue
+      // What an earlier process's finished workers still hold is asked for once more here.
+      const releases = heldScopes(context).map((held) => finishedWorkerReleases.get(held))
+      const asked = Promise.all(releases.map((release) => release?.settled()))
+      await Promise.race([asked, context.parked])
       const events = (await context.journal.loadTree(context.runId)) ?? []
       if (signal.aborted) return
       // An uncertain retained invocation can still be computing. It is not an idle run.
@@ -354,7 +358,11 @@ function runIdle(context: ParkingContext): boolean {
   if (
     heldScopes(context).some(
       (held) =>
-        parkingDrains.get(held)?.idle() === false || held.workerCapacity.unconfirmed.length > 0,
+        parkingDrains.get(held)?.idle() === false ||
+        // A finished worker runs nothing, and the journal has no release of its environment, so the
+        // process that wakes the run asks again.
+        held.workerCapacity.unconfirmed.length >
+          (finishedWorkerReleases.get(held)?.unconfirmed().length ?? 0),
     )
   )
     return false

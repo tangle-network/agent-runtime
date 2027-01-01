@@ -7,7 +7,7 @@ import { supervise } from '@tangle-network/agent-runtime/kernel'
 import { Sandbox } from '@tangle-network/sandbox'
 import './loopback-name.mjs'
 
-const [baseUrl, publicUrl, runDir, phase] = process.argv.slice(2)
+const [baseUrl, publicUrl, runDir, mode, phase] = process.argv.slice(2)
 const capabilities = defaultTangleSandboxCapabilities('opencode')
 delete capabilities.nativeContinuation
 delete capabilities.branching
@@ -22,6 +22,16 @@ const provider = createTangleProvider({
     directExec: false,
   }),
 })
+let failedAttempts = 0
+// Long enough for the refused turn to have ended, and short beside the run's 15 s.
+const RETRY_SOON = {
+  initialBackoffMs: 200,
+  maxBackoffMs: 400,
+  unavailablePauseMs: 200,
+  maxUnavailablePauseMs: 400,
+}
+// Signed, the bearer of the first coordinator is good in the second one too, while it has the key.
+const keyId = mode === 'restart-refused' ? phase : 'k'
 console.error(JSON.stringify({ phase: 'restart-helper-ready' }))
 const result = await supervise(
   {
@@ -59,7 +69,9 @@ const result = await supervise(
         },
       },
     },
+    ...(mode === 'restart-refused' ? { driverRetry: RETRY_SOON } : {}),
     onDriverAttempt: async (record) => {
+      if (record.error !== undefined) failedAttempts += 1
       console.error(
         JSON.stringify({ phase: 'restart-helper-attempt', failed: record.error !== undefined }),
       )
@@ -75,7 +87,10 @@ const result = await supervise(
       }
     },
     coordination: {
-      authentication: true,
+      authentication:
+        mode === 'restart'
+          ? true
+          : { signingKeys: { activeKeyId: keyId, keys: { [keyId]: keyId[0].repeat(48) } } },
       publicUrl: async ({ port }) => {
         await fetch(`${baseUrl}/fixture/coordination`, {
           method: 'POST',
@@ -92,5 +107,7 @@ console.log(
     resumed: result.kind === 'winner',
     resultKind: result.kind,
     resultReason: result.reason,
+    failedAttempts,
+    failure: `${result.reason}: ${result.error?.message}`,
   }),
 )

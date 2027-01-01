@@ -6,7 +6,7 @@
  */
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
@@ -69,7 +69,7 @@ async function team(...scenario: string[]) {
     const { journal } = createFileRunContext(join(directory, 'run'))
     return (await loadSpawnForest(journal, 'environment-cap')).trees.flatMap((tree) => tree.events)
   }
-  return { run, moments, left, journal }
+  return { directory, run, moments, left, journal }
 }
 
 const faults = [
@@ -391,6 +391,90 @@ it('a restart may delete the environment of a result that is saved but not settl
     story,
   ).toHaveLength(1)
   expect(await left(), story).toEqual([])
+})
+
+it('a restart deletes the environment of a saved result also when nobody waits for its place', {
+  timeout: 150_000,
+}, async () => {
+  const { run, moments, left, journal } = await team('none', 'crash', 'undeleted', 'worker-a')
+  expect((await run()).signal).toBe('SIGKILL')
+  const before = await journal()
+  const environmentId = (await moments()).find(
+    ({ what, role }) => what === 'dispatch' && role === 'worker-a',
+  )!.environmentId
+  const worker = before.find(
+    (event) =>
+      event.kind === 'execution-admitted' &&
+      event.admission.phase === 'environment' &&
+      event.admission.environmentId === environmentId,
+  )!.id
+  expect(before).toContainEqual(expect.objectContaining({ kind: 'execution-result', id: worker }))
+  expect(before).not.toContainEqual(expect.objectContaining({ kind: 'settled', id: worker }))
+  expect(await left()).toContain(environmentId)
+  const ended = await run()
+  const seen = await moments()
+  const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+  expect(ended.code, story).toBe(0)
+  const { kind, result } = JSON.parse(ended.out.trim())
+  expect(kind, story).toBe('winner')
+  expect(await left(), `the saved worker's environment is ${environmentId}\n${story}`).toEqual([])
+  expect(result.teardownUnconfirmed ?? [], story).not.toContainEqual(
+    expect.objectContaining({ id: worker }),
+  )
+  expect(
+    seen.filter(({ what, role }) => what === 'dispatch' && role === 'worker-a'),
+    story,
+  ).toHaveLength(1)
+  expect(await journal()).toContainEqual(
+    expect.objectContaining({
+      kind: 'environment-teardown',
+      id: worker,
+      environmentId,
+      destroyed: true,
+    }),
+  )
+})
+
+it('a restart deletes the environment held after a budget stop, and only once it owns the run', {
+  timeout: 200_000,
+}, async () => {
+  const { directory, run, moments, left, journal } = await team('none', 'crash', 'held', 'worker-a')
+  const first = run()
+  await expect
+    .poll(async () => (await moments()).some(({ what }) => what === 'held'), { timeout: 50_000 })
+    .toBe(true)
+  const { environmentId } = (await moments()).find(
+    ({ what, role }) => what === 'dispatch' && role === 'worker-a',
+  )!
+  const before = await journal()
+  const ended = before.find((event) => event.kind === 'settled' && event.status === 'done')
+  expect(ended).toMatchObject({ budgetViolation: {} })
+  expect(before).not.toContainEqual(expect.objectContaining({ kind: 'teardown-confirmed' }))
+  // Another process cannot have the run while this one lives, and leaves its environment alone.
+  const second = await run()
+  expect(second.code, second.out).toBe(1)
+  expect(second.err).toContain('is held by pid')
+  expect(await left()).toContain(environmentId)
+  await writeFile(join(directory, 'die'), '')
+  expect((await first).signal).toBe('SIGKILL')
+  expect(await left()).toContain(environmentId)
+  const third = await run()
+  const seen = await moments()
+  const story = `${third.err}${third.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+  expect(third.code, story).toBe(0)
+  expect(await left(), `the held environment is ${environmentId}\n${story}`).toEqual([])
+  expect(await journal()).toContainEqual(
+    expect.objectContaining({
+      kind: 'environment-teardown',
+      id: ended!.id,
+      environmentId,
+      destroyed: true,
+    }),
+  )
+  expect(
+    seen.filter(({ what, role }) => what === 'dispatch' && role === 'worker-a'),
+    story,
+  ).toHaveLength(1)
 })
 
 it('a run without the option keeps a waiting manager open beside its workers', {

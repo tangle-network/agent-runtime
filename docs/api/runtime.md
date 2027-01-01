@@ -21845,7 +21845,8 @@ Raise a `finding` on the bus from outside the settle hook — the seam an ONLINE
 
 > `optional` **rotateManagerCredential**(): `Promise`\<`void`\>
 
-Revoke the preceding file producer's manager bearer and await its trusted holder's install.
+Revoke the preceding file producer's manager bearer. A bound holder keeps the one it has: its
+store gives every invocation the same bearer, and only a renewal replaces it.
 Independent read/operator capabilities survive this invocation boundary.
 
 ###### Returns
@@ -21854,15 +21855,20 @@ Independent read/operator capabilities survive this invocation boundary.
 
 ##### bindCredential()?
 
-> `optional` **bindCredential**(`install`): `Promise`\<() => `Promise`\<`void`\>\>
+> `optional` **bindCredential**(`install`, `onLost?`): `Promise`\<() => `Promise`\<`void`\>\>
 
-Bind a trusted holder; renewal stops and drains before its release.
+Bind a trusted holder; renewal stops and drains before its release. `onLost` gets the cause
+when the holder has only a bearer that is refused here: the binding is over, bind again.
 
 ###### Parameters
 
 ###### install
 
 (`headers`) => `Promise`\<`void`\>
+
+###### onLost?
+
+(`cause`) => `void`
 
 ###### Returns
 

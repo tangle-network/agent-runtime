@@ -599,6 +599,7 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
           : {}),
         ...closedDollarLimit(pool),
         ...(teardownUnconfirmed.length > 0 ? { teardownUnconfirmed } : {}),
+        ...(accounting.secretsLeft.length > 0 ? { secretsLeft: accounting.secretsLeft } : {}),
         ...(accounting.gaps.length > 0 ? { spendGaps: accounting.gaps } : {}),
         fleetYield: accounting.fleetYield,
         spentSplit: accounting.spentSplit,
@@ -655,13 +656,14 @@ async function noWinner<Out>(
   rejection?: DriverRejection,
 ): Promise<SupervisedResult<Out>> {
   const { controller, teardownUnconfirmed, leakedReservations } = settled
-  const { tree, spentTotal, gaps, providerModel, fleetYield, usage, spentSplit } =
-    await terminalAccounting(
-      settled.journal,
-      settled.opts.runId,
-      settled.now() - settled.runEpochMs,
-      settled.opts.requestedProfile,
-    )
+  const accounting = await terminalAccounting(
+    settled.journal,
+    settled.opts.runId,
+    settled.now() - settled.runEpochMs,
+    settled.opts.requestedProfile,
+  )
+  const { tree, spentTotal, gaps, secretsLeft, providerModel, fleetYield, usage, spentSplit } =
+    accounting
   const common = {
     kind: 'no-winner' as const,
     tree,
@@ -672,6 +674,7 @@ async function noWinner<Out>(
     ...closedDollarLimit(settled.pool),
     ...(teardownUnconfirmed.length > 0 ? { teardownUnconfirmed } : {}),
     ...(leakedReservations.length > 0 ? { leakedReservations } : {}),
+    ...(secretsLeft.length > 0 ? { secretsLeft } : {}),
     ...(gaps.length > 0 ? { spendGaps: gaps } : {}),
     fleetYield,
     spentSplit,

@@ -13,6 +13,7 @@ import type { LiveChild } from './scope-contract'
 import type { ScopeOwnerMeter } from './scope-owner-meter'
 import type {
   HeldEnvironment,
+  LeftoverSecret,
   NodeId,
   ProviderModelExecutionEvidence,
   Scope,
@@ -61,6 +62,12 @@ export const barrenPauseRecorders = new WeakMap<
   object,
   (pause: ScopeOwnerBarrenPause) => Promise<void>
 >()
+/** What {@link recordScopeOwnerSecretLeft} journals, less the fields the scope supplies. */
+type ScopeOwnerSecretLeft = Omit<LeftoverSecret, 'id'>
+export const secretLeftRecorders = new WeakMap<
+  object,
+  (secret: ScopeOwnerSecretLeft) => Promise<void>
+>()
 export const driverAttemptRecorders = new WeakMap<
   object,
   (record: DriverAttemptRecord) => Promise<void>
@@ -69,6 +76,11 @@ export const driverHistoryReaders = new WeakMap<object, () => Promise<DriverRetr
 export const recoveryStarters = new WeakMap<object, () => Promise<void>>()
 export const retainedReleasers = new WeakMap<object, (only?: LiveChild) => Promise<void>>()
 export const heldReleasers = new WeakMap<object, () => Promise<void>>()
+/** The release of what an earlier process's finished workers still hold, per scope. */
+export const finishedWorkerReleases = new WeakMap<
+  object,
+  { settled(): Promise<void>; unconfirmed(): ReadonlyArray<UnconfirmedTeardown> }
+>()
 export const childDrains = new WeakMap<object, () => Promise<void>>()
 export const retainedSlotClosers = new WeakMap<object, () => Promise<void>>()
 export const teardownRetriers = new WeakMap<object, () => Promise<void>>()
@@ -577,6 +589,18 @@ export function recordScopeOwnerBarrenPause(
     throw new ValidationError('scope: barren pause recorder is not bound to this scope')
   }
   return record(pause)
+}
+
+/** @internal Journal a secret that this scope's owner stored and could not delete at its end. */
+export function recordScopeOwnerSecretLeft(
+  scope: Scope<unknown>,
+  secret: ScopeOwnerSecretLeft,
+): Promise<void> {
+  const record = secretLeftRecorders.get(scope as object)
+  if (record === undefined) {
+    throw new ValidationError('scope: leftover secret recorder is not bound to this scope')
+  }
+  return record(secret)
 }
 
 /** @internal Persist the owner's driver outcome even after its scope has been aborted. */

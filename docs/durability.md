@@ -86,7 +86,12 @@ formats and content-addressed artifact bytes stay unchanged. Standalone stores w
 keep their existing caller-owned single-writer contract; use `lock.run` when owning a directory.
 
 Eval's `lockHolderVerdict` remains the sole dead-owner decision for both the directory claim and
-its mutation lock. `runDirectoryHolderIsLive` remains advisory for listing; taking ownership or
+its mutation lock. It cannot see a process of another container or host, also when that one shares
+this kernel: a new container has its own host name and process ids, and silence is no proof, since a
+paused container goes on later. Such a lock stays held, and the refusal names the holder's host.
+Remove `supervise.lock` once whoever ran that container confirms that it ended. If it did not, its
+next durable write is refused, because the file no longer names it; a model or provider call that
+it makes is not. `runDirectoryHolderIsLive` remains advisory for listing; taking ownership or
 writing never relies on its unlocked result. Legacy unowned `supervise.lock.guard` directories
 still require inspection rather than guessing whether an old writer is active.
 `tests/durability/file-generation-fence.test.ts` covers live-process takeover after release,
@@ -104,7 +109,8 @@ subscription seat reset at least `SEAT_PARK_MIN_MS` (5 min) away. The root count
 only in its own pause, or while it awaits its workers' events with no settlement handling
 (analysts, maps, route gates), tool receipt or lead message of its own in flight. A root with a
 model call or outside request open keeps its coordinator, and a park ends the root's event wait. It also needs no unconfirmed
-child cleanup, no uncertain retained invocation, and no pending coordination effects or unread
+child cleanup, except the environment of a worker that an earlier process finished: it is asked for
+once more, and when it stays, the process that wakes the run asks again. It needs no uncertain retained invocation, and no pending coordination effects or unread
 authority. Committed child settlement notifications remain replayable. Active work keeps its
 coordinator. This deliberately does not suspend working children or move workflow timers into
 Runtime. A seat-waiting child unwinds in place: the park seals the run's writes first, so the

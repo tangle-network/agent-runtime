@@ -146,8 +146,16 @@ export function acquireRunLockFenced(
 ): RunDirectoryLockHolder {
   return mutateRunClaim(path, () => {
     const existing = readLockFile(path)
-    if (existing.state === 'holder' && !holderIsDead(existing)) {
-      throw new RunDirectoryLockedError(path, existing.holder)
+    if (existing.state === 'holder') {
+      // agent-eval's dead-owner rule: only a holder proved dead is stale; alive or unknown stays held.
+      const verdict = lockHolderVerdict(existing.record, existing.current)
+      if (verdict.liveness !== 'dead') {
+        const refusal = new RunDirectoryLockedError(path, existing.holder)
+        // Only whoever ran another container can say that it ended, so the refusal asks for that.
+        if (verdict.liveness === 'unknown')
+          refusal.message += `. This process cannot check that holder (${verdict.reason}; its host is ${existing.holder.host ?? 'not recorded'}): remove the file once whoever ran that host or container confirms that it ended`
+        throw refusal
+      }
     }
     let previousGeneration = 0
     try {
@@ -296,11 +304,6 @@ function readLockFile(path: string): LockFileState {
     record: verdictRecord,
     current,
   }
-}
-
-/** agent-eval's dead-owner rule: only a holder proved dead is stale; alive or unknown stays held. */
-function holderIsDead(existing: Extract<LockFileState, { state: 'holder' }>): boolean {
-  return lockHolderVerdict(existing.record, existing.current).liveness === 'dead'
 }
 
 /** Remove the lock only while it still names this holder; a reclaimed lock belongs to its new owner. */
