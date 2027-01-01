@@ -340,7 +340,10 @@ async function owePendingEvidence(
 }
 
 /** A stored output whose bytes match its content reference, or undefined. */
-async function storedOutput(blobs: ResultBlobStore, outRef: string): Promise<unknown | undefined> {
+export async function storedOutput(
+  blobs: ResultBlobStore,
+  outRef: string,
+): Promise<unknown | undefined> {
   try {
     const output = await blobs.get(outRef)
     return output === undefined || contentAddress(output) !== outRef ? undefined : output

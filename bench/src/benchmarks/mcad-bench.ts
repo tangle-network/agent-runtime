@@ -485,7 +485,8 @@ export function createMcadBenchAdapter(): RuntimeBenchmark {
 
       const build = { openscad: await openscadVersion() }
       const built = await compileAndMeasure(src)
-      if (!built.ok) return { passed: false, score: 0, notes: built.detail, raw: build }
+      if (!built.ok)
+        return { passed: false, score: 0, notes: `${built.detail} (OpenSCAD ${build.openscad})`, raw: build }
 
       const { geo, tris, stlPath } = built
       if (!geo.watertight) {

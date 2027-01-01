@@ -63,7 +63,10 @@ export const barrenPauseRecorders = new WeakMap<
   (pause: ScopeOwnerBarrenPause) => Promise<void>
 >()
 /** What {@link recordScopeOwnerSecretLeft} journals, less the fields the scope supplies. */
-type ScopeOwnerSecretLeft = Omit<LeftoverSecret, 'id'>
+type ScopeOwnerSecretLeft = Omit<LeftoverSecret, 'id' | 'detail'> & {
+  /** Absent when it is gone or in use again: that only takes back an earlier row. */
+  readonly detail?: string
+}
 export const secretLeftRecorders = new WeakMap<
   object,
   (secret: ScopeOwnerSecretLeft) => Promise<void>
@@ -595,8 +598,8 @@ export function recordScopeOwnerBarrenPause(
   return record(pause)
 }
 
-/** @internal Journal a secret that this scope's owner stored and could not delete at its end. */
-export function recordScopeOwnerSecretLeft(
+/** @internal Journal what this scope's owner knows at its end about a secret that it stored. */
+export async function recordScopeOwnerSecretLeft(
   scope: Scope<unknown>,
   secret: ScopeOwnerSecretLeft,
 ): Promise<void> {

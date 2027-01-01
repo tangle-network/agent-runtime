@@ -91,7 +91,7 @@ function releaseContext(
     onResult: runsNothing,
     onEvidence: runsNothing,
     onHarnessTranscript: async (_task, capture) => {
-      if (transcribed) return
+      if (await transcribed()) return
       await recordHarnessTranscriptEvidence({
         node,
         task,

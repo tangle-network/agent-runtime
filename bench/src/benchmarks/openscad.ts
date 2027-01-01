@@ -1,6 +1,7 @@
 /**
  * The OpenSCAD engine both CAD judges run. Builds of OpenSCAD export the same source as slightly
- * different meshes, so a score names the build that produced it.
+ * different meshes, and one may compile what another refuses. Every score names its build in `raw`
+ * and in `notes`, the part of an evaluation that a benchmark run keeps.
  */
 
 import { execFile } from 'node:child_process'
