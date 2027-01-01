@@ -222,6 +222,7 @@ export async function* driveBoxTurn(
       foldEvent(aborted, acc, agentRunName)
       yield aborted
     }
+    acc.usdKnown = acc.sawLlmCall && usageLedger.usdKnown()
     throw err
   }
   const settled = usageLedger.settleTurn(agentRunName)
@@ -229,6 +230,7 @@ export async function* driveBoxTurn(
     foldEvent(settled, acc, agentRunName)
     yield settled
   }
+  acc.usdKnown = acc.sawLlmCall && usageLedger.usdKnown()
   acc.sandboxOutcome = outcomeTracker.finish()
   const projection = projectSandboxOutcome(acc.sandboxOutcome)
   if (projection.status === 'failed') {

@@ -142,10 +142,9 @@ async function executeIteration<Task, Output>(args: ExecuteIterationArgs<Task, O
     sawLlmCall = true
     slot.costUsd += llmCall.costUsd ?? 0
     if (llmCall.usdKnown === false) {
-      slot.costUsdKnown = false
-      // Accumulated per CALL, because `costUsdKnown` is an AND over the whole iteration: one
-      // unproven call marks the iteration unknown, and a consumer that priced the iteration TOTAL
-      // from that flag would relabel every receipt-backed dollar beside it as a price.
+      // Accumulated per CALL, because `costUsdKnown` is one flag for the whole iteration: a
+      // consumer that priced the iteration TOTAL from it would relabel every receipt-backed
+      // dollar beside an unproven one as a price.
       slot.unprovenCostUsd = (slot.unprovenCostUsd ?? 0) + (llmCall.costUsd ?? 0)
     }
     if (llmCall.estimatedCostUsd !== undefined) {
@@ -287,6 +286,7 @@ async function executeIteration<Task, Output>(args: ExecuteIterationArgs<Task, O
       slot.tokenUsage.tokensKnown = false
       slot.costUsdKnown = false
     }
+    if (!usageLedger.usdKnown()) slot.costUsdKnown = false
     slot.endedAt = args.now()
     await emitTrace(args.ctx.traceEmitter, {
       kind: 'loop.iteration.ended',

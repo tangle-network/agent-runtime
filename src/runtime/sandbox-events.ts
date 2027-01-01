@@ -316,9 +316,18 @@ export interface SandboxUsageLedger {
   settleTurn(agentRunName: string): (RuntimeStreamEvent & { type: 'llm_call' }) | undefined
 }
 
+interface SandboxDollarLedger extends SandboxUsageLedger {
+  /**
+   * Whether the dollars of everything observed so far are known. Read this instead of folding the
+   * receipts' `usdKnown` flags: a single model call often carries no price, and the turn's own
+   * marked total ({@link isTurnReceipt}) then pays for every such call before it.
+   */
+  usdKnown(): boolean
+}
+
 /** A {@link SandboxUsageLedger} for one worker. Pass the worker's harness to decode with that
  *  harness's adapter; omit it to try every registered adapter. */
-export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLedger {
+export function createSandboxUsageLedger(harness?: HarnessType): SandboxDollarLedger {
   let held: HarnessUsage[] = []
   let sawCanonical = false
   const credited: Record<string, number> = {}
@@ -333,6 +342,19 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
   // Whether the turn's own end billed the whole of it, which holds without a token count.
   let priced = false
   let sidecarCount: SandboxEvent | undefined
+  // A marked total settles the turn's unpriced calls. A doubted figure stays doubted.
+  let receipted = false
+  let unpriced = false
+  let usdDoubted = false
+  const noteDollars = (receipt: LlmCallEvent, turnReceipt = false): void => {
+    if (turnReceipt) {
+      receipted = true
+      unpriced = false
+    } else if (receipt.usdKnown === false) {
+      if (receipt.costUsd !== undefined) usdDoubted = true
+      else if (!receipted || addsUnpricedWork(receipt)) unpriced = true
+    }
+  }
   const credit = (event: SandboxEvent, call: LlmCallEvent): LlmCallEvent | undefined =>
     creditCanonicalUsage(event, call, credited, receipts, (receipt, mode) => {
       refineCanonicalTokens(turnTokens, call, receipt, mode)
@@ -344,6 +366,7 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       addTokenUsage(total, turnTokens)
       return total
     },
+    usdKnown: () => !unpriced && !usdDoubted,
     observe(event, agentRunName) {
       let perResponse = false
       try {
@@ -351,6 +374,7 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
         event = sandboxRequestUsage(event, harness, credited) ?? event
       } catch (error) {
         turnUsageUnknown = true
+        unpriced = true
         turnTokens.tokensKnown = false
         return {
           type: 'llm_call',
@@ -365,6 +389,16 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
         sawCanonical = true
         const receipt = credit(event, call)
         const cumulative = canonicalSandboxUsageMode(event) === 'cumulative'
+        // A total that the receipt already covers, restated without the mark, is no new doubt.
+        if (
+          receipted &&
+          cumulative &&
+          receipt?.costUsd === 0 &&
+          call.costUsd === credited.costUsd &&
+          canonicalUsageData(event)?.costKnown !== false
+        )
+          delete receipt.usdKnown
+        if (receipt) noteDollars(receipt, isTurnReceipt(event, receipt))
         const ends = event.type === 'error' || isSandboxTerminalEvent(event.type)
         if (ends && cumulative && receipt?.costUsd !== undefined && receipt.usdKnown !== false)
           priced = true
@@ -388,6 +422,7 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
         usage = decodeHarnessUsage(event, harness)
       } catch (err) {
         turnUsageUnknown = true
+        unpriced = true
         // A receipt the ledger cannot read is a measurement fact, not an outcome fact. It is
         // answered like any other receipt, marked unknown with the decode message, so every
         // consumer marks the spend unknown through the fold it already applies and none decides
@@ -445,6 +480,11 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
         receipt = harnessUsageLlmCall(reports, agentRunName)
         if (receipt) credit({ type: 'llm_call', data: {} }, receipt)
       }
+      if (receipt) noteDollars(receipt)
+      // The next turn's receipt covers only its own calls.
+      receipted = false
+      usdDoubted ||= unpriced
+      unpriced = false
       // The same credit pass owns totals, presence, replay and mode semantics for this projection.
       settledUsage =
         !turnUsageUnknown && credited.tokensIn !== undefined && credited.tokensOut !== undefined
@@ -472,6 +512,28 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       return receipt
     },
   }
+}
+
+/** Whether a receipt reports work that carries no price of its own. */
+const addsUnpricedWork = (receipt: LlmCallEvent): boolean =>
+  (receipt.tokensIn ?? 0) > 0 ||
+  (receipt.tokensOut ?? 0) > 0 ||
+  receipt.tokensKnown === false ||
+  receipt.estimatedCostUsd !== undefined
+
+/**
+ * Whether this event bills the whole turn so far, so every earlier call of the turn that carried no
+ * price is paid by it. Only a marked cumulative total does: one without a mark is the runner's own
+ * figure. `receipt` is what the ledger credited for the event.
+ */
+export function isTurnReceipt(event: SandboxEvent, receipt: LlmCallEvent): boolean {
+  const provenance = canonicalUsageData(event)?.costProvenance
+  return (
+    canonicalSandboxUsageMode(event) === 'cumulative' &&
+    receipt.costUsd !== undefined &&
+    receipt.usdKnown !== false &&
+    (provenance === 'billing-receipt' || provenance === 'provider-receipt')
+  )
 }
 
 /** The Sandbox sidecar's running total of one turn, in the shape the canonical decoder reads. */
@@ -833,7 +895,6 @@ export function sumSandboxUsage(
   let sawCall = false
   let sawTokenReceipt = false
   let tokensKnown = true
-  let usdKnown = true
   let unreadable: string | undefined
   const ledger = createSandboxUsageLedger()
   const credit = (call: LlmCallEvent): void => {
@@ -843,7 +904,6 @@ export function sumSandboxUsage(
     output += call.tokensOut ?? 0
     costUsd += call.costUsd ?? 0
     if (call.tokensKnown === false) tokensKnown = false
-    if (call.usdKnown === false) usdKnown = false
     // The FIRST decode message is kept: it names the receipt the ledger could not read, and a
     // later one from the same turn does not make the answer any more unknown.
     unreadable ??= call.tokensUnknownReason
@@ -863,7 +923,7 @@ export function sumSandboxUsage(
     output,
     costUsd,
     ...(sawTokenReceipt && tokensKnown ? {} : { tokensKnown: false as const }),
-    ...(sawCall && usdKnown ? {} : { usdKnown: false as const }),
+    ...(sawCall && ledger.usdKnown() ? {} : { usdKnown: false as const }),
     ...(sawEstimate ? { estimatedCostUsd } : {}),
     ...(unreadable === undefined ? {} : { tokensUnknownReason: unreadable }),
   }
