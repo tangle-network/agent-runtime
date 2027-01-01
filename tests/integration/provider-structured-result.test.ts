@@ -3,10 +3,8 @@
  * entries) arrives as `value_json`. Kept as a direct test of the reader: a Bridge that sends the
  * text form is newer than the one the Bridge tests pin.
  */
-import {
-  type AgentEnvironmentEvent,
-  canonicalCandidateDigest,
-} from '@tangle-network/agent-interface'
+import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
+import type { AgentEnvironmentEvent } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it } from 'vitest'
 import { jsonResultFromEvents } from '../../src/runtime/environment-provider/provider-event-projection'
 
