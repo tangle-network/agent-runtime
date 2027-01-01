@@ -68,6 +68,7 @@ const answer = (message) => {
         message: {
           id: 'answer',
           ...(scenario.model ? { model: scenario.model } : {}),
+          ...(retained ? { usage: { input_tokens: 0, output_tokens: 0 } } : {}),
           content: [{ type: 'text', text: result }],
         },
       })
