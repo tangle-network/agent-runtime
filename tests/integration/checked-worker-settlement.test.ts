@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type {
   AgentEnvironment,
   AgentEnvironmentEvent,
@@ -66,6 +66,8 @@ it.each([
     }
     const native = nativeSeatProvider(directory, { recordOutput: true })
     const made = new Set<string>()
+    // Runtime remembers an unproven close by provider and id, so no two cases may share an id.
+    const ownIds = basename(directory)
     const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
       ...environment,
       // Without retained control, the worker's turn streams and closes the machine at its end.
@@ -109,7 +111,7 @@ it.each([
       },
       create: async (input) => {
         // Runtime gives a streamed turn's create no key.
-        const idempotencyKey = input.idempotencyKey ?? `streamed-${made.size}`
+        const idempotencyKey = input.idempotencyKey ?? `${ownIds}-${made.size}`
         const environment = await native.create({ ...input, idempotencyKey })
         made.add(environment.id)
         pin(environment.id, input)

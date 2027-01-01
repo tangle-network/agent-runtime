@@ -9,10 +9,7 @@ import { describeRetainedNativeStops } from '../retained-native-stop'
 import { runAbortable } from './abortable'
 import { type EnvironmentRelease, scopeEnvironmentPlace } from './environment-places'
 import { errMessage } from './error-message'
-import {
-  reconcileCheckpointRequests,
-  refusedAtSnapshotLimit,
-} from './retained-owner-checkpoint-requests'
+import { reconcileCheckpointRequests } from './retained-owner-checkpoint-requests'
 import { checkpointOwnerWorkspace } from './retained-owner-checkpoint-rotation'
 import {
   continuedEnvironment,
@@ -166,15 +163,12 @@ export async function releaseRetiredScopeOwnerEnvironments(
   // An unanswered request may have made a snapshot that only its source can find and delete.
   const checkpoints = owned.filter(
     (event) =>
-      (event.kind === 'workspace-checkpoint' || event.kind === 'workspace-checkpoint-requested') &&
+      (event.kind === 'workspace-checkpoint' ||
+        event.kind === 'workspace-checkpoint-requested' ||
+        event.kind === 'workspace-checkpoint-refused') &&
       open.includes(event.environmentId),
   )
-  const unresolved = await reconcileCheckpointRequests(state, checkpoints, scope.signal)
-  // A refusal settles a request only when the provider also knows of no such checkpoint: a first
-  // send whose answer was lost may have made one.
-  const unanswered = unresolved.filter(
-    (request) => request.absentAt === undefined || !refusedAtSnapshotLimit(owned, request),
-  )
+  const unanswered = await reconcileCheckpointRequests(state, checkpoints, scope.signal)
   let kept: string | undefined
   let waitsFor: string | undefined
   let later: Error | undefined

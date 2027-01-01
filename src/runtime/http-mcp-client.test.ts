@@ -205,10 +205,11 @@ describe('an MCP server that redirects', () => {
   it('is followed from http to https on the same host', async () => {
     // The https side is the test server behind the client's own fetch option: port 443 is not ours.
     const asked: string[] = []
+    const { port } = new URL(testServer.url)
     const upgrading: typeof fetch = async (input, init) => {
       asked.push(String(input))
       return String(input).startsWith('https:')
-        ? fetch(testServer.url, init)
+        ? fetch(`http://127.0.0.1:${port}/mcp`, init)
         : new Response(null, { status: 301, headers: { location: 'https://localhost/mcp' } })
     }
     expect(await connectedTools('http://localhost/mcp', upgrading)).toEqual(['echo'])

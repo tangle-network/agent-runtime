@@ -63,7 +63,8 @@ interface UnresolvedCheckpointRequest {
 /**
  * An aborted observation cannot prove that the provider never created a snapshot, so a request
  * whose lookup does not find it keeps its source. A `not_found` older than
- * {@link workspaceCheckpointAbsentAfterMs} never created one. A parent abort starts no lookup.
+ * {@link workspaceCheckpointAbsentAfterMs} never created one, and neither did one that the provider
+ * refused at its snapshot limit: `events` holds that refusal. A parent abort starts no lookup.
  */
 export async function reconcileCheckpointRequests(
   state: OwnerState,
@@ -112,7 +113,7 @@ export async function reconcileCheckpointRequests(
       )
       if (result.status === 'not_found') {
         const absentAt = Date.parse(event.at) + workspaceCheckpointAbsentAfterMs()
-        if (state.args.now() >= absentAt) continue
+        if (state.args.now() >= absentAt || refusedAtSnapshotLimit(events, event)) continue
         unconfirmed.push({
           event,
           reason: 'lookup not_found while the request may be in flight',
@@ -160,14 +161,14 @@ export async function reconcileCheckpointRequests(
  * contract has one status, `unknown`, for both, and agent-provider-tangle puts the provider's own
  * words into its message.
  */
-export function refusedAtSnapshotLimit(
+function refusedAtSnapshotLimit(
   events: readonly SpawnEvent[],
-  { event }: UnresolvedCheckpointRequest,
+  { request }: CheckpointRequestEvent,
 ): boolean {
   return events.some(
     (row) =>
       row.kind === 'workspace-checkpoint-refused' &&
-      row.idempotencyKey === event.request.idempotencyKey &&
+      row.idempotencyKey === request.idempotencyKey &&
       /snapshot limit/i.test(row.message),
   )
 }

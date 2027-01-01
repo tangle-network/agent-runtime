@@ -315,7 +315,8 @@ async function releaseSettledEnvironment<Out>(
     await step()
     if (place.held === 0) return 'released'
   }
-  if (place.handBack !== undefined && child.ownedTreeRoot === undefined && !named()) {
+  // It names the environment it was to go on in, so only its admissions say whether it entered it.
+  if (place.handBack !== undefined && child.ownedTreeRoot === undefined) {
     const entered = (await loadNodeEvents(args.journal, args.root, child.id)).some(
       (row) => row.kind === 'execution-admitted' && row.admission.phase !== 'intent',
     )
