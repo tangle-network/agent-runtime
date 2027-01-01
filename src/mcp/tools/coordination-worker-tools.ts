@@ -6,6 +6,7 @@ import {
 } from '../../runtime/supervise/inherited-execution'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { runtimeGraphMetadataKey } from '../../runtime/supervise/provider-visible-profile'
+import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { McpToolDescriptor } from '../server'
 import { spawnBudgetArg } from './coordination-budget'
@@ -624,7 +625,7 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
   }
 }
 
-function steerAgentTool({ workers, spawn, steerWorker }: WorkerToolsCtx): McpToolDescriptor {
+function steerAgentTool({ opts, workers, spawn, steerWorker }: WorkerToolsCtx): McpToolDescriptor {
   return {
     name: 'steer_agent',
     description:
@@ -632,7 +633,9 @@ function steerAgentTool({ workers, spawn, steerWorker }: WorkerToolsCtx): McpToo
       'correction, or a continuation. The worker reads it at its next step boundary — and before ' +
       'it may settle, so it cannot finish while a message it never read is pending. A worker that ' +
       'has not started yet returns delivered:false and `held: true`: the message is kept and ' +
-      'reaches it when it starts. ' +
+      'reaches it when it starts. A worker that waits at a gate reads nothing until the gate opens: ' +
+      'the reply then has its `gate` and `resumeAt`, and `willRunInThisRun: false` means that it ' +
+      'will never read the message. ' +
       'Send it to a worker that already FINISHED to give its work back with what to change: a new ' +
       'worker goes on in the same computer, files and conversation, with its own budget and result ' +
       '(`resumed: "continued"`, and `workerId` names the new worker, which is the one to wait for). ' +
@@ -680,14 +683,20 @@ function steerAgentTool({ workers, spawn, steerWorker }: WorkerToolsCtx): McpToo
         interrupt: a.interrupt === true,
         ...(expect === undefined ? {} : { expect }),
       })
+      // An inbox takes a message also while its worker waits at a gate and reads nothing.
+      const node = scopeNodeReaders.get(opts.scope)?.read(workerId)
+      const gated: Record<string, unknown> = node?.gate ? admissionWaitReport(node) : {}
       if (delivery.delivered) {
-        return { delivered: true, progress: workers.readProgress(workerId) ?? null }
+        return { delivered: true, ...gated, progress: workers.readProgress(workerId) ?? null }
       }
       return {
         delivered: false,
         outcome: delivery.outcome,
         ...(delivery.held ? { held: true } : {}),
-        reason: delivery.held ? HELD_MESSAGE_REASON : downMessageRefusalReasons[delivery.outcome],
+        ...gated,
+        reason: delivery.held
+          ? (gated.waitNote ?? HELD_MESSAGE_REASON)
+          : downMessageRefusalReasons[delivery.outcome],
         ...(delivery.outcome === 'already-settled' ? spawn.whyFinished(workerId) : {}),
         progress: workers.readProgress(workerId) ?? null,
       }
