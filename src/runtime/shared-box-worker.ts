@@ -357,7 +357,7 @@ export async function createWorker(
     home: `${root}/${workerId}/.home`,
     cache: `${root}/.cache`,
   }
-  const made = await box.exec(`mkdir -p '${paths.home}' '${paths.cache}'`, {
+  const made = await box.execRepeatable(`mkdir -p '${paths.home}' '${paths.cache}'`, {
     timeoutMs: DEFAULT_EXEC_TIMEOUT_MS,
   })
   if ((made.exitCode ?? 1) !== 0) {
@@ -568,7 +568,7 @@ export async function createWorker(
       released = true
       try {
         await running?.kill('SIGKILL', { tree: true })
-        await box.exec(`rm -rf '${paths.dir}'`, { timeoutMs: DEFAULT_EXEC_TIMEOUT_MS })
+        await box.execRepeatable(`rm -rf '${paths.dir}'`, { timeoutMs: DEFAULT_EXEC_TIMEOUT_MS })
       } finally {
         await lease.release()
       }

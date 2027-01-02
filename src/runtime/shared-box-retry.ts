@@ -40,9 +40,18 @@ export function isTransientSandboxFailure(error: unknown): boolean {
   )
 }
 
+/** The SDK's word that the box may have carried the call out before its answer was lost. */
+function mayHaveExecuted(error: unknown): boolean {
+  return (error as { mayHaveExecuted?: unknown } | null)?.mayHaveExecuted === true
+}
+
+/**
+ * Repeats `operation` on a transient failure. A call that may have been carried out is sent again
+ * only when `repeatable` says that the operation is safe to do twice.
+ */
 export async function transientRetry<T>(
   operation: (attempt: number) => Promise<T>,
-  options: { signal?: AbortSignal; delayMs?: number } = {},
+  options: { signal?: AbortSignal; delayMs?: number; repeatable?: boolean } = {},
 ): Promise<T> {
   const delayMs = options.delayMs ?? TRANSIENT_BASE_DELAY_MS
   const attempts = transientAttempts()
@@ -51,6 +60,7 @@ export async function transientRetry<T>(
       return await operation(attempt)
     } catch (error) {
       if (attempt >= attempts || !isTransientSandboxFailure(error)) throw error
+      if (mayHaveExecuted(error) && options.repeatable !== true) throw error
       options.signal?.throwIfAborted()
       await sleep(backoff(delayMs, attempt), options.signal)
     }
@@ -62,7 +72,9 @@ export async function transientRetry<T>(
  *
  * A launch is repeated only after the pool confirms the box did not start it: a failed request
  * may have reached the box before its answer was lost, so the repeat first looks for a process
- * in the worker's own directory that this worker did not start yet, and adopts it. A process log
+ * in the worker's own directory that this worker did not start yet, and adopts it. The box lists
+ * ended processes too. A launch key would not do: the box takes one only without its environment,
+ * which holds the worker's model credential. A process log
  * that breaks mid-stream is read again from the start, because the box replays a process's
  * buffered output, and the part already delivered is skipped.
  */
@@ -70,8 +82,9 @@ export function resilientBox(box: SharedBoxHandle, delayMs: number) {
   const retry = <T>(operation: () => Promise<T>) => transientRetry(operation, { delayMs })
   return {
     id: box.id,
-    exec: (command: string, options?: { timeoutMs?: number }) =>
-      retry(() => box.exec(command, options)),
+    /** For a command that leaves the same state however often it runs, such as `mkdir -p`. */
+    execRepeatable: (command: string, options?: { timeoutMs?: number }) =>
+      transientRetry(() => box.exec(command, options), { delayMs, repeatable: true }),
     fs: {
       read: (path: string) => retry(() => box.fs.read(path)),
       write: (path: string, content: string) => retry(() => box.fs.write(path, content)),
@@ -95,7 +108,7 @@ export function resilientBox(box: SharedBoxHandle, delayMs: number) {
           }
           return await box.process.spawnExact(executable, args, options)
         },
-        { delayMs },
+        { delayMs, repeatable: true },
       )
     },
     async wait(process: SharedBoxProcess): Promise<number> {
