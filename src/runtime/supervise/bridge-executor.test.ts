@@ -2635,6 +2635,8 @@ describe('bridgeExecutor credits the turn receipt cli-bridge already normalized'
     observation?: Record<string, unknown>
     usageFrame?: Record<string, unknown>
     profile?: AgentProfile
+    /** What the Bridge says of the effort, where it is not what the fake above derives. */
+    reasoningEffort?: { requested: string | null; applied: string | null }
   }) {
     server = createServer(async (req, res) => {
       if (respondBridgeCapabilities(req, res)) return
@@ -2650,6 +2652,7 @@ describe('bridgeExecutor credits the turn receipt cli-bridge already normalized'
       })
       const receipt = {
         ...bridgeProfileReceipt(requestBody),
+        ...(opts.reasoningEffort && { reasoningEffort: opts.reasoningEffort }),
         ...(opts.observation === undefined
           ? {}
           : {
@@ -2696,6 +2699,37 @@ describe('bridgeExecutor credits the turn receipt cli-bridge already normalized'
     )
     return { events, artifact: executor.resultArtifact() }
   }
+
+  const effortTurn = (
+    harness: 'kimi-code' | 'gemini' | 'opencode',
+    reasoningEffort: { requested: string | null; applied: string | null },
+  ) =>
+    runOpencodeTurn({
+      usageFrame: { prompt_tokens: 1_000, completion_tokens: 20 },
+      reasoningEffort,
+      profile: {
+        name: 'effort',
+        harness,
+        model: { provider: 'zai-coding-plan', default: 'glm-5.3', reasoningEffort: 'medium' },
+      },
+    })
+
+  // The Bridge has the effort table of its own release. Each row once refused a finished run.
+  it.each([
+    ['kimi-code', null],
+    ['kimi-code', '--thinking'],
+    ['gemini', null],
+    ['opencode', 'high'],
+  ] as const)('takes the word of the Bridge for what %s received: %s', async (harness, applied) => {
+    const { artifact } = await effortTurn(harness, { requested: 'medium', applied })
+    expect(artifact.out).toMatchObject({ content: 'gate map built' })
+  })
+
+  it('refuses a run that the Bridge started for another effort than the profile asks', async () => {
+    await expect(effortTurn('opencode', { requested: 'low', applied: 'low' })).rejects.toThrow(
+      /took reasoning effort "low", expected "medium"/,
+    )
+  })
 
   it('keeps the count of a Codex subscription turn partial when no receipt confirms its end', async () => {
     const { artifact } = await runOpencodeTurn({

@@ -254,6 +254,8 @@ A worker whose turn is refused because the payer cannot afford it no longer ends
 
 `runStrategyEvolution` no longer ends the whole search when the error of one proposed strategy is empty, or has a space or an emoji at the point where it is cut to 300 characters. That strategy is refused, and the search goes on.
 
+A finished run through the CLI Bridge is no longer refused because the Bridge and Runtime have different words for the same thinking effort. Runtime still requires that the Bridge took the effort your profile asks for. What the agent received stands in the receipt's `reasoningEffort.applied`, in the Bridge's own words.
+
 ## 17.0.3
 
 A turn's price and its token count are now known or unknown separately. A turn whose end carries a complete charge keeps that price when its token count is incomplete, and the count stays a floor with `tokensKnown: false`. A cumulative receipt that disagrees with earlier usage puts in doubt only the part that disagrees, tokens or dollars. An environment transcript whose file listing was cut at 1,000 files no longer reads as a complete native session.
