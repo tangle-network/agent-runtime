@@ -1,7 +1,7 @@
 import {
   type AgentExactRunControlRef,
   type AgentOutputSchema,
-  agentStructuredOutputReceiptSchema,
+  agentStructuredOutputResultSchema,
   canonicalCandidateDigest,
   type TokenUsage,
 } from '@tangle-network/agent-interface'
@@ -471,7 +471,7 @@ export function jsonResultFromEvents(
       return native?.type === 'structured_output' ? [{ receipt: native.data, data }] : []
     })
     const observed = receipts[0]
-    const receipt = agentStructuredOutputReceiptSchema.safeParse(observed?.receipt)
+    const receipt = agentStructuredOutputResultSchema.safeParse(observed?.receipt)
     if (
       receipts.length !== 1 ||
       !authored.run ||
