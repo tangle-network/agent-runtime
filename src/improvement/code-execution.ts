@@ -19,6 +19,7 @@ import {
 } from '@tangle-network/agent-eval/contract'
 import { agentProfileSchema } from '@tangle-network/agent-interface'
 import { immutableCandidateValue } from '../candidate-execution/digest'
+import { firstOf } from '../runtime/supervise/cut-text'
 import { assertExecutableAgentProfile } from '../runtime/supervise/model-policy'
 import { agenticGenerator } from './agentic-generator'
 import { rethrowAfterCleanup } from './cleanup'
@@ -70,20 +71,20 @@ function generationFailureDistiller<TScenario extends Scenario, TArtifact>(
             : judgeScores.reduce((sum, judge) => sum + (judge.composite ?? 0), 0) /
               judgeScores.length
         if (!error && composite >= 0.999) continue
-        const notes = judgeScores
+        const allNotes = judgeScores
           .map((judge) => judge.notes)
           .filter((note): note is string => typeof note === 'string' && note.length > 0)
           .join('; ')
-          .slice(0, distilledNotesMaxChars)
+        const notes = firstOf(allNotes, distilledNotesMaxChars)
         const claim =
           notes ||
-          (error ? `Scenario ${scenario} failed: ${error.slice(0, distilledErrorMaxChars)}` : '')
+          (error ? `Scenario ${scenario} failed: ${firstOf(error, distilledErrorMaxChars)}` : '')
         failures.push({
           scenario,
           composite: Number(composite.toFixed(3)),
           notes,
           ...(claim ? { claim } : {}),
-          ...(error ? { error: error.slice(0, distilledErrorMaxChars) } : {}),
+          ...(error ? { error: firstOf(error, distilledErrorMaxChars) } : {}),
         })
       }
     }

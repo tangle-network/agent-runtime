@@ -7,6 +7,7 @@
  * and edge runtimes, so nothing here may import a Node or Sandbox module.
  */
 
+import { firstOf } from './runtime/supervise/cut-text'
 import { runTaskQueue } from './runtime/task-queue'
 import type { RuntimeDecisionEvidenceRef, RuntimeHooks } from './runtime-hooks'
 import { notifyRuntimeDecisionPoint, notifyRuntimeHookEvent } from './runtime-hooks'
@@ -601,7 +602,7 @@ function stringifySafe(value: unknown, max = Number.POSITIVE_INFINITY): string {
 
 function trimText(text: string, max: number): string {
   if (text.length <= max) return text
-  return `${text.slice(0, max)}…`
+  return `${firstOf(text, max)}…`
 }
 
 function randomSuffix(len = 8): string {

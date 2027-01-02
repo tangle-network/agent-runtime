@@ -37,6 +37,7 @@ import {
 } from './router-response'
 import { resolveRouterRetryPolicy } from './router-retry-policy'
 import { streamChatCompletion } from './router-streamed-completion'
+import { requestJson } from './supervise/cut-text'
 import { addResourceSpend } from './supervise/resources'
 import type { Spend } from './supervise/types'
 import type { ToolLoopChat, ToolLoopToolCall } from './tool-loop'
@@ -186,7 +187,7 @@ export async function routerChatWithUsage(
     {
       method: 'POST',
       headers,
-      body: JSON.stringify(body()),
+      body: requestJson(body()),
     },
     opts?.signal,
     retry,
@@ -252,7 +253,7 @@ export async function routerChatWithTools(
           {
             method: 'POST',
             headers,
-            body: JSON.stringify(body),
+            body: requestJson(body),
           },
           opts?.signal,
           retry,

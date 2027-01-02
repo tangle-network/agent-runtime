@@ -23,6 +23,7 @@ import {
   bridgeUpstreamError,
   parseSseChatStream,
 } from './bridge-protocol'
+import { requestJson } from './cut-text'
 
 const bridgeModelCredentialHeader = 'x-cli-bridge-model-credential'
 
@@ -711,7 +712,7 @@ interface BridgeStreamPostArgs {
  */
 async function bridgeStreamPost(url: string, args: BridgeStreamPostArgs): Promise<BridgeResponse> {
   const target = new URL(`${url.replace(/\/$/, '')}/v1/chat/completions`)
-  const payload = JSON.stringify(args.body)
+  const payload = requestJson(args.body)
   const requestFn = target.protocol === 'https:' ? httpsRequest : httpRequest
   return new Promise<BridgeResponse>((resolve, reject) => {
     if (args.signal.aborted) {

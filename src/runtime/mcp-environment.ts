@@ -21,6 +21,7 @@
 import { fetchMcp, McpConnectFault } from './http-mcp-client'
 import type { Environment } from './run-benchmark'
 import type { AgenticTask, AgenticTool, ArtifactHandle, SurfaceScore } from './strategy'
+import { firstOf } from './supervise/cut-text'
 
 /** Where a handle's MCP server lives; headers carry per-artifact scoping. */
 export interface McpEndpoint {
@@ -131,7 +132,7 @@ export function createMcpEnvironment(opts: McpEnvironmentOptions): Environment {
           type: 'function',
           function: {
             name: t.name,
-            description: (t.description ?? '').slice(0, 1000),
+            description: firstOf(t.description ?? '', 1000),
             parameters: sanitizeMcpToolSchema(t.inputSchema),
           },
         }),
@@ -153,11 +154,11 @@ export function createMcpEnvironment(opts: McpEnvironmentOptions): Environment {
           result?: { content?: Array<{ text?: string }>; isError?: boolean }
           error?: unknown
         }) ?? {}
-      if (result.error) return `ERROR: ${JSON.stringify(result.error).slice(0, 300)}`
+      if (result.error) return `ERROR: ${firstOf(JSON.stringify(result.error), 300)}`
       const text =
         result.result?.content?.map((c) => c.text ?? '').join('\n') ??
         JSON.stringify(result.result ?? json)
-      return text.slice(0, maxChars)
+      return firstOf(text, maxChars)
     },
 
     score: (task, handle) => opts.score(task, handle),

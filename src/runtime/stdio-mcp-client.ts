@@ -44,6 +44,7 @@ import { connectHttpMcp } from './http-mcp-client'
 import { type KeyProvider, resolveMcpServerLaunch } from './key-provider'
 import { sanitizeMcpToolSchema } from './mcp-environment'
 import type { AgenticTool } from './strategy'
+import { firstOf } from './supervise/cut-text'
 import { armDeadlineTimer } from './supervise/deadline'
 
 const PROTOCOL_VERSION = '2024-11-05'
@@ -283,7 +284,7 @@ export async function connectStdioMcp(spec: StdioMcpServerSpec): Promise<StdioMc
 
     const callTool = async (name: string, args: Record<string, unknown>): Promise<string> => {
       const res = await request('tools/call', { name, arguments: args })
-      if (res.error) return `ERROR: ${redactReason(JSON.stringify(res.error)).slice(0, 300)}`
+      if (res.error) return `ERROR: ${firstOf(redactReason(JSON.stringify(res.error)), 300)}`
       const result = res.result as
         | { content?: Array<{ text?: string }>; isError?: boolean }
         | undefined
@@ -455,7 +456,7 @@ export async function materializeLocalMcp(
             type: 'function',
             function: {
               name,
-              description: (t.description ?? '').slice(0, 1000),
+              description: firstOf(t.description ?? '', 1000),
               parameters: sanitizeMcpToolSchema(t.inputSchema),
             },
           })
@@ -503,7 +504,7 @@ export async function materializeLocalMcp(
           type: 'function',
           function: {
             name,
-            description: (t.description ?? '').slice(0, 1000),
+            description: firstOf(t.description ?? '', 1000),
             parameters: sanitizeMcpToolSchema(t.inputSchema),
           },
         })
@@ -523,7 +524,7 @@ export async function materializeLocalMcp(
       const route = routes.get(name)
       if (!route) throw new Error(`materializeLocalMcp: unknown tool '${name}'`)
       const out = await route.conn.callTool(route.tool, args)
-      return out.length > maxResultChars ? out.slice(0, maxResultChars) : out
+      return firstOf(out, maxResultChars)
     },
     close,
   }
