@@ -503,6 +503,7 @@ class ScopeSpawner<Out> {
     const spawnCommitted = recovery
       ? Promise.resolve()
       : commitSpawnRecord(args, child, executor, ownedTreeRoot, workerTrace, now)
+    live.recorded = spawnCommitted
     const materialization = createChildMaterialization({
       args,
       spawnCommitted,

@@ -202,6 +202,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       child.abortChild(new RunCancellationReason('worker-handle', reason ?? 'worker cancelled'))
       return true
     },
+    recorded: async (id) => children.get(id)?.recorded,
     ended(id) {
       const child = children.get(id)
       return child === undefined ? recordedEnd(args.resumeFrom, id) : endedChild(child)

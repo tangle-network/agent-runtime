@@ -279,6 +279,9 @@ export const scopeNodeReaders = new WeakMap<
     /** Abort one live child by its exact id, also one this process recovered and never spawned.
      *  False: this process runs no such child. */
     readonly abort: (id: NodeId, reason?: string) => boolean
+    /** Resolves once the spawn of a child is in the journal, so that a restart knows it. Rejects
+     *  when the journal refuses it; the child then settles with that failure. */
+    readonly recorded: (id: NodeId) => Promise<void>
     /** What is known of a child that settled, here or in an earlier process. */
     readonly ended: (id: NodeId) => EndedChild | undefined
     /** Whether a finished child keeps its computer, so that it can be called back. */

@@ -412,15 +412,19 @@ async function admitSpawn(state: AdmissionState, asSent: SpawnAdmission): Promis
     if (input.map || input.route) return { workerId: res.handle.id }
     state.startedAs.set(res.handle.id, { input: asSent, profile: effective })
   }
-  return Promise.resolve(
-    res.ok
-      ? {
-          ...startedSpawnReport(state, input, res, assignmentId),
-          ...input.accepted?.(effective),
-          ...(input.authored === undefined ? {} : leadReport(opts, input.authored, effective)),
-        }
-      : refusedSpawnReport(state, res),
-  )
+  if (!res.ok) return refusedSpawnReport(state, res)
+  const report = {
+    ...startedSpawnReport(state, input, res, assignmentId),
+    ...input.accepted?.(effective),
+    ...(input.authored === undefined ? {} : leadReport(opts, input.authored, effective)),
+  }
+  // A manager can outlive this process, and then asks the next one for the id it gets here. A
+  // journal that refuses the record ends the worker, and the manager hears of that end.
+  await scopeNodeReaders
+    .get(opts.scope)
+    ?.recorded(res.handle.id)
+    .catch(() => undefined)
+  return report
 }
 
 function spawnWith(

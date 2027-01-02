@@ -1001,7 +1001,7 @@ it('shows a revision only for the workers an operator can act on', async () => {
 async function runtimeProcess(
   directory: string,
   phase: 'first' | 'restarted',
-  ...kind: ('unconfirmed' | 'second-turn')[]
+  ...kind: ('unconfirmed' | 'second-turn' | 'lead-cancels')[]
 ) {
   const script = new URL('../helpers/operator-restart-child.ts', import.meta.url).pathname
   const runtime = spawn(process.execPath, ['--import', 'tsx', script, directory, phase, ...kind], {
@@ -1016,14 +1016,15 @@ async function runtimeProcess(
   const [line] = await once(createInterface({ input: runtime.stdout }), 'line', {
     signal: AbortSignal.timeout(30_000),
   })
-  const { access, workerId } = JSON.parse(line) as {
+  const { access, workerId, recorded } = JSON.parse(line) as {
     access: CoordinationControlAccess
     workerId: string
+    recorded?: boolean
   }
   const client = await connectOperator(access, workerId)
   const status = async () =>
     (await client.operator.tree()).nodes.find(({ id }) => id === workerId)?.status
-  return { ...client, workerId, status, kill }
+  return { ...client, workerId, recorded, status, kill }
 }
 
 /** What `read` answers once it is `wanted`, or whatever it still answers after 10 seconds. */
@@ -1053,6 +1054,19 @@ async function restartDirectory(): Promise<string> {
   })
   return directory
 }
+
+it('keeps what it answered a lead through a kill: the worker it started, and the one it cancelled', async () => {
+  const directory = await restartDirectory()
+  const workerEnded = () => existsSync(join(directory, 'worker.ended'))
+  const first = await runtimeProcess(directory, 'first', 'lead-cancels')
+  expect(first.recorded).toBe(true)
+  // The lead has its answer, and the worker still runs when its Runtime dies.
+  await first.kill()
+  expect(workerEnded()).toBe(false)
+  const second = await runtimeProcess(directory, 'restarted', 'lead-cancels')
+  expect(await eventually(workerEnded, true)).toBe(true)
+  expect(await eventually(second.status, 'cancelled')).toBe('cancelled')
+}, 90_000)
 
 it.each(['cancelled before', 'cancelled after'] as const)(
   'stops a worker %s its Runtime was killed',

@@ -263,6 +263,8 @@ export interface LiveChild {
    *  writes the terminal record, so that record agrees with what the pool committed. */
   retainedViolation?: BudgetViolation
   recoveryReady?: Promise<void>
+  /** Its spawn is in the journal. A recovered child was recorded by an earlier process. */
+  recorded?: Promise<void>
   /** The environment a settled turn kept for the node that continues it, until it is released or
    *  handed to that node. `returnable`: it finished, and its computer is asked to sleep. */
   held?: {
