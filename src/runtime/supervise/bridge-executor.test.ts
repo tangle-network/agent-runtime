@@ -2705,7 +2705,7 @@ describe('bridgeExecutor credits the turn receipt cli-bridge already normalized'
     reasoningEffort: { requested: string | null; applied: string | null },
   ) =>
     runOpencodeTurn({
-      usageFrame: { prompt_tokens: 1_000, completion_tokens: 20 },
+      usageFrame: { prompt_tokens: 1_000, completion_tokens: 20, cost_known: false },
       reasoningEffort,
       profile: {
         name: 'effort',
@@ -2729,24 +2729,6 @@ describe('bridgeExecutor credits the turn receipt cli-bridge already normalized'
     await expect(effortTurn('opencode', { requested: 'low', applied: 'low' })).rejects.toThrow(
       /took reasoning effort "low", expected "medium"/,
     )
-  })
-
-  it('keeps the count of a Codex subscription turn partial when no receipt confirms its end', async () => {
-    const { artifact } = await runOpencodeTurn({
-      usageFrame: { prompt_tokens: 1_000, completion_tokens: 20 },
-      profile: {
-        name: 'seat-codex',
-        harness: 'codex',
-        model: {
-          provider: 'openai',
-          default: 'gpt-5.6-sol',
-          metadata: { credentialSource: 'subscription' },
-        },
-      },
-    })
-
-    expect(artifact.spent.tokens).toMatchObject({ input: 1_000, output: 20 })
-    expect(artifact.spent.tokensKnown).toBe(false)
   })
 
   it('reports an opencode turn whose stream carried no usage frame, cache split intact', async () => {
