@@ -28,7 +28,7 @@ jobs:
   release-source:
     if: github.repository == 'tangle-network/agent-runtime' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on:
-      group: public-app-production
+      group: runtime-release
       labels: [self-hosted, ci-deploy]
     timeout-minutes: 10
     outputs:
@@ -102,9 +102,9 @@ jobs:
 
   verify:
     needs: release-source
-    timeout-minutes: 45 # 7-16 min quiet, 30+ under Beelink load (v8.0.3 rerun died at 30:23 on 2026-11-08); a hang ends here, not at 6 h
+    timeout-minutes: 150 # 7-16 min on a quiet Beelink, and the suite alone 30-40 min in a Tangle Sandbox of 8 processors; a hang ends here, not at 6 h
     runs-on:
-      group: public-app-production
+      group: runtime-release
       labels: [self-hosted, ci-deploy]
     outputs:
       release-version: ${{ needs.release-source.outputs.version }}
@@ -262,7 +262,7 @@ jobs:
     # Manual dispatch remains root-only; bench retries use their tag run.
     if: github.repository == 'tangle-network/agent-runtime' && startsWith(github.ref, 'refs/tags/agent-bench-v')
     runs-on:
-      group: public-app-production
+      group: runtime-release
       labels: [self-hosted, ci-deploy]
     outputs:
       release-version: ${{ steps.release.outputs.version }}
