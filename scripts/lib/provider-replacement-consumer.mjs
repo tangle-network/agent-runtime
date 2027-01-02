@@ -25,6 +25,7 @@ export async function verifyProviderReplacementConsumer(kernel) {
           async read(path) { return files.get(path) ?? '' },
         },
         process: {
+          async list() { return [] },
           async get() { return null },
           async spawnExact(_executable, args) {
             const modelRun = args.includes('run')

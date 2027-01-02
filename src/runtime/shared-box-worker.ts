@@ -77,14 +77,9 @@ export interface SharedBoxHandle {
     spawnExact(
       executable: string,
       args: readonly string[],
-      options?: {
-        cwd?: string
-        env?: Record<string, string>
-        timeoutMs?: number
-        /** The same launch sent again with the same key returns the process already started. */
-        idempotencyKey?: string
-      },
+      options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
     ): Promise<SharedBoxProcess>
+    list(): Promise<ReadonlyArray<{ pid: number; command?: string; cwd?: string }>>
     get(pid: number): Promise<SharedBoxProcess | null>
   }
   delete(): Promise<unknown>
@@ -374,16 +369,26 @@ export async function createWorker(
   let turnActive = false
   let released = false
 
-  const run = (
+  // Every process this worker started, so a repeated launch never adopts one of them.
+  const started = new Set<number>()
+  const run = async (
     args: readonly string[],
     timeoutMs: number,
     extraEnv?: Record<string, string>,
-  ): Promise<SharedBoxProcess> =>
-    box.spawn('/usr/bin/env', [...env, ...args], {
-      cwd: paths.dir,
-      ...(extraEnv === undefined ? {} : { env: extraEnv }),
-      timeoutMs,
-    })
+  ): Promise<SharedBoxProcess> => {
+    const process = await box.spawnInDirectory(
+      '/usr/bin/env',
+      [...env, ...args],
+      {
+        cwd: paths.dir,
+        ...(extraEnv === undefined ? {} : { env: extraEnv }),
+        timeoutMs,
+      },
+      started,
+    )
+    started.add(process.pid)
+    return process
+  }
 
   const collect = async (
     process: SharedBoxProcess,

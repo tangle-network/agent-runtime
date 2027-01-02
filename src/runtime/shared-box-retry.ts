@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { runtimeLimitCount } from './runtime-limits'
 import type { SharedBoxHandle, SharedBoxProcess } from './shared-box-worker'
 import { sleep } from './util'
@@ -48,17 +47,17 @@ function mayHaveExecuted(error: unknown): boolean {
 
 /**
  * Repeats `operation` on a transient failure. A call that may have been carried out is sent again
- * only when `repeatable` says that doing it twice has the same result as doing it once.
+ * only when `repeatable` says that the operation is safe to do twice.
  */
 export async function transientRetry<T>(
-  operation: () => Promise<T>,
+  operation: (attempt: number) => Promise<T>,
   options: { signal?: AbortSignal; delayMs?: number; repeatable?: boolean } = {},
 ): Promise<T> {
   const delayMs = options.delayMs ?? TRANSIENT_BASE_DELAY_MS
   const attempts = transientAttempts()
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await operation()
+      return await operation(attempt)
     } catch (error) {
       if (attempt >= attempts || !isTransientSandboxFailure(error)) throw error
       if (mayHaveExecuted(error) && options.repeatable !== true) throw error
@@ -71,8 +70,11 @@ export async function transientRetry<T>(
 /**
  * The Sandbox calls one worker makes, each repeated on a transient failure.
  *
- * A failed launch may have reached the box before its answer was lost. Every repeat carries the
- * first one's key, and the box answers with the process it already started. A process log
+ * A launch is repeated only after the pool confirms the box did not start it: a failed request
+ * may have reached the box before its answer was lost, so the repeat first looks for a process
+ * in the worker's own directory that this worker did not start yet, and adopts it. The box lists
+ * ended processes too. A launch key would not do: the box takes one only without its environment,
+ * which holds the worker's model credential. A process log
  * that breaks mid-stream is read again from the start, because the box replays a process's
  * buffered output, and the part already delivered is skipped.
  */
@@ -87,16 +89,27 @@ export function resilientBox(box: SharedBoxHandle, delayMs: number) {
       read: (path: string) => retry(() => box.fs.read(path)),
       write: (path: string, content: string) => retry(() => box.fs.write(path, content)),
     },
-    spawn(
+    async spawnInDirectory(
       executable: string,
       args: readonly string[],
       options: { cwd: string; env?: Record<string, string>; timeoutMs?: number },
+      known: ReadonlySet<number>,
     ): Promise<SharedBoxProcess> {
-      const launch = { ...options, idempotencyKey: randomUUID() }
-      return transientRetry(() => box.process.spawnExact(executable, args, launch), {
-        delayMs,
-        repeatable: true,
-      })
+      return await transientRetry(
+        async (attempt) => {
+          if (attempt > 1) {
+            const listed = await box.process.list()
+            const launched = listed.find(
+              (entry) =>
+                entry.cwd === options.cwd && entry.command === executable && !known.has(entry.pid),
+            )
+            const adopted = launched === undefined ? null : await box.process.get(launched.pid)
+            if (adopted !== null) return adopted
+          }
+          return await box.process.spawnExact(executable, args, options)
+        },
+        { delayMs, repeatable: true },
+      )
     },
     async wait(process: SharedBoxProcess): Promise<number> {
       return await retry(async () => {
