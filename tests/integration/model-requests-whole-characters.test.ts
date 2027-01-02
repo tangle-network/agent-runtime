@@ -76,7 +76,7 @@ it('shortens a tool result before an emoji, not inside it', async () => {
   })
   try {
     const handle = await environment.open({ id: 'task', userPrompt: '' })
-    expect(await environment.call(handle, 'read', {})).toBe('abc')
+    expect(await environment.call(handle, 'read', {})).toMatch(/^abc\n\n\[Characters 0 to 3 of 8\./)
   } finally {
     await tools.close()
   }

@@ -376,19 +376,38 @@ interface AnalyzeOut {
 }
 
 /** The firewall's input shape: the trajectory as compacted text — calls, results,
- *  assistant text. NEVER scores, NEVER check internals. Shared by both analyst channels. */
+ *  assistant text. NEVER scores, NEVER check internals. Shared by both analyst channels.
+ *  A long run keeps whole steps from its start and, with twice the room, from its end: that is
+ *  where it failed. */
 function compactTrajectory(messages: StrategyMessage[]): string {
-  const text = messages
+  const short = (text: string, max: number) =>
+    text.length > max ? `${firstOf(text, max)}… [${text.length - max} more characters]` : text
+  const steps = messages
     .filter((m) => m.role === 'assistant' || m.role === 'tool')
     .map((m) => {
-      if (m.role === 'tool') return `RESULT ${firstOf(String(m.content), 280)}`
+      if (m.role === 'tool') return `RESULT ${short(String(m.content), 280)}`
       const calls = (m.tool_calls as ToolCall[] | undefined)
         ?.map((c) => `${c.function.name}(${c.function.arguments})`)
         .join(', ')
-      return calls ? `CALL ${calls}` : `SAY ${firstOf(String(m.content), 200)}`
+      return calls ? `CALL ${short(calls, 1000)}` : `SAY ${short(String(m.content), 200)}`
     })
-    .join('\n')
-  return firstOf(text, 7000)
+  // How many of `some` fit in `room` characters, one line each.
+  const stepsThatFit = (some: string[], room: number) => {
+    let left = room
+    const over = some.findIndex((step) => {
+      left -= step.length + 1
+      return left < 0
+    })
+    return over < 0 ? some.length : over
+  }
+  if (stepsThatFit(steps, 7000) === steps.length) return steps.join('\n')
+  const first = stepsThatFit(steps, 2300)
+  const last = steps.length - stepsThatFit(steps.slice(first).reverse(), 4600)
+  return [
+    ...steps.slice(0, first),
+    `[${last - first} steps in between are not shown]`,
+    ...steps.slice(last),
+  ].join('\n')
 }
 
 /** The analyst's chat seam: the live router by default, or — when a `complete` transport is

@@ -42,6 +42,7 @@ import {
 import { ValidationError } from '../errors'
 import { connectHttpMcp } from './http-mcp-client'
 import { type KeyProvider, resolveMcpServerLaunch } from './key-provider'
+import { longResults, READ_TOOL_RESULT } from './long-results'
 import { sanitizeMcpToolSchema } from './mcp-environment'
 import type { AgenticTool } from './strategy'
 import { firstOf } from './supervise/cut-text'
@@ -312,7 +313,8 @@ export async function connectStdioMcp(spec: StdioMcpServerSpec): Promise<StdioMc
 export interface MaterializeLocalMcpOptions {
   /** Handshake / per-request timeout per server (ms). Default 30s. */
   timeoutMs?: number
-  /** Cap on a tool result's text fed back to the worker. Default 2000 chars. */
+  /** The most text of one tool result a worker sees at once; it reads the rest with
+   *  `read_tool_result`. Default 2000 chars. */
   maxResultChars?: number
   /** Resolves a server's DECLARED secrets at spawn time — env entries of kind
    *  `secret-ref`. The resolved values reach ONLY the child process env —
@@ -329,9 +331,10 @@ export interface MaterializeLocalMcpOptions {
 
 /** The live same-host materialization of a profile's `mcp` surface. */
 export interface LocalMcpMaterialization {
-  /** Worker-facing tool specs: namespaced `<server>__<tool>`, provider-safe schemas. */
+  /** Worker-facing tool specs: namespaced `<server>__<tool>`, provider-safe schemas, and
+   *  `read_tool_result` for what a long result leaves out. */
   tools: AgenticTool[]
-  /** Whether `name` is one of this materialization's namespaced tools. */
+  /** Whether `name` is one of this materialization's tools. */
   owns(name: string): boolean
   /** Route a namespaced call to its server's live stdio child. */
   call(name: string, args: Record<string, unknown>): Promise<string>
@@ -411,7 +414,7 @@ export async function materializeLocalMcp(
       .join('; ')
     throw new ValidationError(`materializeLocalMcp: profile host execution refused: ${reasons}`)
   }
-  const maxResultChars = opts.maxResultChars ?? 2000
+  const results = longResults(opts.maxResultChars ?? 2000)
   const connections: StdioMcpConnection[] = []
   const routes = new Map<string, { conn: StdioMcpConnection; tool: string }>()
   const tools: AgenticTool[] = []
@@ -518,13 +521,13 @@ export async function materializeLocalMcp(
   }
 
   return {
-    tools,
-    owns: (name) => routes.has(name),
+    tools: results.withReader(tools),
+    owns: (name) => routes.has(name) || (name === READ_TOOL_RESULT && routes.size > 0),
     call: async (name, args) => {
       const route = routes.get(name)
-      if (!route) throw new Error(`materializeLocalMcp: unknown tool '${name}'`)
-      const out = await route.conn.callTool(route.tool, args)
-      return firstOf(out, maxResultChars)
+      if (route) return results.show(await route.conn.callTool(route.tool, args))
+      if (name === READ_TOOL_RESULT) return results.read(args)
+      throw new Error(`materializeLocalMcp: unknown tool '${name}'`)
     },
     close,
   }

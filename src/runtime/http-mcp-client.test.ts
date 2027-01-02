@@ -185,7 +185,7 @@ describe('an MCP server that redirects', () => {
     try {
       const stays = `${here.url}?redirect=/mcp`
       const leaves = `${here.url}?redirect=${encodeURIComponent(other.url)}`
-      expect(await environmentTools(stays)).toEqual(['echo'])
+      expect(await environmentTools(stays)).toEqual(['echo', 'read_tool_result'])
       expect(await connectedTools(stays)).toEqual(['echo'])
 
       here.state.requests = 0
@@ -256,7 +256,10 @@ describe('materializeLocalMcp with a remote server', () => {
   it('surfaces the remote tools under the namespaced name and routes calls over HTTP', async () => {
     const materialized = await materializeLocalMcp(profileWithRemote())
     try {
-      expect(materialized.tools.map((t) => t.function.name)).toEqual(['hindsight__echo'])
+      expect(materialized.tools.map((t) => t.function.name)).toEqual([
+        'hindsight__echo',
+        'read_tool_result',
+      ])
       expect(materialized.owns('hindsight__echo')).toBe(true)
       expect(await materialized.call('hindsight__echo', { x: 1 })).toBe('echo:{"x":1}')
     } finally {
