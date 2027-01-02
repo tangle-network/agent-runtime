@@ -31,6 +31,7 @@ import type { Corpus } from './personify/wave-types'
 import { profileChatClient } from './profile-chat-client'
 import type { Strategy, StrategyResult } from './strategy-author'
 import { collectAgentTurn, streamAgentTurn } from './stream-agent-turn'
+import { firstOf } from './supervise/cut-text'
 import { withDriverExecutor } from './supervise/driver-executor'
 import {
   assertExecutableAgentProfile,
@@ -377,17 +378,17 @@ interface AnalyzeOut {
 /** The firewall's input shape: the trajectory as compacted text — calls, results,
  *  assistant text. NEVER scores, NEVER check internals. Shared by both analyst channels. */
 function compactTrajectory(messages: StrategyMessage[]): string {
-  return messages
+  const text = messages
     .filter((m) => m.role === 'assistant' || m.role === 'tool')
     .map((m) => {
-      if (m.role === 'tool') return `RESULT ${String(m.content).slice(0, 280)}`
+      if (m.role === 'tool') return `RESULT ${firstOf(String(m.content), 280)}`
       const calls = (m.tool_calls as ToolCall[] | undefined)
         ?.map((c) => `${c.function.name}(${c.function.arguments})`)
         .join(', ')
-      return calls ? `CALL ${calls}` : `SAY ${String(m.content).slice(0, 200)}`
+      return calls ? `CALL ${calls}` : `SAY ${firstOf(String(m.content), 200)}`
     })
     .join('\n')
-    .slice(0, 7000)
+  return firstOf(text, 7000)
 }
 
 /** The analyst's chat seam: the live router by default, or — when a `complete` transport is
@@ -429,8 +430,8 @@ async function consultAnalyst(
     {
       role: 'user' as const,
       content: trajectory
-        ? `${instruction}\n\nTASK: ${task.userPrompt.slice(0, 1500)}\n\nTRAJECTORY:\n${trajectory}`
-        : `${instruction}\n\nTASK:\n${task.userPrompt.slice(0, 1500)}`,
+        ? `${instruction}\n\nTASK: ${firstOf(task.userPrompt, 1500)}\n\nTRAJECTORY:\n${trajectory}`
+        : `${instruction}\n\nTASK:\n${firstOf(task.userPrompt, 1500)}`,
     },
   ]
   const res = await chat.chat({

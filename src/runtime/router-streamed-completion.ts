@@ -15,6 +15,7 @@ import {
 } from './router-response'
 import { resolveRouterRetryPolicy } from './router-retry-policy'
 import { readChatCompletionChunksWithAttempts, streamedError } from './router-sse-chunks'
+import { requestJson } from './supervise/cut-text'
 
 /** A tool call being assembled across chunks: providers may fragment `arguments` arbitrarily. */
 interface StreamingToolCall {
@@ -86,7 +87,7 @@ export async function streamChatCompletion(
         ...routerRequestHeaders(cfg, opts),
         accept: 'text/event-stream',
       },
-      body: JSON.stringify(body),
+      body: requestJson(body),
     },
     opts?.signal,
     retry,

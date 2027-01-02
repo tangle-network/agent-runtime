@@ -32,6 +32,7 @@ import {
   type StrategyCtx,
   type StrategyResult,
 } from './strategy-author'
+import { lastOf } from './supervise/cut-text'
 import type { SelectionReceipt } from './types'
 
 /** Provider-neutral conversation records read by structural candidate extraction. */
@@ -347,7 +348,7 @@ export function sandboxCheckRunner(
       if (!summary) {
         // The candidate crashed (or hung) before the check scaffold could report.
         const detail =
-          (r.stderr || r.stdout).slice(-1500) ||
+          lastOf(r.stderr || r.stdout, 1500) ||
           'no output (crashed or timed out before the checks could run)'
         return {
           passedOfficial: 0,
@@ -360,7 +361,7 @@ export function sandboxCheckRunner(
       }
       // Strip the sentinel line from repair feedback — the model must never learn the
       // summary format it could try to forge.
-      const failureOutput = r.stdout.replace(summary[0], '').slice(-1500).trim()
+      const failureOutput = lastOf(r.stdout.replace(summary[0], ''), 1500).trim()
       return {
         passedOfficial: Number(summary[1]),
         totalOfficial: Number(summary[2]),
