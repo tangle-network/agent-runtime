@@ -1,3 +1,24 @@
+## 18.0.1
+
+A bill for a whole turn now keeps a dollar limit open. Claude Code and OpenCode report every model call without a price, and the Sandbox then states the turn's real charge on `result` and `done` with `costProvenance: 'billing-receipt'`. Runtime counted that charge, but in two places it still called the cost of the turn unknown, so a team with `maxUsd` could start no further worker:
+
+- A worker on a provider with retained control, when the exact result read at the end repeated the same cost without the mark.
+- A worker on a Sandbox client, `sumSandboxUsage`, and a box turn read by `streamObservedAgentTurn`, as soon as one call came without a price.
+
+The marked total now pays for every earlier call of its own turn, and counts once however often it is repeated. A total without a mark, a catalog price, a total that says `costKnown: false`, and a turn that ends without its bill stay unknown. Token counts do not change.
+
+`spawn_worker` and `cancel_worker` now answer only after their effect is on disk. If the Runtime process dies right after the answer, the next one knows the worker it started, and tells a cancelled worker to stop again. Before, such a cancellation could be lost, and the worker ran on and cost money.
+
+An agent whose tool calls Runtime makes itself (`materializeLocalMcp`, `createMcpEnvironment`) no longer loses the end of a long tool result. It sees the start, cut between two paragraphs or lines, with a note on how much is left, and reads on or searches the rest with a new tool, `read_tool_result`. Before, everything after 2,000 characters (1,500 in an environment) was dropped and nothing said so. Such an agent is offered one tool more than before.
+
+The analyst of a failed run now sees the first and the last steps of a long run, and how many are not shown. Before, it saw only the first 7,000 characters, so the end was missing.
+
+A provider's native JSON result may be larger than 1,024 entries in one list or 16,384 characters in one text. Runtime now reads such a result from the receipt's `value_json`. Before, it refused the receipt, and the turn ended without its answer.
+
+Runtime now needs `@tangle-network/agent-interface` 5.10.72 or later.
+
+Emoji stay whole when Runtime shortens a long text, such as a tool result, for a model. A request to the Router or a Bridge replaces half a character with `�`, because strict model APIs refuse a request that holds one.
+
 ## 18.0.0
 
 The `profile-authoring` skill asks for an exact output format only where a program reads the result. For a page, a design or prose, the brief names the reader and what they must be able to do with it, hands over one strong example, and leaves the form to the agent.

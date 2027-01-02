@@ -8049,7 +8049,8 @@ Where a handle's MCP server lives; headers carry per-artifact scoping.
 
 > `optional` **maxResultChars?**: `number`
 
-Cap on a tool result's text fed back to the worker. Default 1500 chars.
+The most text of one tool result a worker sees at once; it reads the rest with
+ `read_tool_result`. Default 1500 chars.
 
 #### Methods
 
@@ -14770,7 +14771,8 @@ Handshake / per-request timeout per server (ms). Default 30s.
 
 > `optional` **maxResultChars?**: `number`
 
-Cap on a tool result's text fed back to the worker. Default 2000 chars.
+The most text of one tool result a worker sees at once; it reads the rest with
+ `read_tool_result`. Default 2000 chars.
 
 ##### keys?
 
@@ -14803,7 +14805,8 @@ The live same-host materialization of a profile's `mcp` surface.
 
 > **tools**: [`AgenticTool`](#agentictool)[]
 
-Worker-facing tool specs: namespaced `<server>__<tool>`, provider-safe schemas.
+Worker-facing tool specs: namespaced `<server>__<tool>`, provider-safe schemas, and
+ `read_tool_result` for what a long result leaves out.
 
 #### Methods
 
@@ -14811,7 +14814,7 @@ Worker-facing tool specs: namespaced `<server>__<tool>`, provider-safe schemas.
 
 > **owns**(`name`): `boolean`
 
-Whether `name` is one of this materialization's namespaced tools.
+Whether `name` is one of this materialization's tools.
 
 ###### Parameters
 
