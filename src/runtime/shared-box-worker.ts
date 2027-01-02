@@ -77,9 +77,14 @@ export interface SharedBoxHandle {
     spawnExact(
       executable: string,
       args: readonly string[],
-      options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
+      options?: {
+        cwd?: string
+        env?: Record<string, string>
+        timeoutMs?: number
+        /** The same launch sent again with the same key returns the process already started. */
+        idempotencyKey?: string
+      },
     ): Promise<SharedBoxProcess>
-    list(): Promise<ReadonlyArray<{ pid: number; command?: string; cwd?: string }>>
     get(pid: number): Promise<SharedBoxProcess | null>
   }
   delete(): Promise<unknown>
@@ -357,7 +362,7 @@ export async function createWorker(
     home: `${root}/${workerId}/.home`,
     cache: `${root}/.cache`,
   }
-  const made = await box.exec(`mkdir -p '${paths.home}' '${paths.cache}'`, {
+  const made = await box.execRepeatable(`mkdir -p '${paths.home}' '${paths.cache}'`, {
     timeoutMs: DEFAULT_EXEC_TIMEOUT_MS,
   })
   if ((made.exitCode ?? 1) !== 0) {
@@ -369,26 +374,16 @@ export async function createWorker(
   let turnActive = false
   let released = false
 
-  // Every process this worker started, so a repeated launch never adopts one of them.
-  const started = new Set<number>()
-  const run = async (
+  const run = (
     args: readonly string[],
     timeoutMs: number,
     extraEnv?: Record<string, string>,
-  ): Promise<SharedBoxProcess> => {
-    const process = await box.spawnInDirectory(
-      '/usr/bin/env',
-      [...env, ...args],
-      {
-        cwd: paths.dir,
-        ...(extraEnv === undefined ? {} : { env: extraEnv }),
-        timeoutMs,
-      },
-      started,
-    )
-    started.add(process.pid)
-    return process
-  }
+  ): Promise<SharedBoxProcess> =>
+    box.spawn('/usr/bin/env', [...env, ...args], {
+      cwd: paths.dir,
+      ...(extraEnv === undefined ? {} : { env: extraEnv }),
+      timeoutMs,
+    })
 
   const collect = async (
     process: SharedBoxProcess,
@@ -568,7 +563,7 @@ export async function createWorker(
       released = true
       try {
         await running?.kill('SIGKILL', { tree: true })
-        await box.exec(`rm -rf '${paths.dir}'`, { timeoutMs: DEFAULT_EXEC_TIMEOUT_MS })
+        await box.execRepeatable(`rm -rf '${paths.dir}'`, { timeoutMs: DEFAULT_EXEC_TIMEOUT_MS })
       } finally {
         await lease.release()
       }
