@@ -46,10 +46,13 @@ if (selected !== version) refuse(`${commit} carries ${selected}, not ${version};
 if (git('ls-remote', '--tags', 'origin', `refs/tags/${tag}`) !== '') refuse(`${tag} already exists on origin`)
 if (git('tag', '--list', tag)) refuse(`${tag} already exists locally`)
 if (gated) attestReleaseGate(commit, git('rev-parse', '--verify', `${gated}^{commit}`))
+const frozen = workflowAt(commit)
+// Several groups may name this workflow; the jobs run in the one the released workflow asks for.
+const wanted = new Set([...frozen.matchAll(/\bgroup:\s*([\w.-]+)/g)].map((match) => match[1]))
 const groups = []
 for (let page = 1; ; page += 1) {
   const result = api(`orgs/tangle-network/actions/runner-groups?visible_to_repository=agent-runtime&per_page=100&page=${page}`)
-  groups.push(...result.runner_groups.filter((group) => group.selected_workflows?.some((ref) => ref.startsWith(`${repository}/${qualifier}@`))))
+  groups.push(...result.runner_groups.filter((group) => wanted.has(group.name) && group.selected_workflows?.some((ref) => ref.startsWith(`${repository}/${qualifier}@`))))
   if (result.runner_groups.length < 100) break
   if (page === 10) refuse('runner-group lookup exceeded its bound')
 }
@@ -61,7 +64,6 @@ if (before.name !== groups[0].name || before.visibility !== 'selected' || before
   before.workflow_restrictions_read_only !== false || !Array.isArray(before.selected_workflows) ||
   !before.selected_workflows.every((ref) => typeof ref === 'string') ||
   !before.selected_workflows.some((ref) => ref.startsWith(`${repository}/${qualifier}@`))) refuse('runner-group restrictions require owner reconciliation')
-const frozen = workflowAt(commit)
 let reviewed = frozen === workflowAt(main)
 for (const ref of before.selected_workflows) {
   if (reviewed) break
@@ -71,16 +73,22 @@ for (const ref of before.selected_workflows) {
   reviewed = frozen === workflowAt(source)
 }
 if (!reviewed) refuse('frozen qualifier matches neither reviewed main nor an admitted immutable workflow; reconcile its runner policy first')
-// Admit before pushing, at the tag and the commit (a workflow_call resolves at the commit): the 7.0.2 job queued unadmitted.
-const refs = [`refs/tags/${tag}`, commit].map((at) => `${repository}/${qualifier}@${at}`).filter((ref) => !before.selected_workflows.includes(ref))
-const expected = { ...before, selected_workflows: [...before.selected_workflows, ...refs] }
 if (!isDeepStrictEqual(policy(api(endpoint)), policy(before))) refuse('runner-group policy changed during the checks; nothing tagged')
+let admitted = before
 // The API has no conditional PATCH: the organization owner serializes policy writes.
-if (refs.length > 0) api(endpoint, { selected_workflows: expected.selected_workflows })
-if (!isDeepStrictEqual(policy(api(endpoint)), policy(expected))) refuse('runner-group admission readback differs; nothing tagged')
-console.log(`qualifier admitted at refs/tags/${tag} and ${commit} in ${before.name}`)
+const admit = (at, otherwise) => {
+  const ref = `${repository}/${qualifier}@${at}`
+  const expected = { ...admitted, selected_workflows: [...new Set([...admitted.selected_workflows, ref])] }
+  if (expected.selected_workflows.length > admitted.selected_workflows.length) api(endpoint, { selected_workflows: expected.selected_workflows })
+  if (!isDeepStrictEqual(policy(api(endpoint)), policy(expected))) refuse(`runner-group admission readback differs; ${otherwise}`)
+  admitted = expected
+}
+// A workflow_call resolves at the commit, so the commit is admitted before the tag starts the release.
+admit(commit, 'nothing tagged')
 git('tag', '--annotate', tag, '--message', tag, commit)
 git('-c', 'credential.helper=', '-c', 'credential.helper=!gh-drew auth git-credential', 'push', '--quiet', 'origin', `refs/tags/${tag}`)
 if (git('ls-remote', '--tags', 'origin', `refs/tags/${tag}^{}`) !== `${commit}\trefs/tags/${tag}^{}`)
   refuse(`${tag} on origin does not match ${commit}; reconcile the tag with the release owner`)
-console.log(`tagged ${tag} at ${commit}`)
+// GitHub refuses an entry for a tag that doesn't exist yet (v18.0.1, HTTP 400).
+admit(`refs/tags/${tag}`, `${tag} is pushed, admit it by hand`)
+console.log(`tagged ${tag} at ${commit}, admitted in ${before.name}`)

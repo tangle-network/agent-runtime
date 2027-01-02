@@ -169,14 +169,17 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
     }
     if (request.url.startsWith('/orgs/tangle-network/actions/runner-groups?')) {
       assert.match(request.url, /visible_to_repository=agent-runtime/)
-      response.end(JSON.stringify({ runner_groups: [group] })); return
+      response.end(JSON.stringify({ runner_groups: [{ ...group, id: 13, name: 'older-group' }, group] })); return
     }
     assert.equal(request.url, '/orgs/tangle-network/actions/runner-groups/14')
     if (request.method === 'PATCH') {
-      assert.equal(run('git', ['tag', '--list'], remote), '', 'admission precedes the immutable push')
       let body = ''; for await (const chunk of request) body += chunk
       const update = JSON.parse(body); assert.deepEqual(Object.keys(update), ['selected_workflows'])
       const added = update.selected_workflows.filter((entry) => !group.selected_workflows.includes(entry)); assert.ok(added.length > 0 && added.every((entry) => entry === ref || /qualify-release\.yml@[0-9a-f]{40}$/.test(entry)) && group.selected_workflows.every((entry) => update.selected_workflows.includes(entry)))
+      const tagged = run('git', ['tag', '--list'], remote) !== ''
+      // As GitHub: no entry for a tag that doesn't exist. The commit's entry has to stand before the tag.
+      if (added.includes(ref) && !tagged) { response.writeHead(400).end('{"message":"fixture: no such tag"}'); return }
+      if (added.some((entry) => entry !== ref)) assert.equal(tagged, false, 'the commit is admitted before the immutable push')
       writes += 1
       if (scenario === 'denied') { response.writeHead(403).end('{"message":"fixture denied"}'); return }
       group = { ...group, ...update, selected_workflows: update.selected_workflows.toReversed() }
@@ -262,8 +265,10 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   resetTag()
   assert.equal(await tag('--commit', merged, '--gate', merged), 0, 'pre-existing exact admission makes no policy write')
   assert.equal(writes, 1); assert.deepEqual(group, installed)
+  // Another admitted commit with the same workflow, so that only this release's own entry is missing.
+  run('git', ['push', 'origin', `${unmerged}:refs/heads/earlier-release`], repo)
   for (scenario of ['drift', 'denied', 'readback']) {
-    resetTag(); group = { ...installed, selected_workflows: installed.selected_workflows.filter((entry) => entry !== ref) }
+    resetTag(); group = { ...installed, selected_workflows: [...installed.selected_workflows.filter((entry) => entry !== ref && !entry.endsWith(merged)), ref.replace('refs/tags/v4.0.0', unmerged)] }
     const previousWrites = writes
     assert.notEqual(await tag('--commit', merged, '--gate', merged), 0)
     assert.equal(run('git', ['tag', '--list'], remote), '', 'failed admission publishes no tag')
