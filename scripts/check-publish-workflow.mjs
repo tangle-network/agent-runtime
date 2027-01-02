@@ -25,7 +25,8 @@ const qualifier = requireJob('qualify')
 assertEqual(qualifier.uses, './.github/workflows/qualify-release.yml', 'qualification body frozen with the release workflow')
 assertEqual(qualifier.with?.release_tag, '${{ inputs.release_tag }}', 'qualification release tag')
 for (const [name, job] of Object.entries(qualifierJobs)) {
-  assertEqual(job['runs-on']?.group, 'public-app-production', `${name} trusted runner group`)
+  // Only this repository's qualify-release.yml may use the group, on whatever machine joins it for a release.
+  assertEqual(job['runs-on']?.group, 'runtime-release', `${name} trusted runner group`)
   for (const label of ['self-hosted', 'ci-deploy']) {
     if (!job['runs-on']?.labels?.includes(label)) throw new Error(`${name} is missing trusted runner label ${label}`)
   }
