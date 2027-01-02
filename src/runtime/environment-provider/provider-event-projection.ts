@@ -33,12 +33,13 @@ export function sandboxEventFromEnvironmentEvent(event: AgentEnvironmentEvent): 
   const usage = event.usage ? tokenUsageData(event.usage) : undefined
   if (usage && (isSandboxTerminalEvent(type) || type === 'error')) {
     // A normalized usage object must not discard the producer's missing-evidence mark.
-    if (
-      [event.data, baseData].some((data) =>
-        [data.tokenUsage, data.usage].some((row) => recordValue(row)?.tokensKnown !== undefined),
-      )
-    )
-      usage.tokensKnown = false
+    const rows = [event.data, baseData].flatMap((data) => [
+      recordValue(data.tokenUsage),
+      recordValue(data.usage),
+    ])
+    if (rows.some((row) => row?.tokensKnown !== undefined)) usage.tokensKnown = false
+    if (rows.some((row) => row?.costKnown === false || row?.usdKnown === false))
+      usage.costKnown = false
   }
   const data = (() => {
     if (!usage) return baseData

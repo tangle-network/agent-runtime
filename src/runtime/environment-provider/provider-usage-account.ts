@@ -6,6 +6,7 @@ import {
   canonicalSandboxUsageMode,
   createSandboxUsageLedger,
   isSandboxTerminalEvent,
+  isTurnReceipt,
   sandboxTerminalUsageField,
 } from '../sandbox-events'
 import {
@@ -476,8 +477,7 @@ export class ProviderUsageAccount {
           provenance: 'uncaptured',
         }
       } else {
-        if (event && canonicalSandboxUsageMode(event) === 'cumulative') {
-          // This receipt covers the bound execution's prior work, not just one new call.
+        if (event && isTurnReceipt(event, receipt)) {
           this.pendingUnpricedWork = false
           this.pendingEstimate = undefined
         }
