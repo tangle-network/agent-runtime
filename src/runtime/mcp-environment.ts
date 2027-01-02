@@ -19,6 +19,7 @@
  */
 
 import { fetchMcp, McpConnectFault } from './http-mcp-client'
+import { longResults, READ_TOOL_RESULT } from './long-results'
 import type { Environment } from './run-benchmark'
 import type { AgenticTask, AgenticTool, ArtifactHandle, SurfaceScore } from './strategy'
 import { firstOf } from './supervise/cut-text'
@@ -39,7 +40,8 @@ export interface McpEnvironmentOptions {
   close?(handle: ArtifactHandle): Promise<void>
   /** Restrict/order the server's tools per task (e.g. the task's selected_tools). Default: all. */
   selectTools?(task: AgenticTask, all: AgenticTool[]): AgenticTool[]
-  /** Cap on a tool result's text fed back to the worker. Default 1500 chars. */
+  /** The most text of one tool result a worker sees at once; it reads the rest with
+   *  `read_tool_result`. Default 1500 chars. */
   maxResultChars?: number
 }
 
@@ -98,22 +100,28 @@ export function sanitizeMcpToolSchema(s: unknown): Record<string, unknown> {
 
 /** Wrap any MCP server as an `Environment`: `tools/list` becomes `AgenticTool[]` with provider-safe schemas; the domain supplies only the artifact lifecycle hooks. */
 export function createMcpEnvironment(opts: McpEnvironmentOptions): Environment {
-  const endpoints = new Map<string, McpEndpoint>()
-  const maxChars = opts.maxResultChars ?? 1500
+  const workspaces = new Map<
+    string,
+    { endpoint: McpEndpoint; results: ReturnType<typeof longResults>; readsRest: boolean }
+  >()
 
   return {
     name: opts.name,
 
     async open(task) {
       const { handle, endpoint } = await opts.open(task)
-      endpoints.set(handle.id, endpoint)
+      workspaces.set(handle.id, {
+        endpoint,
+        results: longResults(opts.maxResultChars ?? 1500),
+        readsRest: true,
+      })
       return handle
     },
 
     async tools(task, handle) {
-      const endpoint = endpoints.get(handle.id)
-      if (!endpoint) throw new Error(`${opts.name}: tools() before open() for ${handle.id}`)
-      const { json } = await rpc(endpoint, {
+      const workspace = workspaces.get(handle.id)
+      if (!workspace) throw new Error(`${opts.name}: tools() before open() for ${handle.id}`)
+      const { json } = await rpc(workspace.endpoint, {
         jsonrpc: '2.0',
         id: 1,
         method: 'tools/list',
@@ -137,13 +145,17 @@ export function createMcpEnvironment(opts: McpEnvironmentOptions): Environment {
           },
         }),
       )
-      return opts.selectTools ? opts.selectTools(task, all) : all
+      // A server's own tool of that name stays the server's.
+      workspace.readsRest = all.every((tool) => tool.function.name !== READ_TOOL_RESULT)
+      const selected = opts.selectTools ? opts.selectTools(task, all) : all
+      return workspace.readsRest ? workspace.results.withReader(selected) : selected
     },
 
     async call(handle, name, args) {
-      const endpoint = endpoints.get(handle.id)
-      if (!endpoint) return 'ERROR: workspace closed'
-      const { json } = await rpc(endpoint, {
+      const workspace = workspaces.get(handle.id)
+      if (!workspace) return 'ERROR: workspace closed'
+      if (name === READ_TOOL_RESULT && workspace.readsRest) return workspace.results.read(args)
+      const { json } = await rpc(workspace.endpoint, {
         jsonrpc: '2.0',
         id: 2,
         method: 'tools/call',
@@ -158,13 +170,13 @@ export function createMcpEnvironment(opts: McpEnvironmentOptions): Environment {
       const text =
         result.result?.content?.map((c) => c.text ?? '').join('\n') ??
         JSON.stringify(result.result ?? json)
-      return firstOf(text, maxChars)
+      return workspace.results.show(text)
     },
 
     score: (task, handle) => opts.score(task, handle),
 
     async close(handle) {
-      endpoints.delete(handle.id)
+      workspaces.delete(handle.id)
       await opts.close?.(handle)
     },
   }

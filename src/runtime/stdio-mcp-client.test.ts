@@ -211,7 +211,7 @@ describe('materializeLocalMcp', () => {
       { profileSecurityPolicy: TRUSTED_LOCAL_MCP_POLICY },
     )
     try {
-      expect(mat.tools.map((t) => t.function.name)).toEqual(['greeter__hello'])
+      expect(mat.tools.map((t) => t.function.name)).toEqual(['greeter__hello', 'read_tool_result'])
       expect(mat.owns('greeter__hello')).toBe(true)
       expect(mat.owns('hello')).toBe(false)
       await expect(mat.call('greeter__hello', { name: 'phase3' })).resolves.toBe('hello phase3')

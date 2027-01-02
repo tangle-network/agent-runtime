@@ -291,6 +291,19 @@ it('says when a reviewer ended the work with shots left', async () => {
   expect((await run(adaptiveRefine, 3, { needed: 1 })).result.shots).toBe(1)
 })
 
+it('shows a reviewer the first and the last steps of a run too long to show whole', async () => {
+  const { requests, artifacts } = await run(refine, 12, { needed: 20, padding: 1500 })
+  const review = requests.filter(({ messages }) => messages.at(-1)!.content?.includes('OUTCOME:'))
+  const last = review.at(-1)!.messages.at(-1)!.content!
+  const { lines } = artifacts[0]!
+  expect(lines).toHaveLength(12)
+  expect(last).toContain(`appended ${lines[0]}\n`)
+  expect(last).toMatch(/\[\d+ steps in between are not shown\]/)
+  // The last review comes before the last shot.
+  expect(last).toContain(`appended ${lines[10]}\n`)
+  expect(last).not.toContain(`appended ${lines[5]}\n`)
+})
+
 it('reviews with the worker profile of a benchmark, whose models answer one question first', async () => {
   // The worker's tools and turn limit belong to its shots: neither the question nor a review has them.
   const { worker, surface, requests } = await serve()
