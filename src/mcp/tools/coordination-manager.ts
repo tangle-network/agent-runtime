@@ -237,6 +237,17 @@ export function createCoordinationToolsForManager(
       intake.leadPublishing() === 0,
   )
 
+  const { operatorTool, cancel } = createOperatorOperations({
+    opts,
+    bus,
+    actions,
+    questions: questionLedger.questions,
+    steerWorker: messages.steerWorker,
+    cancelWorker: (workerId, reason, operation) =>
+      cancelWorker({ opts, spawn: spawnAdmission, actions }, workerId, reason, operation),
+    timed: (tool) => timeCoordinationTool(bus, tool),
+  })
+
   const parts: ManagerParts = {
     opts,
     bus,
@@ -257,20 +268,11 @@ export function createCoordinationToolsForManager(
     profileTable,
     readWorkerOutput,
     descendantOutRefs,
+    cancel,
     ready,
   }
   const tools = assembleTools(parts)
   const inspectJournal = async (raw: unknown) => journal.readJournal(raw, false)
-  const { operatorTool } = createOperatorOperations({
-    opts,
-    bus,
-    actions,
-    questions: questionLedger.questions,
-    steerWorker: messages.steerWorker,
-    cancelWorker: (workerId, reason, operation) =>
-      cancelWorker({ opts, spawn: spawnAdmission, actions }, workerId, reason, operation),
-    timed: (tool) => timeCoordinationTool(bus, tool),
-  })
   const externalTools = tools.map((tool) =>
     tool.name === 'read_journal'
       ? timeCoordinationTool(bus, {
@@ -316,6 +318,7 @@ type ManagerParts = {
   readonly profileTable: CoordinationToolsOptions['profiles']
   readonly readWorkerOutput: ReturnType<typeof createWorkerOutputReader>
   readonly descendantOutRefs: ReadonlySet<string>
+  readonly cancel: ReturnType<typeof createOperatorOperations>['cancel']
   readonly ready: () => Promise<void>
 }
 
@@ -337,6 +340,7 @@ function assembleTools(parts: ManagerParts): McpToolDescriptor[] {
     profileTable,
     readWorkerOutput,
     descendantOutRefs,
+    cancel,
   } = parts
   const { admitSpawn, nodeForWorker } = spawnAdmission
   const tools: McpToolDescriptor[] = [
@@ -350,6 +354,7 @@ function assembleTools(parts: ManagerParts): McpToolDescriptor[] {
       readWorkerOutput,
       redactJournalEvent: journal.redactJournalEvent,
       steerWorker: messages.steerWorker,
+      cancel,
     }),
     ...createQuestionTools({ questionLedger, messages }),
     ...createResultTools({

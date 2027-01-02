@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type { EventBus } from '../../runtime/supervise/event-bus'
+import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { cancelOutcome, scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import type { NodeSnapshot } from '../../runtime/supervise/types'
 import type { McpToolDescriptor } from '../server'
@@ -101,7 +102,7 @@ export function createOperatorOperations(deps: {
   readonly cancelWorker: (
     workerId: string,
     reason: string | undefined,
-    operation: { readonly id: string; readonly current: () => boolean },
+    operation?: { readonly id: string; readonly current: () => boolean },
   ) => Promise<CancelledWorker>
   /** Records how long a call took, as every coordination tool does. */
   readonly timed: (tool: McpToolDescriptor) => McpToolDescriptor
@@ -128,7 +129,7 @@ export function createOperatorOperations(deps: {
   for (const operation of operations.values()) {
     const { state, workerId } = operation
     if (state === 'requested') {
-      workers?.abort(workerId, 'cancelled by an operator before Runtime restarted')
+      workers?.abort(workerId, 'cancelled before Runtime restarted')
       // This process holds the worker and will learn its end, or the journal already proves it.
       if (workers?.read(workerId) !== undefined || cancelEnd(workerId) !== undefined) continue
     } else if (state !== 'held') continue
@@ -321,6 +322,42 @@ export function createOperatorOperations(deps: {
     return (await receiptOf(operationId))!
   }
 
+  /**
+   * A cancel that came without an operation id, as a manager's does. It is stored before it acts,
+   * so that a restart tells the worker to stop again: until its end is recorded, nothing else says
+   * that it was cancelled.
+   */
+  const cancel = async (workerId: string, reason?: string): Promise<CancelledWorker> => {
+    const node = workers?.read(workerId)
+    if (node === undefined || !isLiveNodeStatus(node.status))
+      return await deps.cancelWorker(workerId, reason)
+    const operationId = randomUUID()
+    const requested: OperatorOperationRecord = {
+      operationId,
+      kind: 'cancel',
+      workerId,
+      requestDigest: canonicalCandidateDigest([
+        'cancel',
+        null,
+        { workerId, ...(reason && { reason }) },
+      ]),
+      state: 'requested',
+      outcome: 'cancel-requested',
+      at: Date.now(),
+    }
+    await publish(requested)
+    operations.set(operationId, requested)
+    const ended = await deps.cancelWorker(workerId, reason, {
+      id: operationId,
+      current: () => true,
+    })
+    // It ended by itself while the request was stored.
+    if (ended === undefined) await settle(operationId, { state: 'refused', outcome: 'not-live' })
+    else if ('released' in ended)
+      await settle(operationId, { state: 'applied', outcome: 'released' })
+    return ended
+  }
+
   /** The operator and reader face of the worker tools: revisions, receipts and safe repeats. */
   const operatorTool = (tool: McpToolDescriptor): McpToolDescriptor => {
     const extend = (
@@ -381,5 +418,5 @@ export function createOperatorOperations(deps: {
       },
     )
   }
-  return { operatorTool }
+  return { operatorTool, cancel }
 }

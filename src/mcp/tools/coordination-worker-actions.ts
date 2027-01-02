@@ -12,10 +12,8 @@ export const messageActed = (
  * every cancel, whoever asked and through whichever door. An operator who decided before one of
  * them decided on another worker, so a worker's revision covers them all.
  *
- * Whoever acts records it in the same step as the effect, before any write. Messages, and cancels
- * that carry an operation id, come back from the journal after a restart. Another cancel needs no
- * row: its worker has ended by then, or the cancel was lost with the process and the worker runs as
- * it did before.
+ * Whoever acts records it in the same step as the effect. Messages and cancels of live workers
+ * come back from the journal after a restart.
  */
 export function createWorkerActions(prior: ReadonlyArray<BusRecord<CoordinationEvent>> = []) {
   const byWorker = new Map<string, Set<string>>()

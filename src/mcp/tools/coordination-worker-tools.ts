@@ -47,6 +47,7 @@ type WorkerToolsCtx = {
   readonly redactJournalEvent: (value: unknown) => unknown
   readonly readWorkerOutput: ReturnType<typeof createWorkerOutputReader>
   readonly steerWorker: CoordinationTools['steerWorker']
+  readonly cancel: (workerId: string, reason: string | undefined) => Promise<CancelledWorker>
 }
 
 export function createWorkerTools(ctx: WorkerToolsCtx): McpToolDescriptor[] {
@@ -704,7 +705,7 @@ function steerAgentTool({ opts, workers, spawn, steerWorker }: WorkerToolsCtx): 
   }
 }
 
-function cancelWorkerTool({ opts, spawn, actions, workers }: WorkerToolsCtx): McpToolDescriptor {
+function cancelWorkerTool({ cancel, workers }: WorkerToolsCtx): McpToolDescriptor {
   return {
     name: 'cancel_worker',
     description:
@@ -731,7 +732,7 @@ function cancelWorkerTool({ opts, spawn, actions, workers }: WorkerToolsCtx): Mc
       const a = obj(raw)
       const workerId = str(a.workerId, 'workerId')
       const reason = a.reason === undefined ? undefined : str(a.reason, 'reason')
-      const ended = await cancelWorker({ opts, spawn, actions }, workerId, reason)
+      const ended = await cancel(workerId, reason)
       const counts = { live: workers.liveWorkerCount(), queued: workers.queuedWorkerCount() }
       if (ended === undefined) {
         return {

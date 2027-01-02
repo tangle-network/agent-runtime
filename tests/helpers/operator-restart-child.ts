@@ -7,13 +7,15 @@
  * An `unconfirmed` worker is no cloud worker: Runtime stops waiting for it when it is cancelled,
  * and nothing ever confirms that it stopped. With `second-turn` the first turn of the cloud worker
  * is refused for capacity, and its second one is at work before the dispatch call returns: that
- * waits for the file `dispatch.answered`.
+ * waits for the file `dispatch.answered`. With `lead-cancels` the lead itself cancels the cloud
+ * worker, with its own tool, before the line is printed.
  *
  * Every turn that ends reports the same refusal, so a worker that goes on is sent another turn.
  * `turns` holds one line for each.
  *
- * Usage: `operator-restart-child.ts <directory> <first|restarted> [unconfirmed|second-turn]`
- * Prints one JSON line with the operator's access and the worker's id, then lives until killed.
+ * Usage: `operator-restart-child.ts <directory> <first|restarted> [unconfirmed|second-turn|lead-cancels]`
+ * Prints one JSON line with the operator's access, the worker's id and whether its spawn was in the
+ * journal when `spawn_worker` answered, then lives until killed.
  */
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -107,7 +109,8 @@ const machine = (environment: AgentEnvironment): AgentEnvironment => ({
             status: 'accepted',
             effect: 'not_live',
           }
-        if (phase === 'first' && kind === undefined) await new Promise<never>(() => {})
+        if (phase === 'first' && (kind === undefined || kind === 'lead-cancels'))
+          await new Promise<never>(() => {})
         if (!exists('worker.ended'))
           process.kill(Number(readFileSync(join(directory, 'worker.pid'), 'utf8')), 'SIGTERM')
         await workerEnds()
@@ -174,7 +177,7 @@ const operate = async (scope: Scope<unknown>): Promise<never> => {
       } as Agent<unknown, unknown> & { executorSpec: AgentSpec }
     },
     perWorker: { maxIterations: 2, maxTokens: 1000 },
-    toolNames: ['spawn_worker', 'read_journal'],
+    toolNames: ['spawn_worker', 'cancel_worker', 'read_journal'],
     authentication: true,
     identity: { runId, actorId: scope.view.root },
     priorJournal: prior.records,
@@ -202,6 +205,7 @@ const operate = async (scope: Scope<unknown>): Promise<never> => {
   let workerId = [...scope.view.nodes, ...(scope.resume?.view.nodes ?? [])].find(
     (node) => node.parent === scope.view.root,
   )?.id
+  let recorded: boolean | undefined
   if (phase === 'first') {
     const spawned = await call('spawn_worker', {
       profile: testAgentProfile('worker'),
@@ -209,6 +213,9 @@ const operate = async (scope: Scope<unknown>): Promise<never> => {
     })
     workerId = spawned.workerId
     if (workerId === undefined) throw new Error(JSON.stringify(spawned))
+    recorded = ((await context.journal.loadTree(runId)) ?? []).some(
+      (event) => event.kind === 'spawned' && event.id === workerId,
+    )
     const atWork = async () => {
       const node = scope.view.nodes.find(({ id }) => id === workerId)
       const events = (await context.journal.loadTree(runId)) ?? []
@@ -232,8 +239,12 @@ const operate = async (scope: Scope<unknown>): Promise<never> => {
       urgency: 'continue-without',
     })
     await call('answer_question', { questionId: question.id, deferReason: 'Not needed yet.' })
+    if (kind === 'lead-cancels') {
+      const answer = await call('cancel_worker', { workerId })
+      if (answer.cancelled !== true) throw new Error(JSON.stringify(answer))
+    }
   }
-  process.stdout.write(`${JSON.stringify({ access, workerId })}\n`)
+  process.stdout.write(`${JSON.stringify({ access, workerId, recorded })}\n`)
   return await new Promise<never>(() => {})
 }
 
