@@ -3,8 +3,6 @@
 import {
   type AgentProfile,
   canonicalAgentProfileDigest,
-  harnessTypeSchema,
-  nativeReasoningControl,
   REASONING_EFFORTS,
   type ReasoningEffort,
 } from '@tangle-network/agent-interface'
@@ -315,16 +313,11 @@ export function assertBridgeProfileMaterialization(
     )
   }
   const expectedRequested = profile.model?.reasoningEffort ?? null
-  // `@tangle-network/agent-interface` owns the canonical-effort → native-control map, and the
-  // cli-bridge argv builders read the same one: the acknowledgement is checked against what the
-  // process must have received, and a renamed rung moves both sides together.
-  const receiptHarness = harnessTypeSchema.safeParse(raw.harness)
-  const expectedApplied = receiptHarness.success
-    ? nativeReasoningControl(receiptHarness.data, expectedRequested)
-    : null
-  if (requested !== expectedRequested || applied !== expectedApplied) {
+  // `applied` is the Bridge's word for what its process received: recorded, never predicted. The
+  // Bridge reads the effort table of its own release, so a prediction from ours refuses good runs.
+  if (requested !== expectedRequested) {
     throw new ValidationError(
-      `bridgeExecutor: bridge materialized reasoning effort ${JSON.stringify({ requested, applied })}, expected ${JSON.stringify({ requested: expectedRequested, applied: expectedApplied })}`,
+      `bridgeExecutor: bridge took reasoning effort ${JSON.stringify(requested)}, expected ${JSON.stringify(expectedRequested)}`,
     )
   }
   if (
