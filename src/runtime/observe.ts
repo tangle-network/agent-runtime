@@ -242,6 +242,8 @@ async function analyzeWithProfile(
   }
   const traceSummary = summarizeTrace(input.trace, opts.maxTraceLines ?? 80)
   const context = renderContext(input.context, opts.maxContextChars ?? 12000)
+  const shown = firstOf(input.output, opts.maxOutputChars ?? 1200)
+  const left = input.output.length - shown.length
   const res = await profileChatClient({
     profile: opts.profile,
     executor: opts.executor,
@@ -254,7 +256,7 @@ async function analyzeWithProfile(
           role: 'user',
           content:
             `TASK: ${input.task}\n\nOUTCOME: ${input.outcome ?? 'unknown'}\n\n` +
-            `FINAL OUTPUT:\n${input.output.slice(0, opts.maxOutputChars ?? 1200)}\n\n` +
+            `FINAL OUTPUT:\n${shown}${left > 0 ? `\n[output truncated: ${left} characters omitted]` : ''}\n\n` +
             `TRACE (in order; "xN" = repeated):\n${traceSummary}${context}`,
         },
       ],

@@ -1,3 +1,7 @@
+## 18.0.2
+
+Everything listed under 18.0.1 ships with this version. 18.0.1 itself was never published: its release check found two versions of the CLI Bridge provider in our test installation. Only Runtime's own tests used them.
+
 ## 18.0.1
 
 A bill for a whole turn now keeps a dollar limit open. Claude Code and OpenCode report every model call without a price, and the Sandbox then states the turn's real charge on `result` and `done` with `costProvenance: 'billing-receipt'`. Runtime counted that charge, but in two places it still called the cost of the turn unknown, so a team with `maxUsd` could start no further worker:
@@ -11,7 +15,7 @@ The marked total now pays for every earlier call of its own turn, and counts onc
 
 An agent whose tool calls Runtime makes itself (`materializeLocalMcp`, `createMcpEnvironment`) no longer loses the end of a long tool result. It sees the start, cut between two paragraphs or lines, with a note on how much is left, and reads on or searches the rest with a new tool, `read_tool_result`. Before, everything after 2,000 characters (1,500 in an environment) was dropped and nothing said so. Such an agent is offered one tool more than before.
 
-The analyst of a failed run now sees the first and the last steps of a long run, and how many are not shown. Before, it saw only the first 7,000 characters, so the end was missing.
+The analyst of a failed run now sees the first and the last steps of a long run, and how many are not shown. Before, it saw only the first characters, 1,200 by default, so the end was missing. `observe` now says when it leaves out a part of the output.
 
 A provider's native JSON result may be larger than 1,024 entries in one list or 16,384 characters in one text. Runtime now reads such a result from the receipt's `value_json`. Before, it refused the receipt, and the turn ended without its answer.
 

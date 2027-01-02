@@ -506,6 +506,8 @@ async function analyze(
         routerKey: opts.routerKey,
         ...(opts.complete ? { complete: opts.complete } : {}),
       },
+      // Already shortened; a second cut would lose the last steps again.
+      maxOutputChars: trajectory.length,
       ...(opts.corpus ? { corpus: opts.corpus, tags: opts.corpusTags ?? [] } : {}),
     },
   )
