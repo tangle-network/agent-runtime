@@ -214,6 +214,8 @@ const leadTurn = async (box: Box): Promise<void> => {
   }
   if (continues && operation !== 'held' && read().raised !== true) {
     let last = await hire(box, hires[box.role]![0]!, 500)
+    // This process dies once that spawn is recorded, which can be later than its answer.
+    if (!restarted) await new Promise(() => {})
     if (operation === 'cancelled') {
       const answer = await call(box, 'cancel_worker', { workerId: last })
       if (answer.cancelled !== true) throw new Error(JSON.stringify(answer))
